@@ -189,7 +189,7 @@ export function parseTheme(json: unknown): Theme {
 
   const radius = parseChoice(json.radius, RADII, "soft", "radius");
   const density = parseChoice(json.density, DENSITIES, "normal", "density");
-  const font = parseChoice(json.font, FONTS, "mono", "font");
+  const font = parseChoice(json.font, FONTS, "system", "font");
 
   const theme: Theme = {
     format: 1,

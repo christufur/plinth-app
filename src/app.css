@@ -8,7 +8,7 @@
    and colour only on data (the playing track, the progress). Light mode mirrors it. */
 :root {
   color-scheme: light dark;
-  --font: "JetBrains Mono", ui-monospace, monospace;
+  --font: system-ui, -apple-system, sans-serif;
   /* numbers, times and key names stay in the fixed-width face in every theme */
   --font-num: "JetBrains Mono", ui-monospace, monospace;
   font: 400 13px/1.5 var(--font);

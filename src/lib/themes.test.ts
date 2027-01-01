@@ -25,7 +25,7 @@ describe("parseTheme", () => {
     expect(t.id).toBe("plinth");
     expect(t.radius).toBe("soft");
     expect(t.density).toBe("normal");
-    expect(t.font).toBe("mono");
+    expect(t.font).toBe("system");
     expect(t.colors.ground).toEqual({ light: "#ffffff", dark: "#121212" });
   });
 
@@ -118,7 +118,7 @@ describe("cssVars", () => {
     expect(vars["--radius-pill"]).toBe("999px");
     expect(vars["--row-h"]).toBe("28px");
     expect(vars["--pad"]).toBe("29px");
-    expect(vars["--font"]).toBe('"JetBrains Mono", ui-monospace, monospace');
+    expect(vars["--font"]).toBe("system-ui, -apple-system, sans-serif");
   });
 
   test("maps square/round radii, compact/roomy density, and other font choices", () => {
