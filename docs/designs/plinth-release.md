@@ -60,7 +60,7 @@ R1, R2, R3 and R4 do not depend on each other. R and G steps do not change the l
 
 ## G1. Push and pull request
 
-- [ ] Before: 25 older commits carry `Co-authored-by` lines; the owner decides if they stay. A scan finds no token, e-mail address or
+- [ ] Before: 24 older commits carry `Co-authored-by` lines; the owner decides if they stay. A scan finds no token, e-mail address or
       private path in the diff. The work is over 220 commits, so the pull request opens with what a user gets, not a list.
 - [ ] Live: CI passes on macOS, Linux and Windows.
 
