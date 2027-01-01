@@ -5,7 +5,7 @@
 //! `invoke`, and the backend reports back with Tauri events. In brief:
 //!
 //! - **Library**: [`scan_folder`] walks a folder for audio files and reads their tags with
-//!   `lofty`, keeping a tag cache (`tags-v3.json` in app data) so unchanged files are not read
+//!   `lofty`, keeping a tag cache (`tags-v4.json` in app data) so unchanged files are not read
 //!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
 //!   A file watcher then rescans on changes and emits `library_changed`.
 //! - **Playback**: [`play`], [`pause`], [`seek`] and friends forward to the audio thread in
@@ -62,6 +62,12 @@ struct Track {
     disc: Option<u32>,
     /// Release year.
     year: Option<u32>,
+    /// International Standard Recording Code, used to match tracks across libraries.
+    #[serde(default)]
+    isrc: Option<String>,
+    /// The genre tag.
+    #[serde(default)]
+    genre: Option<String>,
     /// Length in seconds; `0.0` when the audio could not be parsed.
     secs: f64,
     /// When the file was added: its creation time in unix seconds (see [`added_at`]).
@@ -106,6 +112,8 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
         track_no: None,
         disc: None,
         year: None,
+        isrc: None,
+        genre: None,
         secs: 0.0,
         added: added_at(meta),
     };
@@ -132,6 +140,8 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
         t.track_no = tag.track();
         t.disc = tag.disk();
         t.year = tag.date().map(|d| d.year as u32);
+        t.isrc = own(tag.get_string(ItemKey::Isrc).map(Into::into));
+        t.genre = own(tag.genre());
     }
     // mixtapes often carry the order only in filenames: "01 - Song.mp3"
     if t.track_no.is_none() {
@@ -563,7 +573,7 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
 #[tauri::command]
 async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (root, cache) = (PathBuf::from(path), base.join("tags-v3.json"));
+    let (root, cache) = (PathBuf::from(path), base.join("tags-v4.json"));
     // a missing folder (drive unplugged) must not scan as empty: that would wipe the tag cache
     if !root.is_dir() {
         return Err(format!("Folder not found: {}", root.display()));
@@ -584,13 +594,13 @@ async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String>
 /// catch up with whatever changed.
 #[tauri::command]
 async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
-    let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v3.json");
+    let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v4.json");
     tauri::async_runtime::spawn_blocking(move || cached(&cache, Path::new(&path)))
         .await
         .map_err(|e| e.to_string())
 }
 
-/// The tag cache, as stored in `tags-v3.json`: file path to `((mtime, size), track)`.
+/// The tag cache, as stored in `tags-v4.json`: file path to `((mtime, size), track)`.
 ///
 /// An entry is reused while the file's mtime and size still match its stamp (see [`stamp`]).
 type Cache = std::collections::HashMap<String, ((u64, u64), Track)>;
@@ -1243,6 +1253,33 @@ mod tests {
         assert_eq!((t.title.as_str(), t.artist.as_deref(), t.album.as_deref(), t.track_no),
                    ("Song", Some("Band"), Some("Record"), Some(3)));
         assert!((t.secs - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn reads_isrc_and_genre_and_allows_missing_json_fields() {
+        use lofty::{config::WriteOptions, prelude::*, tag::{ItemKey, Tag, TagType}};
+        let dir = std::env::temp_dir().join("plinth_isrc_genre_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("track.aiff");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tone.aiff");
+        std::fs::copy(fixture, &p).unwrap();
+
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Song".into());
+        tag.set_genre("Ambient".into());
+        tag.insert_text(ItemKey::Isrc, "USRC17607839".into());
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+
+        let t = read_track(&p);
+        assert_eq!(t.isrc.as_deref(), Some("USRC17607839"));
+        assert_eq!(t.genre.as_deref(), Some("Ambient"));
+
+        // old cache entries written without isrc, genre or added must still load
+        let old_json = r#"{"path":"/a.mp3","title":"A","artist":null,"album_artist":null,"album":null,"track_no":null,"disc":null,"year":null,"secs":12.0}"#;
+        let parsed: Track = serde_json::from_str(old_json).unwrap();
+        assert_eq!((parsed.isrc, parsed.genre, parsed.added), (None, None, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
