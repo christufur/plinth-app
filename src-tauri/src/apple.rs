@@ -2052,8 +2052,8 @@ mod macos {
         } else {
             HashMap::new()
         };
-        for i in 0..ids.count() {
-            let mk = media_kinds[i].as_deref().and_then(obj_to_u32).unwrap_or(0);
+        for (i, kind) in media_kinds.iter().enumerate() {
+            let mk = kind.as_deref().and_then(obj_to_u32).unwrap_or(0);
             if mk != MEDIA_KIND_SONG {
                 continue;
             }

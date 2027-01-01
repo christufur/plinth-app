@@ -219,7 +219,7 @@ async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
 ///
 /// Calls are serialized through a global lock, and each one waits until a second has passed since
 /// the previous call's turn.
-async fn slot() {
+pub(crate) async fn slot() {
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let mut last = LAST.lock().await;
     if let Some(t) = *last {
