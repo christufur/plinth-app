@@ -26,6 +26,10 @@
 //! mixer output keeps summed peaks below `1.0` during the overlap and is a bit-identical
 //! passthrough otherwise.
 //!
+//! The output is open only while it is needed: an open one plays silence, costs power and keeps the
+//! computer from going to sleep. It opens with the first track and closes after [`IDLE_CLOSE`] without
+//! sound; a paused track is kept and goes on at the same place.
+//!
 //! Every decoded source is wrapped in a per-track [`GainSource`] (ReplayGain) and the live
 //! [`EqSource`] (10-band equalizer) before it reaches [`Fade`] and the player.
 use crate::eq::{EqSource, EqState};
@@ -36,7 +40,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// Maximum crossfade length accepted from the frontend, in seconds.
@@ -54,6 +58,18 @@ const DEVICE_CHECK_TICKS: u32 = 20;
 
 /// Cooldown ticks (~1 second) after a stream error reopen so a broken driver cannot busy-loop.
 const ERROR_RETRY_COOLDOWN_TICKS: u32 = 10;
+
+/// How long the output stays open with nothing playing. A short pause then goes on at once.
+const IDLE_CLOSE: Duration = Duration::from_secs(30);
+
+/// `true` once nothing has played for [`IDLE_CLOSE`]. `since` keeps when the silence began.
+fn idle_too_long(since: &mut Option<Instant>, busy: bool, now: Instant) -> bool {
+    if busy {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) >= IDLE_CLOSE
+}
 
 /// One audio output device reported to the frontend.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -802,6 +818,11 @@ struct Engine {
     eq_state: Arc<EqState>,
     rg_state: Arc<ReplayGainState>,
     output: Option<AudioOutput>,
+    /// The output is closed because nothing plays, not because there is no device.
+    asleep: bool,
+    idle_since: Option<Instant>,
+    /// The track that was staged when the output closed, with its fade length.
+    held_next: Option<(String, f64)>,
     preferred_device: Option<String>,
     current_path: Option<String>,
     current_fade: Option<Arc<FadeControl>>,
@@ -822,20 +843,14 @@ struct Engine {
 
 impl Engine {
     fn new(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainState>) -> Self {
-        let output = open_output(None, 1.0);
-        if output.is_none() {
-            eprintln!("No audio device");
-        }
-        let initial_event = device_changed_state(
-            None,
-            output.as_ref().and_then(|o| o.active_id.as_deref()),
-            output.is_some(),
-        );
         Self {
             app,
             eq_state,
             rg_state,
-            output,
+            output: None,
+            asleep: true,
+            idle_since: None,
+            held_next: None,
             preferred_device: None,
             current_path: None,
             current_fade: None,
@@ -850,7 +865,7 @@ impl Engine {
             preloaded: None,
             device_check_ticks: 0,
             error_cooldown_ticks: 0,
-            last_device_event: Some(initial_event),
+            last_device_event: Some(device_changed_state(None, None, false)),
         }
     }
 
@@ -868,6 +883,26 @@ impl Engine {
         if let Some(Preloaded::Gapless { cancel, .. }) = self.preloaded.take() {
             cancel.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Takes the staged track away from the player, to stage it again later.
+    fn unstage(&mut self) -> Option<(String, f64)> {
+        match self.preloaded.take()? {
+            Preloaded::Gapless { path, .. } => Some((path, 0.0)),
+            Preloaded::Crossfade { path, requested_fade, .. } => Some((path, requested_fade)),
+        }
+    }
+
+    /// Closes the output and keeps a paused track, its place and the staged one for [`Engine::reopen`].
+    fn sleep(&mut self) {
+        self.last_pos = self.current_pos();
+        self.held_next = self.unstage();
+        self.seeking = None;
+        self.current_fade = None;
+        self.current_spectrum = None;
+        self.output = None;
+        self.asleep = true;
+        self.was_playing = false;
     }
 
     fn current_pos(&self) -> f64 {
@@ -1023,19 +1058,12 @@ impl Engine {
     /// play/pause state and staged track. Any in-progress outgoing crossfade is dropped so the new
     /// song continues cleanly on the reopened device.
     fn reopen(&mut self, force_emit: bool) {
-        let had_loaded = self.output.as_ref().is_some_and(|o| !o.player.empty());
-        let resume_pos = if had_loaded { self.current_pos() } else { self.last_pos };
+        let held = std::mem::take(&mut self.asleep) && self.current_path.is_some();
+        let had_loaded = held || self.output.as_ref().is_some_and(|o| !o.player.empty());
+        let resume_pos = self.current_pos();
         self.seeking = None;
-        let was_paused = if had_loaded {
-            self.output.as_ref().unwrap().player.is_paused()
-        } else {
-            self.paused
-        };
-        let staged_next = match self.preloaded.take() {
-            Some(Preloaded::Gapless { path, .. }) => Some((path, 0.0)),
-            Some(Preloaded::Crossfade { path, requested_fade, .. }) => Some((path, requested_fade)),
-            None => None,
-        };
+        let was_paused = self.output.as_ref().filter(|o| !o.player.empty()).map_or(self.paused, |o| o.player.is_paused());
+        let staged_next = self.unstage().or(self.held_next.take());
         self.stop_outgoing();
         if let Some(old_fade) = self.current_fade.take() {
             old_fade.cancel();
@@ -1099,6 +1127,8 @@ impl Engine {
 
     fn play(&mut self, path: String, start: f64) {
         self.stop_outgoing();
+        self.asleep = false;
+        self.held_next = None;
         if self.output.is_none() {
             self.output = open_output(self.preferred_device.as_deref(), self.volume);
             self.emit_device_changed(false);
@@ -1161,7 +1191,9 @@ impl Engine {
             return;
         }
         self.cancel_preloaded();
-        if let Some(path) = path {
+        if self.asleep {
+            self.held_next = path.map(|p| (p, fade_secs));
+        } else if let Some(path) = path {
             self.stage_track(path, fade_secs);
         }
     }
@@ -1180,6 +1212,7 @@ impl Engine {
     fn stop(&mut self) {
         self.stop_outgoing();
         self.cancel_preloaded();
+        self.held_next = None;
         if let Some(old_fade) = self.current_fade.take() {
             old_fade.cancel();
         }
@@ -1200,6 +1233,9 @@ impl Engine {
     }
 
     fn resume(&mut self) {
+        if self.asleep {
+            self.reopen(false);
+        }
         // an empty player with a track still set is one held while no device was open
         if self.output.as_ref().is_none_or(|o| o.player.empty()) {
             if let Some(path) = self.current_path.clone() {
@@ -1238,6 +1274,8 @@ impl Engine {
             self.finish_seek(SEEK_WAIT);
         } else {
             self.last_pos = target;
+            // no tick tells the frontend while the output is closed
+            let _ = self.app.emit("position", (target, self.duration));
         }
     }
 
@@ -1282,6 +1320,9 @@ impl Engine {
     }
 
     fn tick(&mut self, already_switched: bool) {
+        if self.asleep {
+            return;
+        }
         self.finish_seek(Duration::ZERO);
         if self.error_cooldown_ticks > 0 {
             self.error_cooldown_ticks -= 1;
@@ -1378,24 +1419,30 @@ impl Engine {
             let _ = self.app.emit("track_ended", ended);
         }
         self.was_playing = playing;
+        // the old track can still fade out after the new one ended; a pause stops both
+        let fading = !self.paused && self.output.as_ref().is_some_and(|o| o.outgoing.is_some());
+        if idle_too_long(&mut self.idle_since, playing || fading, Instant::now()) && self.output.is_some() {
+            self.sleep();
+        }
     }
 }
 
 /// Starts the audio thread and returns the channel for sending it [`Cmd`]s.
 ///
-/// The thread tries to open the default output device and then loops: it waits up to 100 ms for a
-/// command, handles it, and runs a tick that reports position, notices track endings or gapless
-/// hand-overs, and recovers from device changes (see the [module docs](self)). It exits when
-/// every [`Sender`] is dropped.
+/// The thread loops: it waits up to 100 ms for a command, handles it, and runs a tick that reports
+/// position, notices track endings or gapless hand-overs, and recovers from device changes (see the
+/// [module docs](self)). While the output is closed it only waits for commands. It exits when every
+/// [`Sender`] is dropped.
 ///
-/// If no output device is available at launch, the thread stays alive and tries again on
+/// If no output device is available when a track should play, the thread stays alive and tries again on
 /// [`Cmd::Play`], [`Cmd::Resume`], [`Cmd::SetDevice`], or when a device appears later.
 pub fn spawn(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainState>) -> Sender<Cmd> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     std::thread::spawn(move || {
         let mut engine = Engine::new(app, eq_state, rg_state);
         loop {
-            let cmd = rx.recv_timeout(Duration::from_millis(100));
+            // with the output closed there is nothing to watch, only commands to wait for
+            let cmd = rx.recv_timeout(if engine.asleep { Duration::from_secs(3600) } else { Duration::from_millis(100) });
             // a staged track that already began is the one playing now, so report it before the
             // command changes anything: the frontend may be about to move the queue under it.
             // Stop means another engine is taking over, so drop any staged switch quietly.
@@ -1449,6 +1496,19 @@ mod tests {
             name: name.into(),
             default,
         }
+    }
+
+    #[test]
+    fn the_output_closes_only_after_a_long_silence() {
+        let (start, mut since) = (Instant::now(), None);
+        let mut at = |secs, busy| idle_too_long(&mut since, busy, start + Duration::from_secs(secs));
+        assert!(!at(0, false));
+        assert!(!at(29, false));
+        // a song in between starts the count again
+        assert!(!at(30, true));
+        assert!(!at(31, false));
+        assert!(!at(60, false));
+        assert!(at(61, false));
     }
 
     #[test]
