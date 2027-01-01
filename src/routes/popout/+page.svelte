@@ -18,6 +18,7 @@
   import Volume2 from "@lucide/svelte/icons/volume-2";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { fmt } from "$lib/queue";
+  import "$lib/theme.svelte";
 
   // this window must never import player.svelte or library.svelte: a second copy would skip a track at every song end
   let song = $state({
@@ -57,10 +58,6 @@
     if (path) invoke<string | null>("cover_art", { path }).then((c) => song.path === path && (cover = c));
   });
 
-  // "" drops the inline value, so app.css follows the system
-  const applyTheme = () => (document.documentElement.style.colorScheme = localStorage.getItem("theme") ?? "");
-  applyTheme();
-
   onMount(() => {
     const listeners = Promise.all([
       listen<typeof song>("popout_state", (e) => void Object.assign(song, e.payload)),
@@ -77,8 +74,6 @@
     return () => void listeners.then((fns) => fns.forEach((unlisten) => unlisten()));
   });
 </script>
-
-<svelte:window onstorage={applyTheme} />
 
 <!-- no title bar: the cover and empty areas drag the window, its edges and the grip resize it -->
 <main class:tinted={cover} data-tauri-drag-region>

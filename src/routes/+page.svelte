@@ -20,6 +20,7 @@
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { syncPopout } from "$lib/popout.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
+  import { theme, toggleTheme, resetTheme } from "$lib/theme.svelte";
   import { trackMenu } from "$lib/menu";
   import { tagEditor } from "$lib/tagEdit.svelte";
   import Download from "$lib/Download.svelte";
@@ -35,20 +36,6 @@
   let nowPlaying = $state(false);
   let query = $state("");
   let searchEl = $state<HTMLInputElement>();
-
-  // light/dark switch; until the user picks one, the system setting decides.
-  // app.css colors use light-dark(), which follows color-scheme on the root element
-  type Theme = "light" | "dark";
-  let theme = $state<Theme>(
-    (localStorage.getItem("theme") as Theme | null) ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
-  );
-  $effect(() => {
-    document.documentElement.style.colorScheme = theme;
-  });
-  function toggleTheme() {
-    theme = theme === "dark" ? "light" : "dark";
-    localStorage.setItem("theme", theme);
-  }
 
   type View = "artists" | "albums" | "tracks" | "playlists";
   let view = $state<View>("tracks");
@@ -192,6 +179,12 @@
   };
 
   function onkey(e: KeyboardEvent) {
+    // Ctrl/Cmd+Shift+0 always resets the theme, even when a dialog is open
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.key === "0" || e.key === ")" || e.code === "Digit0")) {
+      e.preventDefault();
+      resetTheme();
+      return;
+    }
     // an open dialog owns the keyboard
     if ((e.target as HTMLElement).closest("dialog")) return;
     if (e.key === "Escape") nowPlaying = false;
@@ -257,12 +250,12 @@
       <button
         class="icon"
         onclick={toggleTheme}
-        aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+        aria-label={theme.resolved === "dark" ? "Switch to light mode" : "Switch to dark mode"}
         data-tip="Switch theme"
         data-tip-below
         data-tip-end
       >
-        {#if theme === "dark"}<Sun size={16} />{:else}<Moon size={16} />{/if}
+        {#if theme.resolved === "dark"}<Sun size={16} />{:else}<Moon size={16} />{/if}
       </button>
     </div>
   </header>
