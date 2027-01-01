@@ -15,6 +15,7 @@
     type SettingsSection,
   } from "$lib/settings";
   import { audio, autoPreamp, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
+  import { ambientEnabled, setAmbientEnabled } from "$lib/ambient";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
   import SoundSettings from "$lib/SoundSettings.svelte";
 
@@ -60,6 +61,12 @@
   onDestroy(() => {
     if (theme.preview) previewTheme(null);
   });
+
+  let movingColours = $state(ambientEnabled());
+  function toggleMovingColours() {
+    movingColours = !movingColours;
+    setAmbientEnabled(movingColours);
+  }
 
   function applyPreview() {
     const preview = theme.preview;
@@ -116,6 +123,25 @@
       {/if}
 
       {#if activeSection === "appearance"}
+        <div class="plain-section">
+          <div class="setting-row">
+            <div class="row-info">
+              <div class="row-label">Moving colours behind Now Playing</div>
+              <p class="row-help">A slow colour field from the cover, only on the Now Playing page.</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={movingColours}
+              aria-label="Moving colours behind Now Playing"
+              class="switch"
+              class:on={movingColours}
+              onclick={toggleMovingColours}
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+        </div>
         <ThemeGallery />
       {:else if activeSection === "sound"}
         <SoundSettings
