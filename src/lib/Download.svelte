@@ -39,7 +39,7 @@
     box-sizing: border-box;
     padding: 0 4px 0 14px;
     border: 1px solid var(--yt);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: color-mix(in srgb, var(--yt) 7%, var(--ground));
   }
   .yt:focus-within {
@@ -72,7 +72,7 @@
     height: 28px;
     padding: 0 12px;
     border: none;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     /* the action stays the app's own filled button; the red only names the box */
     background: var(--primary);
     color: var(--on-primary);

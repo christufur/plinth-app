@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "plinth",
+  "name": "Plinth",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "The default Plinth look: flat neutrals with blue only on active data.",
+  "tags": ["cool"],
+  "colors": {
+    "ground": { "light": "#ffffff", "dark": "#121212" },
+    "surface": { "light": "#f5f5f5", "dark": "#1c1c1c" },
+    "raised": { "light": "#ebebeb", "dark": "#2c2c2c" },
+    "overlay": { "light": "#ffffff", "dark": "#242424" },
+    "rule": { "light": "#ededed", "dark": "#262626" },
+    "control": { "light": "#d1d5db", "dark": "#4a4a4a" },
+    "text": { "light": "#111111", "dark": "#f0f0f0" },
+    "muted": { "light": "#5f6368", "dark": "#b4b4b4" },
+    "faint": { "light": "#6b6b6b", "dark": "#949494" },
+    "accent": { "light": "#0066cc", "dark": "#0088ff" },
+    "primary": { "light": "#111111", "dark": "#f0f0f0" },
+    "onPrimary": { "light": "#ffffff", "dark": "#000000" },
+    "negative": { "light": "#c4242a", "dark": "#e5484d" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "mono"
+}

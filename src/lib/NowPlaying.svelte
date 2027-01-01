@@ -260,7 +260,7 @@
     width: clamp(180px, min(38vw, 100vh - 130px), 640px);
     aspect-ratio: 1;
     overflow: hidden;
-    border-radius: 8px;
+    border-radius: var(--radius-row);
     background: var(--surface);
     color: var(--faint);
   }
@@ -362,7 +362,7 @@
     inset: 0;
     z-index: -1;
     overflow: hidden;
-    background: #121212;
+    background: var(--ground);
   }
   /* enough dark over the art that muted text holds 4.5:1 on a white cover */
   .backdrop::after {
@@ -384,7 +384,7 @@
     width: min(70vh, 70vw);
     aspect-ratio: 1;
     object-fit: cover;
-    border-radius: 8px;
+    border-radius: var(--radius-row);
     box-shadow: 0 24px 80px #0008;
     transform: scale(0.96);
     transition: transform 700ms ease;
@@ -415,7 +415,7 @@
     width: 100%;
     cursor: pointer;
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-small);
     font-size: 15px;
     line-height: 1.4;
     color: var(--faint);

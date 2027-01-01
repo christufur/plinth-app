@@ -1,0 +1,560 @@
+{
+  "format": 1,
+  "themes": [
+    {
+      "format": 1,
+      "id": "plinth",
+      "name": "Plinth",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#ffffff",
+          "dark": "#121212"
+        },
+        "surface": {
+          "light": "#f5f5f5",
+          "dark": "#1c1c1c"
+        },
+        "raised": {
+          "light": "#ebebeb",
+          "dark": "#2c2c2c"
+        },
+        "overlay": {
+          "light": "#ffffff",
+          "dark": "#242424"
+        },
+        "rule": {
+          "light": "#ededed",
+          "dark": "#262626"
+        },
+        "control": {
+          "light": "#d1d5db",
+          "dark": "#4a4a4a"
+        },
+        "text": {
+          "light": "#111111",
+          "dark": "#f0f0f0"
+        },
+        "muted": {
+          "light": "#5f6368",
+          "dark": "#b4b4b4"
+        },
+        "faint": {
+          "light": "#6b6b6b",
+          "dark": "#949494"
+        },
+        "accent": {
+          "light": "#0066cc",
+          "dark": "#0088ff"
+        },
+        "primary": {
+          "light": "#111111",
+          "dark": "#f0f0f0"
+        },
+        "onPrimary": {
+          "light": "#ffffff",
+          "dark": "#000000"
+        },
+        "negative": {
+          "light": "#c4242a",
+          "dark": "#e5484d"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "mono",
+      "description": "The default Plinth look: flat neutrals with blue only on active data.",
+      "tags": [
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "chalk",
+      "name": "Chalk",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#ffffff",
+          "dark": "#0a0c10"
+        },
+        "surface": {
+          "light": "#f0f2f5",
+          "dark": "#141820"
+        },
+        "raised": {
+          "light": "#e1e5eb",
+          "dark": "#212733"
+        },
+        "overlay": {
+          "light": "#ffffff",
+          "dark": "#181d26"
+        },
+        "rule": {
+          "light": "#cfd6e0",
+          "dark": "#2d3545"
+        },
+        "control": {
+          "light": "#5c6673",
+          "dark": "#717d91"
+        },
+        "text": {
+          "light": "#000000",
+          "dark": "#ffffff"
+        },
+        "muted": {
+          "light": "#2f3640",
+          "dark": "#d2d9e5"
+        },
+        "faint": {
+          "light": "#434b57",
+          "dark": "#b2bccd"
+        },
+        "accent": {
+          "light": "#0044b3",
+          "dark": "#66b2ff"
+        },
+        "primary": {
+          "light": "#000000",
+          "dark": "#ffffff"
+        },
+        "onPrimary": {
+          "light": "#ffffff",
+          "dark": "#000000"
+        },
+        "negative": {
+          "light": "#b00020",
+          "dark": "#ff6b6b"
+        }
+      },
+      "radius": "square",
+      "density": "normal",
+      "font": "mono",
+      "description": "High-contrast crisp edges, strong borders, and clear ink in both modes.",
+      "tags": [
+        "high-contrast"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "fjord",
+      "name": "Fjord",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f6f8fb",
+          "dark": "#11161f"
+        },
+        "surface": {
+          "light": "#ebf0f6",
+          "dark": "#18202c"
+        },
+        "raised": {
+          "light": "#dde5ef",
+          "dark": "#242f40"
+        },
+        "overlay": {
+          "light": "#fcfdff",
+          "dark": "#1d2634"
+        },
+        "rule": {
+          "light": "#dde4ee",
+          "dark": "#243042"
+        },
+        "control": {
+          "light": "#a3b2c4",
+          "dark": "#485972"
+        },
+        "text": {
+          "light": "#0f1722",
+          "dark": "#e9eff7"
+        },
+        "muted": {
+          "light": "#435368",
+          "dark": "#a4b3c7"
+        },
+        "faint": {
+          "light": "#516278",
+          "dark": "#899ab2"
+        },
+        "accent": {
+          "light": "#1b5fa8",
+          "dark": "#5fa4e6"
+        },
+        "primary": {
+          "light": "#142030",
+          "dark": "#e9eff7"
+        },
+        "onPrimary": {
+          "light": "#f6f8fb",
+          "dark": "#11161f"
+        },
+        "negative": {
+          "light": "#ba282c",
+          "dark": "#ec5d62"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "description": "Cold blue-slate surfaces with steel cerulean accents and system type.",
+      "tags": [
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "moss",
+      "name": "Moss",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f5f8f5",
+          "dark": "#0f1612"
+        },
+        "surface": {
+          "light": "#eaf0ea",
+          "dark": "#16201a"
+        },
+        "raised": {
+          "light": "#dde6dd",
+          "dark": "#212f27"
+        },
+        "overlay": {
+          "light": "#fbfdfb",
+          "dark": "#1b2620"
+        },
+        "rule": {
+          "light": "#dce5dc",
+          "dark": "#223128"
+        },
+        "control": {
+          "light": "#9fb0a0",
+          "dark": "#43594b"
+        },
+        "text": {
+          "light": "#111b13",
+          "dark": "#e8f0ea"
+        },
+        "muted": {
+          "light": "#425646",
+          "dark": "#a2b6a8"
+        },
+        "faint": {
+          "light": "#4f6553",
+          "dark": "#879d8e"
+        },
+        "accent": {
+          "light": "#1b6e42",
+          "dark": "#4db87a"
+        },
+        "primary": {
+          "light": "#142618",
+          "dark": "#e8f0ea"
+        },
+        "onPrimary": {
+          "light": "#f5f8f5",
+          "dark": "#0f1612"
+        },
+        "negative": {
+          "light": "#b6292a",
+          "dark": "#ea5c5a"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "description": "Quiet sage linen and deep pine green with calm emerald highlights.",
+      "tags": [
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "obsidian",
+      "name": "Obsidian",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f8f9fa",
+          "dark": "#000000"
+        },
+        "surface": {
+          "light": "#eef0f3",
+          "dark": "#0c0d11"
+        },
+        "raised": {
+          "light": "#e2e5ea",
+          "dark": "#181a22"
+        },
+        "overlay": {
+          "light": "#ffffff",
+          "dark": "#12141b"
+        },
+        "rule": {
+          "light": "#dfe3e8",
+          "dark": "#1c1f28"
+        },
+        "control": {
+          "light": "#a6aeb8",
+          "dark": "#444959"
+        },
+        "text": {
+          "light": "#0d0f12",
+          "dark": "#edeff5"
+        },
+        "muted": {
+          "light": "#4a5059",
+          "dark": "#a4aab8"
+        },
+        "faint": {
+          "light": "#59606b",
+          "dark": "#888f9f"
+        },
+        "accent": {
+          "light": "#3b4db8",
+          "dark": "#7c93e8"
+        },
+        "primary": {
+          "light": "#101216",
+          "dark": "#edeff5"
+        },
+        "onPrimary": {
+          "light": "#f8f9fa",
+          "dark": "#000000"
+        },
+        "negative": {
+          "light": "#bf242a",
+          "dark": "#eb5a60"
+        }
+      },
+      "radius": "soft",
+      "density": "compact",
+      "font": "mono",
+      "description": "True black OLED dark mode and crisp white light mode, compact rows.",
+      "tags": [
+        "mono",
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "petal",
+      "name": "Petal",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#fbf6f7",
+          "dark": "#171114"
+        },
+        "surface": {
+          "light": "#f4eaec",
+          "dark": "#21191d"
+        },
+        "raised": {
+          "light": "#eadbe0",
+          "dark": "#30242a"
+        },
+        "overlay": {
+          "light": "#fffbfc",
+          "dark": "#281e23"
+        },
+        "rule": {
+          "light": "#e8dae0",
+          "dark": "#302329"
+        },
+        "control": {
+          "light": "#bfa3ad",
+          "dark": "#59434d"
+        },
+        "text": {
+          "light": "#201217",
+          "dark": "#f4e9ed"
+        },
+        "muted": {
+          "light": "#5e434d",
+          "dark": "#bfa7b1"
+        },
+        "faint": {
+          "light": "#6d505b",
+          "dark": "#a38b95"
+        },
+        "accent": {
+          "light": "#a32652",
+          "dark": "#e0759a"
+        },
+        "primary": {
+          "light": "#29161d",
+          "dark": "#f4e9ed"
+        },
+        "onPrimary": {
+          "light": "#fbf6f7",
+          "dark": "#171114"
+        },
+        "negative": {
+          "light": "#b5222a",
+          "dark": "#eb5b63"
+        }
+      },
+      "radius": "round",
+      "density": "normal",
+      "font": "rounded",
+      "description": "Soft blush ivory and deep plum with rounded shapes and rose accents.",
+      "tags": [
+        "warm",
+        "pastel"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "vellum",
+      "name": "Vellum",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#fbf8f1",
+          "dark": "#181512"
+        },
+        "surface": {
+          "light": "#f2ece0",
+          "dark": "#211d19"
+        },
+        "raised": {
+          "light": "#e7decb",
+          "dark": "#2e2822"
+        },
+        "overlay": {
+          "light": "#fffdf8",
+          "dark": "#28231e"
+        },
+        "rule": {
+          "light": "#e5dccb",
+          "dark": "#2d2721"
+        },
+        "control": {
+          "light": "#b5a894",
+          "dark": "#52483e"
+        },
+        "text": {
+          "light": "#1c1713",
+          "dark": "#f2ebe0"
+        },
+        "muted": {
+          "light": "#574c41",
+          "dark": "#b8ad9e"
+        },
+        "faint": {
+          "light": "#665a4e",
+          "dark": "#9c9080"
+        },
+        "accent": {
+          "light": "#a83b18",
+          "dark": "#e0824a"
+        },
+        "primary": {
+          "light": "#241d17",
+          "dark": "#f2ebe0"
+        },
+        "onPrimary": {
+          "light": "#fbf8f1",
+          "dark": "#181512"
+        },
+        "negative": {
+          "light": "#b52620",
+          "dark": "#e85d56"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "serif",
+      "description": "Warm cream paper and dark umber with serif type and terracotta ink.",
+      "tags": [
+        "warm"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "walnut",
+      "name": "Walnut",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f6f0e6",
+          "dark": "#17120d"
+        },
+        "surface": {
+          "light": "#ece3d4",
+          "dark": "#211a13"
+        },
+        "raised": {
+          "light": "#e0d3be",
+          "dark": "#30261c"
+        },
+        "overlay": {
+          "light": "#faf5ec",
+          "dark": "#282017"
+        },
+        "rule": {
+          "light": "#ded2bf",
+          "dark": "#2f251b"
+        },
+        "control": {
+          "light": "#ad9c82",
+          "dark": "#574636"
+        },
+        "text": {
+          "light": "#1e160e",
+          "dark": "#f1e6d6"
+        },
+        "muted": {
+          "light": "#584836",
+          "dark": "#bda991"
+        },
+        "faint": {
+          "light": "#675541",
+          "dark": "#a08c74"
+        },
+        "accent": {
+          "light": "#8c4f0a",
+          "dark": "#d9963b"
+        },
+        "primary": {
+          "light": "#2a1e12",
+          "dark": "#f1e6d6"
+        },
+        "onPrimary": {
+          "light": "#f6f0e6",
+          "dark": "#17120d"
+        },
+        "negative": {
+          "light": "#ad2420",
+          "dark": "#e65c55"
+        }
+      },
+      "radius": "square",
+      "density": "normal",
+      "font": "mono",
+      "description": "Sepia hi-fi tones: parchment, dark walnut, square corners, and amber.",
+      "tags": [
+        "warm",
+        "retro"
+      ]
+    }
+  ]
+}

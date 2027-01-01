@@ -157,7 +157,7 @@
     flex: none;
     display: grid;
     place-items: center;
-    border-radius: 4px;
+    border-radius: var(--radius-small);
     /* no clipping here: the tip hangs outside the button, and the art rounds its own corners */
     background: var(--surface);
     color: var(--faint);
@@ -168,7 +168,7 @@
   .cover img {
     width: 100%;
     height: 100%;
-    border-radius: 4px;
+    border-radius: var(--radius-small);
     object-fit: cover;
   }
   .meta {

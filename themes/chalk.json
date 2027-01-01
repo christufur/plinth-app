@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "chalk",
+  "name": "Chalk",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "High-contrast crisp edges, strong borders, and clear ink in both modes.",
+  "tags": ["high-contrast"],
+  "colors": {
+    "ground": { "light": "#ffffff", "dark": "#0a0c10" },
+    "surface": { "light": "#f0f2f5", "dark": "#141820" },
+    "raised": { "light": "#e1e5eb", "dark": "#212733" },
+    "overlay": { "light": "#ffffff", "dark": "#181d26" },
+    "rule": { "light": "#cfd6e0", "dark": "#2d3545" },
+    "control": { "light": "#5c6673", "dark": "#717d91" },
+    "text": { "light": "#000000", "dark": "#ffffff" },
+    "muted": { "light": "#2f3640", "dark": "#d2d9e5" },
+    "faint": { "light": "#434b57", "dark": "#b2bccd" },
+    "accent": { "light": "#0044b3", "dark": "#66b2ff" },
+    "primary": { "light": "#000000", "dark": "#ffffff" },
+    "onPrimary": { "light": "#ffffff", "dark": "#000000" },
+    "negative": { "light": "#b00020", "dark": "#ff6b6b" }
+  },
+  "radius": "square",
+  "density": "normal",
+  "font": "mono"
+}

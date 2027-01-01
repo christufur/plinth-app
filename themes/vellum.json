@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "vellum",
+  "name": "Vellum",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Warm cream paper and dark umber with serif type and terracotta ink.",
+  "tags": ["warm"],
+  "colors": {
+    "ground": { "light": "#fbf8f1", "dark": "#181512" },
+    "surface": { "light": "#f2ece0", "dark": "#211d19" },
+    "raised": { "light": "#e7decb", "dark": "#2e2822" },
+    "overlay": { "light": "#fffdf8", "dark": "#28231e" },
+    "rule": { "light": "#e5dccb", "dark": "#2d2721" },
+    "control": { "light": "#b5a894", "dark": "#52483e" },
+    "text": { "light": "#1c1713", "dark": "#f2ebe0" },
+    "muted": { "light": "#574c41", "dark": "#b8ad9e" },
+    "faint": { "light": "#665a4e", "dark": "#9c9080" },
+    "accent": { "light": "#a83b18", "dark": "#e0824a" },
+    "primary": { "light": "#241d17", "dark": "#f2ebe0" },
+    "onPrimary": { "light": "#fbf8f1", "dark": "#181512" },
+    "negative": { "light": "#b52620", "dark": "#e85d56" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "serif"
+}
