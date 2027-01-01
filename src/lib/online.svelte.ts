@@ -1,7 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { library, setFetchedArt, albumKey, artistOf, lookupNames, type Track } from "$lib/library.svelte";
 
-export type FetchedLyrics = { synced: string | null; plain: string | null };
+export type FetchedLyrics = {
+  synced: string | null;
+  plain: string | null;
+  source?: "own" | "lrclib";
+  hasOwnFile?: boolean;
+};
+
+export type LyricsCandidate = {
+  id: number;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number | null;
+  synced: string | null;
+  plain: string | null;
+  hasTimes: boolean;
+};
 
 // Online look-ups, cached in app data by Rust. Nothing here writes a file: that is the tag editor's
 // explicit "Save into file". Every call degrades to null offline rather than raising.
@@ -51,21 +67,71 @@ export function ensureCover(t: Track): Promise<string | null> {
 
 const pending = new Map<string, Promise<FetchedLyrics | null>>();
 
-/**
- * Lyrics for a track; the same track asked twice (the panel reopened) shares the one request. With
- * look-ups off only the cache answers, so a closed switch never leaves a request in flight.
- */
-export const lyricsOf = (path: string) => {
+function lyricsMeta(path: string) {
   const t = library.tracks.find((x) => x.path === path);
-  const meta = {
+  return {
     path,
     ...lookupNames(t),
     album: t?.album ?? null,
     secs: t?.secs || null,
   };
+}
+
+/** Default LRCLIB search text built strictly from artist and title (never file paths). */
+export function lyricsSearchQuery(path: string): string {
+  const t = library.tracks.find((x) => x.path === path);
+  if (!t) return "";
+  const { artist, title } = lookupNames(t);
+  return [artist ?? t.album_artist ?? t.artist, title ?? t.title]
+    .map((s) => s?.trim() ?? "")
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Lyrics for a track; the same track asked twice (the panel reopened) shares the one request. With
+ * look-ups off only the cache answers, so a closed switch never leaves a request in flight.
+ */
+export const lyricsOf = (path: string) => {
+  const meta = lyricsMeta(path);
   // off answers from the cache alone, and only the tags key that
   if (!online.enabled) return invoke<FetchedLyrics | null>("cached_lyrics", meta).catch(() => null);
   const p = pending.get(path) ?? invoke<FetchedLyrics | null>("fetch_lyrics", meta).catch(() => null);
   pending.set(path, p);
   return p;
 };
+
+/** Search LRCLIB candidates using only the query text. Returns [] without sending when offline. */
+export async function searchLyrics(query: string): Promise<LyricsCandidate[]> {
+  if (!online.enabled) return [];
+  const q = query.trim();
+  if (!q) return [];
+  const res = await invoke<LyricsCandidate[] | null>("search_lyrics", { query: q });
+  return Array.isArray(res) ? res : [];
+}
+
+/** Persist a chosen LRCLIB lyric sheet into the song's cache and update the in-memory lookup immediately. */
+export async function saveLyricsChoice(
+  path: string,
+  choice: Pick<LyricsCandidate, "synced" | "plain">,
+): Promise<FetchedLyrics | null> {
+  const meta = lyricsMeta(path);
+  const fallback: FetchedLyrics = {
+    synced: choice.synced,
+    plain: choice.plain,
+    source: "lrclib",
+  };
+  try {
+    const saved = await invoke<FetchedLyrics | null>("save_lyrics_choice", {
+      ...meta,
+      synced: choice.synced,
+      plain: choice.plain,
+    });
+    const next = saved ?? fallback;
+    pending.set(path, Promise.resolve(next));
+    return next;
+  } catch {
+    pending.set(path, Promise.resolve(fallback));
+    return fallback;
+  }
+}

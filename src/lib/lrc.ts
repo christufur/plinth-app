@@ -2,10 +2,11 @@ import { parseTtml } from "./ttml";
 
 // LRC time tags: [mm:ss], [mm:ss.xx] or [mm:ss.xxx]; a line can carry several, one per repeat
 const TIME = /\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
-// Enhanced LRC word tags: <mm:ss.xx> before each word
+// Enhanced LRC word tags: <mm:ss.xx> before each word or syllable
 const WORD = /<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 
-export type Word = { time: number; end: number; text: string };
+export type Syllable = { time: number; end: number; text: string };
+export type Word = { time: number; end: number; text: string; parts?: Syllable[] };
 export type Line = {
   time: number;
   end?: number;
@@ -28,20 +29,48 @@ function wordsOf(body: string): { text: string; words?: Word[] } {
   if (!WORD.test(body)) return { text: body.replace(WORD, "").trim() };
   WORD.lastIndex = 0;
   const words: Word[] = [];
+  let cur: { time: number; end: number; text: string; parts: Syllable[] } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const w: Word = { time: cur.time, end: cur.end, text: cur.text };
+    if (cur.parts.length > 1) w.parts = cur.parts;
+    words.push(w);
+    cur = null;
+  };
+  const pushSlice = (startTime: number, endTime: number, raw: string) => {
+    if (!raw || /^\s+$/.test(raw)) {
+      flush();
+      return;
+    }
+    const lead = /^\s/.test(raw);
+    const trail = /\s$/.test(raw);
+    const core = raw.replace(/\s+/g, " ").trim();
+    if (!core) {
+      flush();
+      return;
+    }
+    if (lead) flush();
+    const part: Syllable = { time: startTime, end: endTime, text: core };
+    if (!cur) {
+      cur = { time: startTime, end: endTime, text: core, parts: [part] };
+    } else {
+      cur.text += core;
+      cur.end = endTime;
+      cur.parts.push(part);
+    }
+    if (trail) flush();
+  };
+
   let last = 0;
   let pending: { time: number; from: number } | null = null;
   for (let m = WORD.exec(body); m; m = WORD.exec(body)) {
-    if (pending) {
-      const chunk = body.slice(pending.from, m.index).replace(/\s+/g, " ").trim();
-      if (chunk) words.push({ time: pending.time, end: stamp(m[1], m[2], m[3]), text: chunk });
-    }
-    pending = { time: stamp(m[1], m[2], m[3]), from: m.index + m[0].length };
+    const nextTime = stamp(m[1], m[2], m[3]);
+    if (pending) pushSlice(pending.time, nextTime, body.slice(pending.from, m.index));
+    pending = { time: nextTime, from: m.index + m[0].length };
     last = m.index + m[0].length;
   }
-  if (pending) {
-    const chunk = body.slice(pending.from).replace(/\s+/g, " ").trim();
-    if (chunk) words.push({ time: pending.time, end: pending.time, text: chunk });
-  }
+  if (pending) pushSlice(pending.time, pending.time, body.slice(pending.from));
+  flush();
   const text = (words.length ? words.map((w) => w.text).join(" ") : body.slice(last).replace(WORD, "")).trim();
   return words.length ? { text, words } : { text };
 }
@@ -77,7 +106,14 @@ export function parseLrc(text: string): Line[] {
     if (!line.words?.length) continue;
     const next = sorted[i + 1];
     const last = line.words[line.words.length - 1];
-    if (last.end <= last.time) last.end = next ? next.time : last.time + 0.4;
+    if (last.end <= last.time) {
+      const fallback = next ? next.time : last.time + 0.4;
+      last.end = fallback;
+      if (last.parts?.length) {
+        const tail = last.parts[last.parts.length - 1];
+        if (tail.end <= tail.time) tail.end = fallback;
+      }
+    }
     if (line.end == null) line.end = last.end;
   }
   return sorted;

@@ -31,6 +31,16 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// A "not found" is remembered for a week: no point asking on every play, but a lyric sheet or a
 /// cover someone adds later should turn up without the user clearing anything.
 const MISS_TTL: u64 = 7 * 24 * 60 * 60;
+/// A plain-only cached entry is rechecked for synced lyrics at most once in 30 days.
+const PLAIN_RETRY_TTL: u64 = 30 * 24 * 60 * 60;
+/// Maximum LRCLIB response body size we will buffer in memory.
+const MAX_LRCLIB_BYTES: usize = 512 * 1024;
+/// Maximum number of LRCLIB search hits inspected or returned.
+const MAX_LRCLIB_HITS: usize = 20;
+/// Maximum byte length accepted for a single synced or plain lyric field.
+const MAX_LYRICS_BYTES: usize = 128 * 1024;
+/// Maximum character count kept for candidate metadata fields.
+const MAX_META_CHARS: usize = 256;
 
 /// A track's lyrics, in either or both forms. Sent to the frontend as is.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
@@ -41,9 +51,23 @@ pub struct Lyrics {
     pub plain: Option<String>,
 }
 
+/// One selectable LRCLIB search candidate sent to the frontend for "Find other lyrics".
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsCandidate {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration: Option<f64>,
+    pub synced: Option<String>,
+    pub plain: Option<String>,
+    pub has_times: bool,
+}
+
 impl Lyrics {
     /// Whether there are any lyrics at all; the default value means "not found".
-    fn found(&self) -> bool {
+    pub fn found(&self) -> bool {
         self.synced.is_some() || self.plain.is_some()
     }
 }
@@ -56,6 +80,9 @@ struct Entry {
     lyrics: Lyrics,
     /// For a miss, the unix time the look-up found nothing.
     missing_since: Option<u64>,
+    /// For a plain-only hit, the unix time synced lyrics were last checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_at: Option<u64>,
 }
 
 /// Whether a miss recorded at `missing_since` is still trusted at `now`, i.e. younger than
@@ -63,6 +90,11 @@ struct Entry {
 /// so a timezone or NTP jump can't make the app hammer the service.
 fn miss_fresh(missing_since: u64, now: u64) -> bool {
     now.saturating_sub(missing_since) < MISS_TTL
+}
+
+/// Whether a plain-only check at `checked_at` is still within [`PLAIN_RETRY_TTL`].
+fn plain_fresh(checked_at: u64, now: u64) -> bool {
+    now.saturating_sub(checked_at) < PLAIN_RETRY_TTL
 }
 
 /// The current unix time in seconds, or `0` if the clock is before 1970.
@@ -244,7 +276,11 @@ fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     }
-    let entry = Entry { lyrics: lyrics.clone(), missing_since: (!lyrics.found()).then(now) };
+    let entry = Entry {
+        lyrics: lyrics.clone(),
+        missing_since: (!lyrics.found()).then(now),
+        checked_at: (lyrics.synced.is_none() && lyrics.plain.is_some()).then(now),
+    };
     let bytes = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
     std::fs::write(&file, bytes).map_err(|e| format!("Could not cache lyrics: {e}"))
 }
@@ -288,16 +324,33 @@ pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
     (art, cached_lyrics(base, t))
 }
 
-/// Lyrics the cache holds for a track, without touching the network. A remembered miss, or a
-/// track with no artist tag, gives `None`.
+/// Lyrics the cache holds for a track, without touching the network. A remembered miss gives `None`.
 pub fn cached_lyrics(base: &Path, t: &Track) -> Option<Lyrics> {
-    let artist = t.album_artist.clone().or(t.artist.clone())?;
+    let artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
+    if artist.trim().is_empty() && t.title.trim().is_empty() {
+        return None;
+    }
     let k = key(&[&artist, &t.title, t.album.as_deref().unwrap_or("")]);
     read_entry(base, &k).map(|e| e.lyrics).filter(Lyrics::found)
 }
 
-/// Lyrics for a track: from the cache when it has them or a recent miss, otherwise from LRCLIB,
-/// whose answer (found or not) is then cached.
+/// Saves a user-selected LRCLIB lyric sheet into the song's existing cache entry.
+pub fn save_lyrics_choice(base: &Path, t: &Track, lyrics: Lyrics) -> Result<Lyrics, String> {
+    let tags_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
+    let k = key(&[&tags_artist, &t.title, t.album.as_deref().unwrap_or("")]);
+    let clean = Lyrics {
+        synced: clean_lyrics_field(lyrics.synced),
+        plain: clean_lyrics_field(lyrics.plain),
+    };
+    if !clean.found() {
+        return Err("Chosen lyrics are empty.".into());
+    }
+    write_entry(base, &k, &clean)?;
+    Ok(clean)
+}
+
+/// Lyrics for a track: from the cache when it has synced lyrics, a recent plain-only check, or a
+/// recent miss; otherwise from LRCLIB, whose answer (found or not) is then cached.
 ///
 /// `artist` and `title` override the tags for the search only (see [`names`]). The cache stays
 /// keyed by the tags, so [`cached`] finds what this fetched. `Ok(None)` means no lyrics, including
@@ -319,42 +372,196 @@ pub async fn fetch_lyrics(
         return Ok(None);
     }
     let k = key(&[&tags_artist, &t.title, t.album.as_deref().unwrap_or("")]);
+    let mut cached_plain: Option<Lyrics> = None;
     if let Some(e) = read_entry(base, &k) {
-        if e.lyrics.found() {
+        if e.lyrics.synced.is_some() {
             return Ok(Some(e.lyrics));
         }
-        if e.missing_since.is_some_and(|s| miss_fresh(s, now())) {
+        if e.lyrics.plain.is_some() {
+            if e.checked_at.is_some_and(|s| plain_fresh(s, now())) {
+                return Ok(Some(e.lyrics));
+            }
+            // Retry plain-only cache entries at most once per 30 days to pick up newly timed sheets.
+            cached_plain = Some(e.lyrics);
+        } else if e.missing_since.is_some_and(|s| miss_fresh(s, now())) {
             return Ok(None);
         }
     }
-    let found = lrclib(&artist, &title, t.album.as_deref(), t.secs).await?;
-    write_entry(base, &k, &found)?;
-    Ok(found.found().then_some(found))
+    match lrclib(&artist, &title, t.album.as_deref(), t.secs).await {
+        Ok(found) => {
+            let best = if found.found() {
+                found
+            } else if let Some(prev) = cached_plain {
+                prev
+            } else {
+                found
+            };
+            write_entry(base, &k, &best)?;
+            Ok(best.found().then_some(best))
+        }
+        Err(err) => {
+            if let Some(prev) = cached_plain {
+                return Ok(Some(prev));
+            }
+            Err(err)
+        }
+    }
 }
-/// The [`Lyrics`] in one LRCLIB record, trimmed, with blank fields read as missing.
+
+fn clean_lyrics_field(raw: Option<String>) -> Option<String> {
+    let s = raw?;
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_LYRICS_BYTES {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn clean_meta_field(raw: Option<String>) -> String {
+    let Some(s) = raw else { return String::new() };
+    s.trim().chars().take(MAX_META_CHARS).collect()
+}
+
+/// The [`Lyrics`] in one LRCLIB record, trimmed and bounded, with blank fields read as missing.
 fn lyrics_of(r: Lrclib) -> Lyrics {
-    let clean = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    Lyrics { synced: clean(r.synced), plain: clean(r.plain) }
+    Lyrics {
+        synced: clean_lyrics_field(r.synced),
+        plain: clean_lyrics_field(r.plain),
+    }
+}
+
+/// Reads and parses a JSON response while refusing bodies larger than `max` bytes.
+async fn read_json_bounded<T: for<'de> Deserialize<'de>>(
+    mut r: reqwest::Response,
+    max: usize,
+    label: &str,
+) -> Result<T, String> {
+    if r.content_length().is_some_and(|n| n > max as u64) {
+        return Err(format!("{label}: response too large"));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| format!("{label}: {e}"))? {
+        if buf.len().saturating_add(chunk.len()) > max {
+            return Err(format!("{label}: response too large"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| format!("{label}: {e}"))
 }
 
 /// One record in an LRCLIB answer, from `/api/get` or each hit of `/api/search`.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default, Clone)]
 struct Lrclib {
+    #[serde(default)]
+    id: i64,
+    #[serde(default, rename = "trackName")]
+    track_name: Option<String>,
+    #[serde(default, rename = "artistName")]
+    artist_name: Option<String>,
+    #[serde(default, rename = "albumName")]
+    album_name: Option<String>,
     /// LRC-format lyrics.
-    #[serde(rename = "syncedLyrics")]
+    #[serde(default, rename = "syncedLyrics")]
     synced: Option<String>,
     /// Plain-text lyrics.
-    #[serde(rename = "plainLyrics")]
+    #[serde(default, rename = "plainLyrics")]
     plain: Option<String>,
     /// The recording's length in seconds.
+    #[serde(default)]
     duration: Option<f64>,
+}
+
+/// Chooses the best lyrics out of an optional exact `/api/get` record and `/api/search` hits.
+/// Prefers timed lyrics within 2 s (nearest duration first), keeping plain text as fallback.
+fn pick_best_hit(exact: Option<Lrclib>, hits: Vec<Lrclib>, secs: f64) -> Lyrics {
+    let exact_lyrics = exact.map(lyrics_of).unwrap_or_default();
+    if exact_lyrics.synced.is_some() {
+        return exact_lyrics;
+    }
+
+    let mut best_synced: Option<(f64, Lyrics)> = None;
+    let mut best_plain: Option<(f64, Lyrics)> = None;
+
+    for hit in hits.into_iter().take(MAX_LRCLIB_HITS) {
+        let Some(d) = hit.duration else { continue };
+        if !d.is_finite() {
+            continue;
+        }
+        let diff = (d - secs).abs();
+        if diff > 2.0 {
+            continue;
+        }
+        let l = lyrics_of(hit);
+        if l.synced.is_some() {
+            if best_synced.as_ref().is_none_or(|(bd, _)| diff < *bd) {
+                best_synced = Some((diff, l));
+            }
+        } else if l.plain.is_some() {
+            if best_plain.as_ref().is_none_or(|(bd, _)| diff < *bd) {
+                best_plain = Some((diff, l));
+            }
+        }
+    }
+
+    if let Some((_, mut synced)) = best_synced {
+        if synced.plain.is_none() {
+            synced.plain = exact_lyrics.plain;
+        }
+        return synced;
+    }
+    if exact_lyrics.plain.is_some() {
+        return exact_lyrics;
+    }
+    best_plain.map_or_else(Lyrics::default, |(_, l)| l)
+}
+
+fn candidates_of(hits: Vec<Lrclib>) -> Vec<LyricsCandidate> {
+    let mut out = Vec::new();
+    for hit in hits.into_iter().take(MAX_LRCLIB_HITS) {
+        let duration = hit.duration.filter(|d| d.is_finite() && *d >= 0.0);
+        let id = hit.id;
+        let title = clean_meta_field(hit.track_name);
+        let artist = clean_meta_field(hit.artist_name);
+        let album = clean_meta_field(hit.album_name);
+        let synced = clean_lyrics_field(hit.synced);
+        let plain = clean_lyrics_field(hit.plain);
+        if synced.is_none() && plain.is_none() {
+            continue;
+        }
+        let has_times = synced.is_some();
+        out.push(LyricsCandidate {
+            id,
+            title,
+            artist,
+            album,
+            duration,
+            synced,
+            plain,
+            has_times,
+        });
+    }
+    out.sort_by_key(|c| !c.has_times);
+    out
+}
+
+/// Searches LRCLIB for selectable lyrics candidates using only the query text (artist, title, album).
+pub async fn search_lyrics(query: &str) -> Result<Vec<LyricsCandidate>, String> {
+    let q: String = query.trim().chars().take(200).collect();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(r) = get(&format!("https://lrclib.net/api/search?q={}", encode(&q))).await? else {
+        return Ok(Vec::new());
+    };
+    let hits: Vec<Lrclib> = read_json_bounded(r, MAX_LRCLIB_BYTES, "LRCLIB answer").await?;
+    Ok(candidates_of(hits))
 }
 
 /// Looks lyrics up on LRCLIB, returning empty [`Lyrics`] when there are none.
 ///
-/// It first asks `/api/get` for an exact match on artist, title, album and length (`secs`). Failing
-/// that it searches for `"<artist> <title>"` and takes the first hit within two seconds of
-/// `secs`, so a cover or a different mix is not taken for this recording.
+/// It first asks `/api/get` for an exact match on artist, title, album and length (`secs`). If that
+/// returns no timed lyrics, it also searches for `"<artist> <title>"` and picks the best hit
+/// within two seconds (timed first, then nearest length), keeping plain text as fallback.
 async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Result<Lyrics, String> {
     let url = format!(
         "https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
@@ -363,20 +570,23 @@ async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Re
         encode(album.unwrap_or("")),
         secs.round() as i64
     );
-    if let Some(r) = get(&url).await? {
-        return Ok(lyrics_of(r.json().await.map_err(|e| format!("LRCLIB answer: {e}"))?));
-    }
-    // /get is exact: the search finds the same recording filed under a longer or shorter title
-    let q = encode(&format!("{artist} {title}"));
-    let Some(r) = get(&format!("https://lrclib.net/api/search?q={q}")).await? else {
-        return Ok(Lyrics::default());
+    let exact: Option<Lrclib> = match get(&url).await? {
+        Some(r) => Some(read_json_bounded(r, MAX_LRCLIB_BYTES, "LRCLIB answer").await?),
+        None => None,
     };
-    let hits: Vec<Lrclib> = r.json().await.map_err(|e| format!("LRCLIB answer: {e}"))?;
-    // only a take the same length is this recording, not a cover or a different mix
-    Ok(hits
-        .into_iter()
-        .find(|h| h.duration.is_some_and(|d| (d - secs).abs() <= 2.0))
-        .map_or_else(Lyrics::default, lyrics_of))
+    let exact_preview = exact.clone().map(lyrics_of).unwrap_or_default();
+    if exact_preview.synced.is_some() {
+        return Ok(exact_preview);
+    }
+    // /get is exact or plain-only: search too so a timed sheet within 2 s can win
+    let q = encode(&format!("{artist} {title}"));
+    let hits: Vec<Lrclib> = match get(&format!("https://lrclib.net/api/search?q={q}")).await {
+        Ok(Some(r)) => read_json_bounded(r, MAX_LRCLIB_BYTES, "LRCLIB answer").await?,
+        Ok(None) => Vec::new(),
+        Err(_) if exact_preview.plain.is_some() => return Ok(exact_preview),
+        Err(e) => return Err(e),
+    };
+    Ok(pick_best_hit(exact, hits, secs))
 }
 
 /// A MusicBrainz release search answer; only the release IDs are used.
@@ -639,6 +849,110 @@ mod tests {
         assert_eq!(recording_key("Nirvana", "Come As You Are"), recording_key("nirvana", " come as you are "));
         assert_ne!(recording_key("Nirvana", "Nevermind"), key(&["Nirvana", "Nevermind"]));
         assert_ne!(recording_key("Nirvana", "Come As You Are"), recording_key("Nirvana", "Something Else"));
+    }
+
+    fn hit(duration: Option<f64>, synced: Option<&str>, plain: Option<&str>) -> Lrclib {
+        Lrclib {
+            id: 1,
+            track_name: Some("Song".into()),
+            artist_name: Some("Band".into()),
+            album_name: Some("Record".into()),
+            synced: synced.map(Into::into),
+            plain: plain.map(Into::into),
+            duration,
+        }
+    }
+
+    #[test]
+    fn pick_best_hit_prefers_synced_within_two_seconds_and_nearest_length() {
+        // exact synced wins immediately over search hits
+        let exact_synced = hit(Some(200.0), Some("[00:01.00]exact"), Some("exact"));
+        let got = pick_best_hit(
+            Some(exact_synced),
+            vec![hit(Some(200.0), Some("[00:01.00]other"), None)],
+            200.0,
+        );
+        assert_eq!(got.synced.as_deref(), Some("[00:01.00]exact"));
+
+        // exact plain-only lets a synced search hit within 2 s win, choosing the nearest duration
+        let exact_plain = hit(Some(200.0), Some("   "), Some("exact plain"));
+        let got = pick_best_hit(
+            Some(exact_plain),
+            vec![
+                hit(Some(201.8), Some("[00:01.00]farther"), None),
+                hit(Some(200.2), None, Some("closer plain")),
+                hit(Some(199.6), Some("[00:01.00]nearest"), None),
+                hit(Some(205.0), Some("[00:01.00]too far"), None),
+            ],
+            200.0,
+        );
+        assert_eq!(got.synced.as_deref(), Some("[00:01.00]nearest"));
+        assert_eq!(got.plain.as_deref(), Some("exact plain"));
+
+        // synced hit outside 2 s is rejected; exact plain stays the fallback
+        let got = pick_best_hit(
+            Some(hit(Some(200.0), None, Some("exact plain"))),
+            vec![
+                hit(Some(202.5), Some("[00:01.00]too far"), None),
+                hit(Some(200.1), None, Some("search plain")),
+            ],
+            200.0,
+        );
+        assert_eq!(got.synced, None);
+        assert_eq!(got.plain.as_deref(), Some("exact plain"));
+
+        // with no exact answer, nearest plain within 2 s is chosen when no synced exists
+        let got = pick_best_hit(
+            None,
+            vec![
+                hit(Some(201.5), None, Some("plain a")),
+                hit(Some(199.8), None, Some("plain b")),
+            ],
+            200.0,
+        );
+        assert_eq!(got.plain.as_deref(), Some("plain b"));
+    }
+
+    #[test]
+    fn plain_only_cache_retries_at_most_once_in_thirty_days() {
+        let now = 1_800_000_000;
+        assert!(plain_fresh(now, now));
+        assert!(plain_fresh(now - PLAIN_RETRY_TTL + 1, now));
+        assert!(!plain_fresh(now - PLAIN_RETRY_TTL, now));
+        assert!(plain_fresh(now + 120, now));
+    }
+
+    #[test]
+    fn candidates_are_bounded_and_timed_first() {
+        let mut hits = Vec::new();
+        for i in 0..30 {
+            let synced = (i % 2 == 1).then_some("[00:01.00]line");
+            let mut h = hit(Some(180.0 + i as f64), synced, Some("line"));
+            h.id = i;
+            h.track_name = Some("x".repeat(400));
+            hits.push(h);
+        }
+        hits.push(hit(Some(180.0), None, Some("   ")));
+        let list = candidates_of(hits);
+        assert_eq!(list.len(), MAX_LRCLIB_HITS);
+        assert!(list[0].has_times);
+        assert!(!list.last().unwrap().has_times);
+        assert_eq!(list[0].title.chars().count(), MAX_META_CHARS);
+    }
+
+    #[test]
+    fn save_lyrics_choice_updates_cache_entry() {
+        let dir = std::env::temp_dir().join("plinth_lyrics_choice_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = track(Some("Band"), "Song", Some("Record"));
+        let chosen = Lyrics {
+            synced: Some("[00:01.00]picked".into()),
+            plain: Some("picked".into()),
+        };
+        let saved = save_lyrics_choice(&dir, &t, chosen.clone()).unwrap();
+        assert_eq!(saved, chosen);
+        assert_eq!(cached_lyrics(&dir, &t), Some(chosen));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The real services, to prove the URLs, the parsing and the cache layout still line up:
