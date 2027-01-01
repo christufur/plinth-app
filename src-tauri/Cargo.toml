@@ -37,6 +37,8 @@ notify-debouncer-mini = "0.8.0"
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# from yt-dlp, and built in: Homebrew's copy is refused by the hardened runtime and absent on other Macs
+lzma-sys = { version = "0.1", features = ["static"] }
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = [
