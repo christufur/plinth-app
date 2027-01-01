@@ -398,6 +398,8 @@
     }
     // leave ⌘M, ⌘R and the like to the system
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).tagName === "INPUT") return;
+    // Space on a lyric line goes to that line
+    if (e.key === " " && (e.target as HTMLElement).matches(".sheet .line")) return;
     const fn = playerKey(e);
     if (fn) {
       e.preventDefault();

@@ -342,6 +342,13 @@ pub fn cached_lyrics(base: &Path, t: &Track) -> Option<Lyrics> {
     read_entry(base, &k).map(|e| e.lyrics).filter(Lyrics::found)
 }
 
+/// Whether the cached lyrics of a track were picked by hand, see [`save_lyrics_choice`].
+pub fn picked_lyrics(base: &Path, t: &Track) -> bool {
+    let artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
+    let k = key(&[&artist, &t.title, t.album.as_deref().unwrap_or("")]);
+    read_entry(base, &k).is_some_and(|e| e.checked_at == Some(u64::MAX))
+}
+
 /// Saves a user-selected LRCLIB lyric sheet into the song's existing cache entry.
 pub fn save_lyrics_choice(base: &Path, t: &Track, lyrics: Lyrics) -> Result<Lyrics, String> {
     let tags_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
@@ -973,6 +980,7 @@ mod tests {
         let saved = save_lyrics_choice(&dir, &t, chosen.clone()).unwrap();
         assert_eq!(saved, chosen);
         assert_eq!(cached_lyrics(&dir, &t), Some(chosen));
+        assert!(picked_lyrics(&dir, &t));
         // a plain pick never comes up for the recheck
         save_lyrics_choice(&dir, &t, Lyrics { plain: Some("mine".into()), ..Default::default() }).unwrap();
         let e = read_entry(&dir, &key(&["Band", "Song", "Record"])).unwrap();

@@ -130,7 +130,7 @@
   let rowOrderByLine: number[] = [];
   let allRows: HTMLElement[] = [];
   let wordEntries: WordEntry[][] = [];
-  let extraIndices: number[] = [];
+  let extraIndices = new Set<number>();
   let gapEntries: GapEntry[] = [];
   const activeAnims = new Map<HTMLElement, Animation>();
 
@@ -232,7 +232,7 @@
     btnEls = new Array(sheet.length);
     rowOrderByLine = new Array(sheet.length);
     wordEntries = new Array(sheet.length);
-    extraIndices = overlapLines(sheet);
+    extraIndices = new Set(overlapLines(sheet));
     gapEntries = [];
 
     for (let oi = 0; oi < allRows.length; oi++) {
@@ -306,7 +306,7 @@
       const line = sheet[i];
       if (!btn || !line) return;
       const d = activeIdx < 0 ? i + 1 : i - activeIdx;
-      const isActive = i === activeIdx || (extraIndices.includes(i) && isLive(line, effPos));
+      const isActive = i === activeIdx || (extraIndices.has(i) && isLive(line, effPos));
       const op = isActive ? 1 : lineOpacity(d, isReading);
       const bl = isActive ? 0 : lineBlur(d, isStage, isReading, reduced);
       btn.style.opacity = String(op);
@@ -534,7 +534,7 @@
       rowEls = [];
       btnEls = [];
       wordEntries = [];
-      extraIndices = [];
+      extraIndices = new Set();
       gapEntries = [];
       curActive = -1;
       curGap = -1;

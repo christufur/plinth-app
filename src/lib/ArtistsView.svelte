@@ -273,25 +273,28 @@
   {/if}
 
   {#if open}
-    <div class="pane" data-scroller={narrow ? undefined : ""} bind:this={pane}>
-      {#key current}
-        {@const tracks = byName.get(current) ?? []}
-        <ArtistPage
-          artist={current}
-          {tracks}
-          durationText={durationOf(tracks)}
-          {onopenalbum}
-          {onplayalbum}
-          {onopenplaylist}
-          onplay={() => onplay(tracks)}
-          onshuffle={() => onshuffle(tracks)}
-          {onmenu}
-          {more}
-          {onmore}
-          {mixedSources}
-        />
-      {/key}
-    </div>
+    <!-- the song list finds its scroller once, and that changes with the width -->
+    {#key narrow}
+      <div class="pane" data-scroller={narrow ? undefined : ""} bind:this={pane}>
+        {#key current}
+          {@const tracks = byName.get(current) ?? []}
+          <ArtistPage
+            artist={current}
+            {tracks}
+            durationText={durationOf(tracks)}
+            {onopenalbum}
+            {onplayalbum}
+            {onopenplaylist}
+            onplay={() => onplay(tracks)}
+            onshuffle={() => onshuffle(tracks)}
+            {onmenu}
+            {more}
+            {onmore}
+            {mixedSources}
+          />
+        {/key}
+      </div>
+    {/key}
   {/if}
 </div>
 
