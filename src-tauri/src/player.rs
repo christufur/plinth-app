@@ -9,7 +9,7 @@
 //! | `track_changed`        | path (`String`)            | a track starts, by [`Cmd::Play`] or a gapless hand-over |
 //! | `state_changed`        | `"playing"` / `"paused"`   | playback starts, pauses or resumes                     |
 //! | `position`             | `(secs, duration)`         | every tick (about 100 ms) while a track is loaded      |
-//! | `track_ended`          | `()`                       | the player ran dry after playing                       |
+//! | `track_ended`          | path (`String`)            | the player ran dry after playing that track            |
 //! | `play_failed`          | path (`String`)            | a file to play is missing or not decodable             |
 //! | `audio_device_changed` | [`DeviceChanged`]          | the active output switches, falls back, or recovers    |
 //!
@@ -759,11 +759,11 @@ impl Engine {
             let _ = self.app.emit("position", (pos, self.duration));
         }
         if self.was_playing && empty {
-            self.current_path = None;
+            let ended = self.current_path.take();
             self.pos_offset = 0.0;
             self.last_pos = 0.0;
             self.paused = false;
-            let _ = self.app.emit("track_ended", ());
+            let _ = self.app.emit("track_ended", ended);
         }
         self.was_playing = playing;
     }

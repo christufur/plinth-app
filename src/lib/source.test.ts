@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { expect, test } from "bun:test";
-import { inSource } from "./source";
+import { endedLate, fromOtherEngine, inSource } from "./source";
 import type { Track } from "./library.svelte";
 
 test("inSource splits Apple Music songs from files", () => {
@@ -8,4 +8,18 @@ test("inSource splits Apple Music songs from files", () => {
   expect(inSource(list, "all")).toBe(list);
   expect(inSource(list, "apple")).toEqual([list[0]]);
   expect(inSource(list, "files")).toEqual([list[1]]);
+});
+
+test("late reports about the song before are told apart", () => {
+  expect(fromOtherEngine("/a.mp3", "apple:00ff")).toBe(true);
+  expect(fromOtherEngine("apple:00ff", "/a.mp3")).toBe(true);
+  expect(fromOtherEngine("/b.mp3", "/a.mp3")).toBe(false);
+  expect(fromOtherEngine("/a.mp3", null)).toBe(false);
+
+  expect(endedLate("/a.mp3", "/a.mp3", null)).toBe(false);
+  // the pick came first, then the end of the old song
+  expect(endedLate("/a.mp3", "/b.mp3", null)).toBe(true);
+  // a hand-over beat a change of the queue: the song really played, so its end counts
+  expect(endedLate("/c.mp3", "/b.mp3", "/c.mp3")).toBe(false);
+  expect(endedLate(null, "/b.mp3", null)).toBe(false);
 });

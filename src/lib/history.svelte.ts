@@ -101,6 +101,8 @@ listen<[number, number]>("position", (e) => {
   if (res.play) recordPlay(res.play);
 }).catch(() => {});
 
-listen("track_ended", () => {
+listen<string | null>("track_ended", (e) => {
+  // a late end of the song before
+  if (e.payload && e.payload !== tracker.path) return;
   tracker = stepPlayTracker(tracker, { kind: "end" }).state;
 }).catch(() => {});

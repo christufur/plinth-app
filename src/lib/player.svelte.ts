@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { backStep, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp } from "$lib/queue";
 import { library } from "$lib/library.svelte";
+import { endedLate, fromOtherEngine } from "$lib/source";
 
 type PlayState = "playing" | "paused" | "stopped";
 
@@ -43,6 +44,9 @@ let resumeAt = 0;
 let staged: ReturnType<typeof nextTrack> = null;
 // what stopAtEnd took back out of the audio thread; its hand-over may already be on the way
 let late: ReturnType<typeof nextTrack> = null;
+// the last track an engine said it started since the last play; differs from `now` if a hand-over beat
+// a change of the queue
+let heard: string | null = null;
 // `send` is false for a gapless hand-over: the audio thread is already on the track, so only the
 // lists need to move
 function start(path: string, send = true) {
@@ -50,7 +54,7 @@ function start(path: string, send = true) {
   now = path;
   resumeAt = 0;
   // play empties the audio thread, and a hand-over has just used it up
-  staged = late = null;
+  staged = late = heard = null;
   return send ? invoke("play", { path }) : Promise.resolve();
 }
 
@@ -70,6 +74,7 @@ function dropUndo() {
 }
 
 listen<string>("track_changed", (e) => {
+  if (fromOtherEngine(e.payload, now)) return;
   failed = 0;
   player.track = e.payload;
   player.pos = 0;
@@ -84,6 +89,7 @@ listen<string>("track_changed", (e) => {
     player.stopAtEnd = false;
     invoke("pause");
   }
+  heard = e.payload;
 });
 listen<PlayState>("state_changed", (e) => (player.state = e.payload));
 listen<[number, number]>("position", (e) => ([player.pos, player.duration] = e.payload));
@@ -94,7 +100,9 @@ listen<string>("play_failed", (e) => {
   if (e.payload !== now || ++failed > player.queue.length + player.context.length) return;
   next();
 });
-listen("track_ended", () => {
+listen<string | null>("track_ended", (e) => {
+  // the user picked another song just as this one ended: going on now would skip their pick
+  if (endedLate(e.payload, now, heard)) return;
   player.state = "stopped";
   player.pos = 0;
   if (player.stopAtEnd) player.stopAtEnd = false;
@@ -245,7 +253,7 @@ export function prev() {
   dropUndo();
   // not start(): going back must not push the track we just left onto the history
   now = path;
-  staged = late = null;
+  staged = late = heard = null;
   return invoke("play", { path });
 }
 

@@ -65,7 +65,9 @@
       listen<[number, number]>("position", (e) => ([pos, duration] = e.payload)),
       listen("track_changed", () => (pos = 0)),
       // Rust sends no state_changed when a track runs out
-      listen("track_ended", () => {
+      listen<string | null>("track_ended", (e) => {
+        // a late end of the song before
+        if (e.payload && e.payload !== song.path) return;
         playState = "stopped";
         pos = 0;
       }),
