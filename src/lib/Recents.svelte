@@ -3,6 +3,7 @@
   import type { Track } from "$lib/library.svelte";
   import { recentTracks } from "$lib/history";
   import { clearPlays, history } from "$lib/history.svelte";
+  import { go } from "$lib/nav.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
 
   let {
@@ -32,7 +33,7 @@
   <div>
     <h1 class="page-title">Recently played</h1>
     <p class="page-sub">
-      <span class="num">{tracks.length}</span>
+      {tracks.length}
       {tracks.length === 1 ? "song" : "songs"}
     </p>
   </div>
@@ -45,7 +46,15 @@
   <p class="error" role="alert">Play history has a problem: {history.error}</p>
 {/if}
 
-<TrackTable {tracks} empty="No songs played yet." {onmenu} {mixedSources} showPlayed listKey="recents" />
+{#if tracks.length}
+  <TrackTable {tracks} {onmenu} {mixedSources} showPlayed listKey="recents" />
+{:else}
+  <div class="nothing">
+    <p>No songs played yet.</p>
+    <p class="hint">Play a song and it shows here.</p>
+    <button type="button" class="btn" onclick={() => go("albums")}>Browse albums</button>
+  </div>
+{/if}
 
 <style>
   .page-head {
@@ -72,6 +81,21 @@
     margin: 0 0 12px;
     font-size: var(--fs-small);
     color: var(--negative);
+  }
+  .nothing {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .nothing p {
+    margin: 0;
+  }
+  .hint {
+    color: var(--muted);
+  }
+  .nothing .btn {
+    margin-top: 12px;
   }
   .actions {
     display: flex;
