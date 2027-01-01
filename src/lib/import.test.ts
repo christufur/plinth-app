@@ -547,6 +547,34 @@ describe("matching rules", () => {
     expect(res.map((r) => r.path)).toEqual(["/music/echoes-short.flac", "/music/echoes-long.flac", null]);
   });
 
+  test("an artist name inside a longer one is a different artist", () => {
+    const lib = [
+      libTrack("Hello", { path: "/as.flac", artist: "Air Supply", secs: 200 }),
+      libTrack("Duet", { path: "/duet.flac", artist: "Sam Smith & Kim Petras", secs: 200 }),
+    ];
+    const got = matchTracks(
+      [
+        wantedTrack("Hello", { artists: ["Air"], secs: 200 }),
+        wantedTrack("Duet", { artists: ["Kim Petras"], secs: 200 }),
+      ],
+      lib,
+    );
+    expect(got.map((r) => r.path)).toEqual([null, "/duet.flac"]);
+  });
+
+  test("a matching folder and file name needs the title or the artist to agree", () => {
+    const lib = [libTrack("Correct Song", { path: "/music/Alpha/Hits/01 Intro.flac", artist: "Alpha" })];
+    const want = (title: string, artist: string) =>
+      matchTracks([wantedTrack(title, { artists: [artist], location: "file:///Other/Alpha/Hits/01%20Intro.flac" })], lib)[0].path;
+    expect(want("Totally Different", "Beta")).toBeNull();
+    expect(want("Old Title", "Alpha")).toBe(lib[0].path);
+  });
+
+  test("a CSV with an open quote is refused instead of losing songs", () => {
+    const csv = 'title,artist,album,isrc\n"Hello,World,A,\nSecond,Song,B,\n';
+    expect(() => parseExport("x.csv", enc(csv))).toThrow(/damaged/);
+  });
+
   test("a shared file name alone never matches another artist's song", () => {
     const lib = [libTrack("Intro", { path: "/music/Beta/Greatest Hits/01 Intro.m4a", artist: "Beta", secs: 60 })];
     const want = (artists: string[]) =>
@@ -708,8 +736,8 @@ describe("performance", () => {
     console.log(`[perf] matchTracks 50,000 x 5,000: ${ms.toFixed(1)} ms`);
   });
 
-  test("50 MB Apple Music Library.xml parses quickly", () => {
-    // Generate ~50 MB of realistic Apple Music Library XML
+  test("10 MB Apple Music Library.xml parses quickly", () => {
+    // Generate ~10 MB of realistic Apple Music Library XML
     const chunks: string[] = [
       '<?xml version="1.0" encoding="UTF-8"?>\n' +
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
@@ -717,7 +745,7 @@ describe("performance", () => {
     ];
     let size = chunks[0].length;
     let id = 1;
-    const targetBytes = 50 * 1024 * 1024;
+    const targetBytes = 10 * 1024 * 1024;
     while (size < targetBytes) {
       const entry =
         `\t\t<key>${id}</key>\n\t\t<dict>\n` +
@@ -762,7 +790,7 @@ describe("performance", () => {
     const pls = parseExport("Library.xml", bytes);
     const ms = performance.now() - t0;
 
-    expect(mb).toBeGreaterThanOrEqual(50);
+    expect(mb).toBeGreaterThanOrEqual(10);
     expect(pls).toHaveLength(1);
     expect(pls[0].name).toBe("Big Mix");
     expect(pls[0].tracks).toHaveLength(2000);

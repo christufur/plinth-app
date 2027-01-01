@@ -848,6 +848,9 @@ function parseDelimitedTable(text: string, sep: string): string[][] {
     }
   }
 
+  // an open quote would have swallowed every later song into one title
+  if (inQuotes) throw new Error("This file is damaged: a quote is never closed. Export it again and try once more.");
+
   if (field.length > 0 || row.length > 0) {
     row.push(field);
     if (row.length > 1 || row[0] !== "") rows.push(row);
@@ -1549,39 +1552,26 @@ type IndexedTrack = {
   normTitle: string;
   versions: string;
   normAlbum: string;
-  normArtist: string;
-  normAlbumArtist: string;
+  artistKeys: string[];
 };
 
-function artistMatches(wantedFirst: string, c: IndexedTrack): boolean {
-  if (!wantedFirst) return false;
-  if (c.normArtist) {
-    if (c.normArtist === wantedFirst) return true;
-    if (` ${c.normArtist} `.includes(` ${wantedFirst} `)) return true;
+// The full artist tag plus each credited name in it: "Sam Smith feat. Kim Petras" and "Sam Smith & Kim Petras" both give "sam smith"
+// Whole names only, so "Air" never matches "Air Supply"
+function artistKeys(raw: string | null): string[] {
+  if (!raw) return [];
+  const keys = [normArtist(raw)];
+  if (/[,;&/]|feat|ft\b/i.test(raw)) {
+    for (const part of stripInlineFeat(raw).split(/[,;&/]/)) keys.push(normArtist(part));
   }
-  if (c.normAlbumArtist) {
-    if (c.normAlbumArtist === wantedFirst) return true;
-    if (` ${c.normAlbumArtist} `.includes(` ${wantedFirst} `)) return true;
-  }
-  return false;
+  return keys.filter(Boolean);
 }
 
-// Extract keys for indexing a library track by artist so Rule 4 finds "Sam Smith" inside "Sam Smith feat. Kim Petras"
-function artistIndexKeys(raw: string | null, full: string): string[] {
-  if (!raw || !full) return [];
-  const keys = [full];
-  // Most artists have a single name with no separators
-  if (!raw.includes(",") && !raw.includes(";") && !/feat|ft\b/i.test(raw)) return keys;
-  const noFeat = stripInlineFeat(raw);
-  const parts = noFeat.split(/[,;]/);
-  for (const p of parts) {
-    const k = normArtist(p);
-    if (k && !keys.includes(k)) keys.push(k);
-  }
-  return keys;
-}
+const artistMatches = (wantedFirst: string, c: IndexedTrack) => c.artistKeys.includes(wantedFirst);
 
 // Banded Levenshtein distance with early exit once every cell in a row exceeds maxDist
+let rowA = new Int32Array(256);
+let rowB = new Int32Array(256);
+
 function boundedLevenshtein(a: string, b: string, maxDist: number): number {
   const m = a.length;
   const n = b.length;
@@ -1589,8 +1579,13 @@ function boundedLevenshtein(a: string, b: string, maxDist: number): number {
   if (m === 0) return n;
   if (n === 0) return m;
 
-  let prev = new Int32Array(n + 1);
-  let curr = new Int32Array(n + 1);
+  // shared rows: one artist can have thousands of songs, and an allocation per pair costs more than the comparison
+  if (rowA.length <= n) {
+    rowA = new Int32Array(n + 1);
+    rowB = new Int32Array(n + 1);
+  }
+  let prev = rowA;
+  let curr = rowB;
   for (let j = 0; j <= n; j++) prev[j] = j;
 
   for (let i = 1; i <= m; i++) {
@@ -1676,17 +1671,15 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
 
   for (let i = 0; i < library.length; i++) {
     const track = library[i];
-    const normArt = track.artist ? normArtist(track.artist) : "";
-    const normAlbArt =
-      track.album_artist === track.artist ? normArt : track.album_artist ? normArtist(track.album_artist) : "";
     const indexed: IndexedTrack = {
       track,
       index: i,
       normTitle: norm(track.title),
       versions: versionKey(track.title),
       normAlbum: track.album ? norm(track.album) : "",
-      normArtist: normArt,
-      normAlbumArtist: normAlbArt,
+      artistKeys: [
+        ...new Set([...artistKeys(track.artist), ...(track.album_artist === track.artist ? [] : artistKeys(track.album_artist))]),
+      ],
     };
 
     if (byExactPath && byPathTail) {
@@ -1717,30 +1710,10 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
       else byTitle.set(indexed.normTitle, [indexed]);
     }
 
-    if (normArt) {
-      const aKeys = artistIndexKeys(track.artist, normArt);
-      if (track.album_artist && track.album_artist !== track.artist) {
-        const seen = new Set(aKeys);
-        for (const k of artistIndexKeys(track.album_artist, normAlbArt)) seen.add(k);
-        for (const k of seen) {
-          const bucket = byArtist.get(k);
-          if (bucket) bucket.push(indexed);
-          else byArtist.set(k, [indexed]);
-        }
-      } else {
-        for (let j = 0; j < aKeys.length; j++) {
-          const k = aKeys[j];
-          const bucket = byArtist.get(k);
-          if (bucket) bucket.push(indexed);
-          else byArtist.set(k, [indexed]);
-        }
-      }
-    } else if (normAlbArt) {
-      for (const k of artistIndexKeys(track.album_artist, normAlbArt)) {
-        const bucket = byArtist.get(k);
-        if (bucket) bucket.push(indexed);
-        else byArtist.set(k, [indexed]);
-      }
+    for (const k of indexed.artistKeys) {
+      const bucket = byArtist.get(k);
+      if (bucket) bucket.push(indexed);
+      else byArtist.set(k, [indexed]);
     }
   }
 
@@ -1765,9 +1738,10 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
         const tail = segs.slice(segs.length - d).join("/");
         const hit = byPathTail.get(tail);
         if (hit) {
-          // "01 Intro.m4a" or "Greatest Hits/01 Intro.m4a" can be another artist's file, so a short tail needs the tags to agree
-          const sure =
-            d >= 3 || w.artists.length === 0 || (hit.normTitle === norm(w.title) && artistMatches(normArtist(w.artists[0]), hit));
+          // "01 Intro.m4a" or "Greatest Hits/01 Intro.m4a" can be another artist's file, so a short tail needs both tags to agree
+          const sameTitle = hit.normTitle === norm(w.title);
+          const sameArtist = w.artists.length > 0 && artistMatches(normArtist(w.artists[0]), hit);
+          const sure = w.artists.length === 0 || (d >= 3 ? sameTitle || sameArtist : sameTitle && sameArtist);
           if (sure) tailMatch = hit.track.path;
           break;
         }

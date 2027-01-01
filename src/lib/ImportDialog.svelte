@@ -2,7 +2,7 @@
   import Dialog from "$lib/Dialog.svelte";
   import { matchTracks, parseExport, type ImportedTrack, type MatchResult } from "$lib/import";
   import { library, type Track } from "$lib/library.svelte";
-  import { importPlaylists } from "$lib/playlists.svelte";
+  import { importPlaylists, playlists } from "$lib/playlists.svelte";
 
   let {
     onclose,
@@ -135,8 +135,9 @@
   function runImport() {
     if (!readyToImport.length) return;
     const firstId = importPlaylists(readyToImport);
-    if (firstId) ondone(firstId);
-    else onclose();
+    if (firstId) return ondone(firstId);
+    // nothing was saved: keep the report open so the matching is not lost
+    errors = [{ file: "Your playlists", message: playlists.error ?? "They are still loading. Try again in a moment." }];
   }
 </script>
 

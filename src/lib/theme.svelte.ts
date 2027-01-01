@@ -1,5 +1,5 @@
 import builtinIndex from "../../themes/index.json";
-import { cssVars, parseTheme, type Theme } from "$lib/themes";
+import { contrast, cssVars, parseTheme, type Theme } from "$lib/themes";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -251,11 +251,13 @@ export async function refreshGallery(): Promise<Theme[]> {
       throw new Error("Gallery index has no themes list");
     }
     const parsed: Theme[] = [];
-    const seen = new Set<string>();
+    // the app's own copy of a built-in theme is the one that applies, so it is also the one shown
+    const seen = new Set<string>(BUILTIN_IDS);
     for (const entry of data.themes) {
       try {
         const t = parseTheme(entry);
-        if (!seen.has(t.id)) {
+        // the theme check in CI refuses unreadable themes, so one here means the index was changed by hand
+        if (!seen.has(t.id) && contrast(t).every((c) => c.ok)) {
           seen.add(t.id);
           parsed.push(t);
         }
@@ -263,7 +265,7 @@ export async function refreshGallery(): Promise<Theme[]> {
         // skip any bad entry so one broken theme cannot break the gallery
       }
     }
-    theme.gallery = parsed.length ? parsed : [...BUILTIN_THEMES];
+    theme.gallery = [...BUILTIN_THEMES, ...parsed];
   } catch {
     theme.gallery = [...BUILTIN_THEMES];
   } finally {
