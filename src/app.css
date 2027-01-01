@@ -426,6 +426,14 @@ button.row.active .num:first-child {
 .dragging.drag-no * {
   cursor: not-allowed !important;
 }
+/* the row in the hand (reorder.ts): solid, so its words and the row under it do not mix */
+.drag-lift {
+  position: relative;
+  z-index: 3;
+  border-radius: var(--radius-row);
+  background: var(--overlay) !important;
+  box-shadow: 0 6px 18px light-dark(#0002, #0006);
+}
 /* !important: a component's own row styles are more specific than these and would hide the mark */
 .drop-over {
   outline: 2px solid var(--accent) !important;

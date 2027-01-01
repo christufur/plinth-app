@@ -87,7 +87,8 @@ export const reorder: Action<HTMLElement, Params> = (handle, params) => {
       stop.abort();
       auto.stop();
       point(null);
-      item!.style.transform = item!.style.zIndex = item!.style.opacity = "";
+      item!.style.transform = "";
+      item!.classList.remove("drag-lift");
       if (moved) from.ondrag?.(false);
     }
 
@@ -101,8 +102,7 @@ export const reorder: Action<HTMLElement, Params> = (handle, params) => {
         if (!moved) {
           if (Math.abs(y - startY) < SLOP) return;
           moved = true;
-          item.style.zIndex = "2";
-          item.style.opacity = "0.85";
+          item.classList.add("drag-lift");
           from.ondrag?.(true);
         }
         update();
