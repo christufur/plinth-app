@@ -27,7 +27,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside class="side-panel" aria-label="Lyrics and up next" {onkeydown}>
-  <div class="head">
+  <div class="bar">
     <div class="tabs" role="group" aria-label="Panel">
       <button type="button" class:on={tab === "lyrics"} aria-pressed={tab === "lyrics"} onclick={() => setPanel("lyrics")}>
         Lyrics
@@ -61,7 +61,7 @@
     border-left: 1px solid var(--rule);
     background: var(--ground);
   }
-  .head {
+  .bar {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -96,6 +96,15 @@
   .body {
     flex: 1;
     min-height: 0;
+  }
+  /* the tab already says "Up next", so the list's own heading goes; its two actions stay */
+  .side-panel :global(.queue-list .q-head) {
+    justify-content: flex-end;
+    padding-bottom: 0;
+    border: none;
+  }
+  .side-panel :global(.queue-list .kicker) {
+    display: none;
   }
   /* the same lyrics as on Now Playing, set in the interface face for reading beside a page */
   .side-panel :global(.lyrics-wrap .kicker) {

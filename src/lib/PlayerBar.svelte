@@ -52,11 +52,6 @@
     await menu.popup();
   }
 
-  // reactive variables for marquee animation
-  let titleW = $state(0);
-  let textW = $state(0);
-  let overflow = $derived(textW > titleW + 1);
-
   // cover for the playing track
   let cover = $state<string | null>(null);
   $effect(() => {
@@ -95,18 +90,11 @@
         type="button"
         class="title"
         class:idle={!player.track}
-        class:fade={overflow}
         title={current ? title : undefined}
         disabled={!current?.album}
         onclick={() => current && onopen(current, "albums")}
-        bind:clientWidth={titleW}
       >
-        <div class="marquee" class:scrolling={overflow}>
-          <span bind:clientWidth={textW}>{title}</span>
-          {#if overflow}
-            <span aria-hidden="true">{title}</span>
-          {/if}
-        </div>
+        {title}
       </button>
       {#if playbackError.message}
         <div class="error-row" role="alert">
@@ -257,9 +245,10 @@
     display: block;
     box-sizing: border-box;
     width: 100%;
-    cursor: pointer;
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: pointer;
     font-size: 13.5px;
     font-weight: 600;
     line-height: 1.35;
@@ -272,13 +261,6 @@
   .title.idle {
     color: var(--muted);
     font-weight: 500;
-  }
-  /* soft edge shows the title runs on; hovering holds it still to read */
-  .title.fade {
-    mask-image: linear-gradient(90deg, currentColor 88%, transparent);
-  }
-  .title:hover .marquee {
-    animation-play-state: paused;
   }
   .sub {
     display: flex;
@@ -387,23 +369,6 @@
   .sleep:hover {
     background: var(--raised);
   }
-  .marquee {
-    display: inline-block;
-    width: max-content;
-  }
-  .marquee.scrolling {
-    animation: marquee 10s linear infinite;
-  }
-  /* inline spans report clientWidth 0, so the text width needs inline-block */
-  .marquee span {
-    display: inline-block;
-  }
-  /* gap between the two copies, same on both so -50% lands on the second copy;
-     margin, not padding, because clientWidth leaves margin out of the overflow check */
-  .marquee.scrolling span {
-    margin-right: 3rem;
-  }
-
   /* narrow windows: the volume line goes first (VolumeControl), then sizes; no control is dropped */
   @media (max-width: 900px) {
     .player-bar {
@@ -434,19 +399,6 @@
     }
     .center :global(.progress) {
       gap: 6px;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .marquee.scrolling {
-      animation: none;
-    }
-  }
-  @keyframes marquee {
-    from {
-      transform: translateX(0);
-    }
-    to {
-      transform: translateX(-50%);
     }
   }
 </style>

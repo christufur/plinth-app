@@ -175,7 +175,7 @@
     {#each top as it (it.id)}{@render item(it)}{/each}
 
     {#if pins.length}
-      <div class="head"><span class="label">Pinned</span></div>
+      <div class="section"><span class="label">Pinned</span></div>
       <div class="list">
       {#each pins as p, i (p.key)}
         <div class="pin" data-item={i}>
@@ -207,7 +207,7 @@
       </div>
     {/if}
 
-    <div class="head">
+    <div class="section">
       <span class="label">Library</span>
       <button type="button" class="icon small" aria-label="Add music or a playlist" title="Add" onclick={onadd}>
         <Plus size={17} aria-hidden="true" />
@@ -338,7 +338,7 @@
     overflow: hidden auto;
     scrollbar-width: thin;
   }
-  .head {
+  .section {
     display: flex;
     flex: none;
     align-items: center;
@@ -349,7 +349,7 @@
     font-weight: 600;
     color: var(--faint);
   }
-  .folded .head {
+  .folded .section {
     justify-content: center;
     min-height: 0;
     padding: 8px 0 2px;
@@ -490,6 +490,18 @@
     font-size: 11.5px;
     font-weight: 400;
     color: var(--faint);
+  }
+  /* a short window: every row of the icon rail still fits */
+  @media (max-height: 560px) {
+    .nav {
+      min-height: 28px;
+    }
+    .chevron {
+      top: 2px;
+    }
+    .sources {
+      min-height: 40px;
+    }
   }
   @media (prefers-reduced-motion: reduce) {
     .chevron :global(svg) {

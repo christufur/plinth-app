@@ -297,6 +297,8 @@
   }
   .progress .track {
     height: 5px;
+    /* seen on the player bar's surface in every theme */
+    background: color-mix(in srgb, var(--text) 16%, transparent);
   }
   .progress .thumb {
     opacity: 0;
