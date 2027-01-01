@@ -5,6 +5,7 @@ import {
   countryFromLocale,
   errorKind,
   groupResults,
+  indexLibrary,
   matchLibrary,
   type CatalogItem,
 } from "./catalog";
@@ -42,24 +43,29 @@ const track = (extra: Partial<Track> = {}): Track => ({
 
 describe("matchLibrary", () => {
   test("matches same normalised title and artist", () => {
-    expect(matchLibrary(item(), [track()])?.path).toBe("/music/static.flac");
-    expect(matchLibrary(item({ title: "Static Bloom (feat. Guest)" }), [track()])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item(), indexLibrary([track()]))?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ title: "Static Bloom (feat. Guest)" }), indexLibrary([track()]))?.path).toBe("/music/static.flac");
   });
 
   test("rejects a length more than 3 seconds off", () => {
-    expect(matchLibrary(item({ secs: 210 }), [track({ secs: 201 })])).toBeNull();
-    expect(matchLibrary(item({ secs: 203 }), [track({ secs: 201 })])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ secs: 210 }), indexLibrary([track({ secs: 201 })]))).toBeNull();
+    expect(matchLibrary(item({ secs: 203 }), indexLibrary([track({ secs: 201 })]))?.path).toBe("/music/static.flac");
+  });
+
+  test("finds a song on a compilation by its own artist", () => {
+    const t = track({ album_artist: "Various Artists" });
+    expect(matchLibrary(item(), indexLibrary([t]))).toBe(t);
   });
 
   test("skips length when either side is unknown", () => {
-    expect(matchLibrary(item({ secs: null }), [track({ secs: 90 })])?.path).toBe("/music/static.flac");
-    expect(matchLibrary(item({ secs: 201 }), [track({ secs: 0 })])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ secs: null }), indexLibrary([track({ secs: 90 })]))?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ secs: 201 }), indexLibrary([track({ secs: 0 })]))?.path).toBe("/music/static.flac");
   });
 
   test("matches an album by album title and artist", () => {
     const album = item({ kind: "album", title: "Glass Field", album: "Glass Field", secs: null });
-    expect(matchLibrary(album, [track()])?.path).toBe("/music/static.flac");
-    expect(matchLibrary(album, [track({ album: "Other" })])).toBeNull();
+    expect(matchLibrary(album, indexLibrary([track()]))?.path).toBe("/music/static.flac");
+    expect(matchLibrary(album, indexLibrary([track({ album: "Other" })]))).toBeNull();
   });
 });
 

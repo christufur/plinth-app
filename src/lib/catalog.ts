@@ -66,30 +66,45 @@ function lengthClose(itemSecs: number | null, trackSecs: number): boolean {
   return Math.abs(itemSecs - trackSecs) <= 3;
 }
 
-/** Library track for a catalogue item, or null. Title and artist use `norm` from import.ts. */
-export function matchLibrary(item: CatalogItem, tracks: Track[]): Track | null {
-  if (item.kind === "playlist") return null;
-  if (item.kind === "artist") {
-    const want = norm(item.title || item.artist);
-    if (!want) return null;
-    return tracks.find((t) => norm(artistOf(t)) === want) ?? null;
+export type LibraryIndex = Record<"song" | "album" | "artist", Map<string, Track[]>>;
+
+const pair = (title: string, artist: string) => `${title}\0${artist}`;
+
+/** Every library track under its normalised names. Build it once per library: `norm` is too slow to run per chart item. */
+export function indexLibrary(tracks: Track[]): LibraryIndex {
+  const index: LibraryIndex = { song: new Map(), album: new Map(), artist: new Map() };
+  // artist and album names repeat on every track
+  const seen = new Map<string, string>();
+  const name = (raw: string | null) => {
+    if (!raw) return "";
+    let n = seen.get(raw);
+    if (n === undefined) seen.set(raw, (n = norm(raw)));
+    return n;
+  };
+  const put = (map: Map<string, Track[]>, key: string, t: Track) => {
+    const list = map.get(key);
+    if (list) list.push(t);
+    else map.set(key, [t]);
+  };
+  for (const t of tracks) {
+    const title = norm(t.title);
+    const owner = name(artistOf(t));
+    // on a compilation the album artist is not who sings the song
+    for (const who of new Set([owner, name(t.artist)])) if (title && who) put(index.song, pair(title, who), t);
+    if (t.album && owner) put(index.album, pair(name(t.album), owner), t);
+    if (owner) put(index.artist, owner, t);
   }
-  if (item.kind === "album") {
-    const title = norm(item.title || item.album);
-    const artist = norm(item.artist);
-    if (!title) return null;
-    return (
-      tracks.find((t) => norm(t.album ?? "") === title && (!artist || norm(artistOf(t)) === artist)) ?? null
-    );
-  }
+  return index;
+}
+
+/** Library track for a catalogue item, or null. */
+export function matchLibrary(item: CatalogItem, index: LibraryIndex): Track | null {
   const title = norm(item.title);
-  const artist = norm(item.artist);
-  if (!title) return null;
-  return (
-    tracks.find(
-      (t) => norm(t.title) === title && (!artist || norm(artistOf(t)) === artist) && lengthClose(item.secs, t.secs),
-    ) ?? null
-  );
+  if (item.kind === "artist") return index.artist.get(title)?.[0] ?? null;
+  const key = pair(title, norm(item.artist));
+  if (item.kind === "album") return index.album.get(key)?.[0] ?? null;
+  if (item.kind === "song") return index.song.get(key)?.find((t) => lengthClose(item.secs, t.secs)) ?? null;
+  return null;
 }
 
 export function groupResults(items: CatalogItem[]): {

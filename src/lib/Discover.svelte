@@ -11,6 +11,7 @@
     COUNTRIES,
     appleMusicUrl,
     groupResults,
+    indexLibrary,
     matchLibrary,
     type CatalogItem,
   } from "$lib/catalog";
@@ -19,15 +20,19 @@
   let {
     tracks,
     onplay,
+    onopen,
   }: {
     tracks: Track[];
     onplay: (track: Track) => void;
+    // the library page of an album or artist, named by one of its tracks
+    onopen: (kind: "album" | "artist", track: Track) => void;
   } = $props();
 
   let showWait = $state(false);
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   let searchEl = $state<HTMLInputElement | null>(null);
 
+  let index = $derived(indexLibrary(tracks));
   let grouped = $derived(groupResults(discover.results));
   let searching = $derived(discover.query.trim().length > 0);
   let busy = $derived(discover.loading || discover.searching);
@@ -96,20 +101,21 @@
   }
 
   function activate(item: CatalogItem) {
-    const hit = matchLibrary(item, tracks);
-    if (hit) onplay(hit);
+    const hit = matchLibrary(item, index);
+    if (hit && (item.kind === "album" || item.kind === "artist")) onopen(item.kind, hit);
+    else if (hit) onplay(hit);
     else void openApple(item);
   }
 
   function actionLabel(item: CatalogItem): string {
-    return matchLibrary(item, tracks) ? "In your library" : "Open in Apple Music";
+    return matchLibrary(item, index) ? "In your library" : "Open in Apple Music";
   }
 </script>
 
 {#snippet cover(item: CatalogItem, size: "shelf" | "row")}
   <div class="art" class:row={size === "row"}>
     {#if item.cover}
-      <img src={item.cover} alt="" decoding="async" />
+      <img src={item.cover} alt="" loading="lazy" decoding="async" />
     {:else}
       <div class="placeholder" aria-hidden="true">
         <Disc3 size={size === "row" ? 18 : 28} strokeWidth={1.25} />

@@ -50,7 +50,9 @@ export function setCountry(code: string) {
   } catch {
     // ignore
   }
-  if (discover.opened && online.enabled) void loadCharts();
+  if (!discover.opened || !online.enabled) return;
+  void loadCharts();
+  if (discover.query.trim()) searchCatalog(discover.query);
 }
 
 export async function loadCharts() {
@@ -118,9 +120,4 @@ async function runSearch(query: string, gen: number) {
   } finally {
     if (gen === searchGen) discover.searching = false;
   }
-}
-
-export async function loadAlbum(id: string): Promise<CatalogItem[]> {
-  if (!online.enabled) return [];
-  return invoke<CatalogItem[]>("catalog_album", { id });
 }

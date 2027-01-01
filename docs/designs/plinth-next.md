@@ -82,13 +82,14 @@ Not taken: how Sonora plays Apple Music. It keeps the cookie of an Apple web sig
 Contracts (done in Rust): `log_play(path, at)`, `load_plays() -> {path, at}[]` oldest first, `clear_plays()`. `fetch_lyrics` and `cached_lyrics` now give the user's own sheet first; `synced` holds LRC, enhanced LRC (`<mm:ss.xx>` before each word) or TTML (starts with `<`).
 
 ### Wave 2c: a new shell [owner: new layout, Apple Music plus local files first]
-Goal: one place for all your music. The subscription and your own files look and act the same. This replaces the shell of design A. Mockup: `design/d.html` in the session's scratch folder (views home, album, albums).
+Goal: one place for all your music. The subscription and your own files look and act the same. This replaces the shell of design A. Mockup: `design/e.html` in the session's scratch folder (views home, album, albums).
 
 **Layout**
-- **Header = the player, 68 px, full width of the content.** Back and forward, transport, a display with cover, title, artist, both times and the seek line, then lyrics, queue, output, volume. Always solid. There is no bottom bar: one bar of 68 px replaces two of 132 px together.
-- **Sidebar:** Search (Cmd/Ctrl+K), Home, Discover. Library: Recently added, Albums, Artists, Songs. Playlists with small covers, pins first. At the bottom one entry: Sources and settings, with the state of Apple Music and the folders.
-- **Source switch** on Home and every library page: All, Apple Music, My files. Songs from files carry a small file mark; subscription songs carry none.
-- **Side panel, 340 px:** Lyrics or Up next beside the page, so you can browse and read at the same time. The cover in the header opens the full Now Playing page.
+- **Player at the bottom, 76 px, over the full width, always solid.** Left: cover, title, artist, heart. Middle: transport, and under it a long seek line with both times always visible. Right: lyrics, queue, output, volume. First idea was a player in the header; it was dropped: one row was too full, the seek line was short, and the window buttons on Windows sit there.
+- **Top strip, 48 px:** back and forward, search field, source switch. It is also the place to drag the window. Keep free space for the window buttons on Windows.
+- **Sidebar, 236 px:** Home, Discover. Library (+): Recently added, Albums, Artists, Songs. Pinned. Playlists (+) with small covers. At the bottom one entry, always visible: Sources and settings, with the state of Apple Music and the folders. Under 1000 px width it folds to icons.
+- **Source switch** in the strip: All, Apple Music, My files. It filters Home, library pages and search. It hides until there is more than one source. Songs from files carry a small file mark; subscription songs carry none.
+- **Side panel, 340 px:** Lyrics or Up next beside the page, so you can browse and read at the same time. The cover in the player opens the full Now Playing page.
 - **Home:** three large cards (continue, your week, not heard for a while), then shelves.
 - **Album and playlist pages** have a wash of colour from the cover. Lyrics use the interface font, bold, not a serif.
 
@@ -98,7 +99,7 @@ Goal: one place for all your music. The subscription and your own files look and
 |---|---|---|
 | "Add from URL" in the header | "+" beside Library: Add folder, Import playlists, Add from a link | It is used now and then. The header is for things used every few minutes. Next to a subscription, a YouTube button as the first thing says the wrong thing about the app |
 | Theme button and online-lookup button in the header | Settings and quick search | Set once, then left alone |
-| Bottom player bar | Header | Apple moved its controls to a clear bar at the bottom in macOS 26, and users complain: times need a hover and covers shine through |
+| Queue popover | Side panel | It covered the page and closed when you clicked elsewhere |
 | Counts in the sidebar | Page title line | Numbers there help nobody to choose |
 | Music folder switch in the sidebar | Sources and settings | With Apple Music there is more than one source |
 | Logo and name in the sidebar | Gone, window buttons take the place on a Mac | The user knows which app is open |

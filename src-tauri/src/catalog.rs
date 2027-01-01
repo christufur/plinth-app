@@ -15,7 +15,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
+const UA: &str = "Plinth";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY: usize = 1_000_000;
 const CHART_TTL: u64 = 6 * 60 * 60;
@@ -111,7 +111,9 @@ fn album_id(raw: &str) -> Result<String, String> {
 /// Rewrites an Apple artwork URL to about 400 px, and drops anything that is not Apple's image host.
 pub fn cover_url(raw: &str) -> Option<String> {
     let url = raw.trim();
-    if !url.starts_with("https://is1-ssl.mzstatic.com/") {
+    // is1-ssl to is5-ssl serve the same pictures
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    if !host.ends_with(".mzstatic.com") {
         return None;
     }
     let rewritten = url
