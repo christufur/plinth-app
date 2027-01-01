@@ -3,6 +3,9 @@
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import FileMusic from "@lucide/svelte/icons/file-music";
   import Play from "@lucide/svelte/icons/play";
+  import CalendarDays from "@lucide/svelte/icons/calendar-days";
+  import History from "@lucide/svelte/icons/history";
+  import Clock from "@lucide/svelte/icons/clock";
   import { artistOf, library, type Track } from "$lib/library.svelte";
   import type { AlbumItem } from "$lib/albums";
   import { buildHomeShelves } from "$lib/history";
@@ -13,6 +16,7 @@
   import { isApple } from "$lib/source";
   import { hasBothSources, hasLocalTrack } from "$lib/sourceMark";
   import Cover from "$lib/Cover.svelte";
+  import State from "$lib/State.svelte";
   import { edges } from "$lib/shelf";
   import { go } from "$lib/nav.svelte";
 
@@ -74,6 +78,9 @@
   let bare = $derived(!cards.length && !shelves.jumpBackIn.length && !quickPicks.length && !shelves.recentlyAdded.length);
   let fallbackAlbums = $derived(bare ? albums.slice(0, 16) : []);
   let picks = $derived(bare && !albums.length ? tracks.slice(0, 9) : quickPicks);
+
+  // stands in the cover's place when the songs have no art
+  const CARD_ICONS = { continue: History, week: CalendarDays, notHeard: Clock };
 
   function activateCard(card: HomeCard<Track>) {
     switch (card.kind) {
@@ -222,6 +229,7 @@
 {#if cards.length}
   <section class="hero" data-count={cards.length} aria-label="Highlights">
     {#each cards as card (card.kind)}
+      {@const Icon = CARD_ICONS[card.kind]}
       <button
         type="button"
         class="hero-card"
@@ -233,15 +241,15 @@
           collectionMenu({ kind: "album", id: card.album.key }, card.album.tracks.map((t) => t.path));
         }}
       >
-        <div class="hero-bg" aria-hidden="true">
-          <Cover path={card.coverPath} eager fill iconSize={44} />
-        </div>
-        <div class="hero-scrim" aria-hidden="true"></div>
-        <span class="hero-play" aria-hidden="true"><Play size={18} fill="currentColor" /></span>
-        <div class="hero-text">
+        <span class="hero-art" aria-hidden="true">
+          <Icon size={28} strokeWidth={1.5} />
+          <Cover path={card.coverPath} eager fill />
+          <span class="hero-play"><Play size={15} fill="currentColor" /></span>
+        </span>
+        <span class="hero-text">
           <span class="hero-title">{card.title}</span>
           <span class="hero-sub">{card.subtitle}</span>
-        </div>
+        </span>
       </button>
     {/each}
   </section>
@@ -304,7 +312,7 @@
 {/if}
 
 {#if bare && !tracks.length}
-  <p class="empty">Add albums to your library and they will show here.</p>
+  <State text="Add albums to your library and they will show here." />
 {/if}
 </div>
 
@@ -337,61 +345,60 @@
   .hero[data-count="1"] {
     grid-template-columns: minmax(0, 440px);
   }
+  /* cover beside words: nothing is cropped, no words lie on art, and both themes keep their own ground */
   .hero-card {
     all: unset;
     box-sizing: border-box;
-    position: relative;
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 16px;
     width: 100%;
-    height: 212px;
     min-width: 0;
+    padding: 12px;
     border-radius: min(16px, calc(var(--radius-row) * 1.75));
-    overflow: hidden;
     background: var(--surface);
-    color: #ffffff;
     cursor: pointer;
     text-align: left;
+    transition: transform 140ms ease-out;
+  }
+  .hero-card:hover {
+    background: var(--raised);
+  }
+  .hero-card:active {
+    transform: scale(0.985);
   }
   .hero-card:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
-  .hero-bg {
+  .hero-art {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 104px;
+    height: 104px;
+    border-radius: var(--radius-row);
+    overflow: hidden;
+    background: color-mix(in srgb, var(--text) 7%, var(--ground));
+    color: var(--muted);
+  }
+  .hero-art :global(.cover) {
     position: absolute;
     inset: 0;
-    transition: transform 200ms ease;
+    background: none;
   }
-  .hero-bg :global(.cover) {
-    background: rgb(30 30 34);
-  }
-  .hero-bg :global(.placeholder) {
-    color: rgb(255 255 255 / 0.38);
-    opacity: 1;
-  }
-  .hero-card:hover .hero-bg {
-    transform: scale(1.03);
-  }
-  /* dark scrim guarantees >= 4.5:1 for white ink even over pure white covers */
-  .hero-scrim {
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      to bottom,
-      rgb(0 0 0 / 0.08) 20%,
-      rgb(0 0 0 / 0.58) 54%,
-      rgb(0 0 0 / 0.84) 100%
-    );
-    pointer-events: none;
+  .hero-art :global(.placeholder) {
+    display: none;
   }
   .hero-play {
     position: absolute;
-    top: 14px;
-    right: 14px;
-    z-index: 1;
+    right: 6px;
+    bottom: 6px;
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: var(--primary);
     color: var(--on-primary);
@@ -410,9 +417,6 @@
     opacity: 1;
     transform: none;
   }
-  .hero-card:active .hero-play {
-    transform: scale(0.97);
-  }
   @media (hover: none) {
     .hero-play {
       opacity: 1;
@@ -420,25 +424,23 @@
     }
   }
   .hero-text {
-    position: absolute;
-    left: 18px;
-    right: 18px;
-    bottom: 16px;
-    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     min-width: 0;
   }
   .hero-title {
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
     font-family: var(--font-display);
     font-optical-sizing: auto;
-    font-size: 19px;
+    font-size: 16px;
     font-weight: var(--display-weight, 700);
     letter-spacing: var(--display-tracking, -0.015em);
-    line-height: 1.22;
-    color: #ffffff;
+    line-height: 1.25;
+    color: var(--text);
     overflow: hidden;
   }
   .hero-sub {
@@ -446,10 +448,9 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
-    margin-top: 3px;
     font-size: 12.5px;
     line-height: 1.35;
-    color: rgb(255 255 255 / 0.92);
+    color: var(--muted);
     overflow: hidden;
   }
   .shelf {
@@ -715,12 +716,12 @@
   @media (prefers-reduced-motion: reduce) {
     .tile-play,
     .hero-play,
-    .hero-bg,
+    .hero-card,
     .shelf-link :global(svg) {
       transition: none;
       transform: none;
     }
-    .hero-card:hover .hero-bg,
+    .hero-card:active,
     .shelf-link:hover :global(svg) {
       transform: none;
     }
@@ -732,13 +733,19 @@
     }
     .hero,
     .hero[data-count="2"] {
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
     }
     .hero-card {
-      height: 180px;
+      gap: 10px;
+      padding: 10px;
+    }
+    .hero-art {
+      width: 72px;
+      height: 72px;
     }
     .hero-title {
-      font-size: 16.5px;
+      font-size: 14px;
     }
   }
   @container (max-width: 640px) {

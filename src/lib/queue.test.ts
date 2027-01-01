@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp, listName } from "./queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp, listName, moveBetween } from "./queue";
 
 test("moveItem keeps the playing track current", () => {
   // "c" playing, at = 2
@@ -161,4 +161,27 @@ test("listName: playlist, album, artist, then nothing", () => {
   expect(listName(["a", "b"], of, [])).toBe("One");
   expect(listName(["a", "c"], of, [])).toBe("X");
   expect(listName(["a", "d"], of, [])).toBeNull();
+});
+
+describe("moveBetween", () => {
+  const lists = { context: ["a", "b", "c", "d"], queue: ["x", "y"] };
+  const q = (i: number) => ({ list: "queue" as const, i });
+  const c = (i: number) => ({ list: "context" as const, i });
+  test("a queued song into the list, in front of the place dropped on", () => {
+    expect(moveBetween(lists, q(0), c(2))).toEqual({ queue: ["y"], context: ["a", "b", "x", "c", "d"] });
+    expect(moveBetween(lists, q(1), c(4))).toEqual({ queue: ["x"], context: ["a", "b", "c", "d", "y"] });
+  });
+  test("a list song into the queue", () => {
+    expect(moveBetween(lists, c(2), q(1))).toEqual({ queue: ["x", "c", "y"], context: ["a", "b", "d"] });
+    expect(moveBetween({ context: ["a", "b"], queue: [] }, c(1), q(0))).toEqual({ queue: ["b"], context: ["a"] });
+  });
+  test("within one list the place is counted before the move", () => {
+    expect(moveBetween(lists, c(1), c(3)).context).toEqual(["a", "c", "b", "d"]);
+    expect(moveBetween(lists, c(3), c(1)).context).toEqual(["a", "d", "b", "c"]);
+    expect(moveBetween(lists, c(1), c(2)).context).toEqual(lists.context);
+  });
+  test("the given lists are not changed", () => {
+    moveBetween(lists, c(1), q(0));
+    expect(lists).toEqual({ context: ["a", "b", "c", "d"], queue: ["x", "y"] });
+  });
 });

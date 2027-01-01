@@ -1,6 +1,6 @@
 <script module lang="ts">
   // kept while the user is elsewhere in the app
-  const kept = { filter: "", top: 0, artist: "" };
+  const kept = { filter: "", top: 0, artist: "", paneTop: 0, paneArtist: "" };
 </script>
 
 <script lang="ts">
@@ -8,7 +8,7 @@
   import Search from "@lucide/svelte/icons/search";
   import { albumKey, type Track } from "$lib/library.svelte";
   import type { AlbumItem } from "$lib/albums";
-  import { ARTIST_H, LETTER_H, jumpTo, listRows, rowAtOffset, sortArtists } from "$lib/artists";
+  import { ARTIST_H, LETTER_H, jumpTo, listRows, rowAtOffset, sortArtists, stuckLetter } from "$lib/artists";
   import { artistPhoto } from "$lib/artistPhoto.svelte";
   import type { CatalogItem } from "$lib/catalog";
   import { drill, reselect } from "$lib/nav.svelte";
@@ -16,6 +16,7 @@
   import { collectionMenu } from "$lib/menu";
   import ArtistPage from "$lib/ArtistPage.svelte";
   import Cover from "$lib/Cover.svelte";
+  import State from "$lib/State.svelte";
 
   let {
     artists,
@@ -80,14 +81,8 @@
   const OVERSCAN = 8;
   let first = $derived(Math.max(0, rowAtOffset(layout.rows, top) - OVERSCAN));
   let last = $derived(Math.min(layout.rows.length, rowAtOffset(layout.rows, top + height) + 1 + OVERSCAN));
-  // the letter of the rows at the top edge: the head itself scrolls away, this one stays
-  let letter = $derived.by(() => {
-    for (let i = rowAtOffset(layout.rows, top); i >= 0; i--) {
-      const r = layout.rows[i];
-      if (r?.kind === "letter") return r.letter;
-    }
-    return "";
-  });
+  // the letter of the rows at the top edge: the head itself scrolls away, this one stays until the next pushes it
+  let stuck = $derived(stuckLetter(layout.rows, top));
   // one tab stop: the current row, or the first one on screen when that is scrolled away
   let tabName = $derived.by(() => {
     const at = indexOf.get(current);
@@ -192,10 +187,11 @@
     untrack(() => onshown?.(name));
   });
 
-  // each artist starts at the top of the right pane
+  // each artist starts at the top of the right pane; back from an album, the pane is where it was left
   $effect(() => {
-    void current;
-    if (pane) pane.scrollTop = 0;
+    if (!pane) return;
+    pane.scrollTop = current === kept.paneArtist ? kept.paneTop : 0;
+    kept.paneArtist = current;
   });
 </script>
 
@@ -210,7 +206,9 @@
         <input type="text" placeholder="Find an artist" aria-label="Find an artist" bind:value={filter} onkeydown={onfilterkey} />
       </label>
       <div class="list-wrap">
-        {#if letter}<div class="letter stuck" aria-hidden="true">{letter}</div>{/if}
+        {#if stuck.letter}
+          <div class="letter stuck" style:transform="translateY({stuck.shift}px)" aria-hidden="true">{stuck.letter}</div>
+        {/if}
         <div
           class="list"
           role="listbox"
@@ -263,9 +261,11 @@
             {/each}
           </div>
           {#if !shown.length}
-            <p class="empty">
-              {artists.length ? "No artist has that name. Esc clears the filter." : "No artists found. Songs need an artist tag."}
-            </p>
+            {#if artists.length}
+              <State text="No artist has that name." action={{ label: "Clear filter", onclick: () => (filter = "") }} />
+            {:else}
+              <State text="Songs need an artist tag to show here." />
+            {/if}
           {/if}
         </div>
       </div>
@@ -275,7 +275,15 @@
   {#if open}
     <!-- the song list finds its scroller once, and that changes with the width -->
     {#key narrow}
-      <div class="pane" data-scroller={narrow ? undefined : ""} bind:this={pane}>
+      <div
+        class="pane"
+        data-scroller={narrow ? undefined : ""}
+        bind:this={pane}
+        onscroll={() => {
+          kept.paneArtist = current;
+          kept.paneTop = pane!.scrollTop;
+        }}
+      >
         {#key current}
           {@const tracks = byName.get(current) ?? []}
           <ArtistPage
@@ -363,6 +371,8 @@
     position: relative;
     flex: 1;
     min-height: 0;
+    /* the pushed head leaves under the filter */
+    overflow: hidden;
   }
   .list {
     height: 100%;

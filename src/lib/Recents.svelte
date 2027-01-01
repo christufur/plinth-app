@@ -5,6 +5,7 @@
   import { clearPlays, history } from "$lib/history.svelte";
   import { go } from "$lib/nav.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
+  import State from "$lib/State.svelte";
 
   let {
     byPath,
@@ -44,17 +45,13 @@
 </div>
 
 {#if history.error}
-  <p class="error" role="alert">Play history has a problem: {history.error}</p>
+  <State error text="Play history has a problem: {history.error}" />
 {/if}
 
 {#if tracks.length}
   <TrackTable {tracks} {onmenu} {mixedSources} showPlayed listKey="recents" />
 {:else}
-  <div class="nothing">
-    <p>No songs played yet.</p>
-    <p class="hint">Play a song and it shows here.</p>
-    <button type="button" class="btn" onclick={() => go("albums")}>Browse albums</button>
-  </div>
+  <State text="Play a song and it shows here." action={{ label: "Browse albums", onclick: () => go("albums") }} />
 {/if}
 
 <style>
@@ -77,26 +74,6 @@
     margin: 4px 0 0;
     font-size: 12.5px;
     color: var(--muted);
-  }
-  .error {
-    margin: 0 0 12px;
-    font-size: var(--fs-small);
-    color: var(--negative);
-  }
-  .nothing {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-  }
-  .nothing p {
-    margin: 0;
-  }
-  .hint {
-    color: var(--muted);
-  }
-  .nothing .btn {
-    margin-top: 12px;
   }
   .actions {
     display: flex;

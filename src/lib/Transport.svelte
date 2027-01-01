@@ -42,11 +42,15 @@
     onclick={toggle}
     disabled={!player.track}
   >
-    {#if player.state === "playing"}
-      <Pause size={16} fill="currentColor" />
-    {:else}
-      <Play size={16} fill="currentColor" class="play-glyph" />
-    {/if}
+    {#key player.state === "playing"}
+      <span class="swap">
+        {#if player.state === "playing"}
+          <Pause size={16} fill="currentColor" />
+        {:else}
+          <Play size={16} fill="currentColor" class="play-glyph" />
+        {/if}
+      </span>
+    {/key}
   </button>
   <button
     type="button"
@@ -113,6 +117,20 @@
     color: var(--on-primary);
     cursor: pointer;
     transition: transform 140ms ease, opacity 140ms ease;
+  }
+  .swap {
+    display: grid;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .swap {
+      animation: swap 140ms ease-out;
+    }
+    @keyframes swap {
+      from {
+        opacity: 0;
+        transform: scale(0.6);
+      }
+    }
   }
   .play :global(.play-glyph) {
     /* optical nudge for the right-pointing triangle */

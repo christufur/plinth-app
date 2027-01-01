@@ -781,6 +781,17 @@
     flex: none;
     color: var(--muted);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    .font-popover {
+      animation: enter 140ms ease-out;
+    }
+    @keyframes enter {
+      from {
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+    }
+  }
   .font-popover {
     position: absolute;
     top: calc(100% + 4px);

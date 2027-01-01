@@ -21,6 +21,7 @@
     type CatalogItem,
   } from "$lib/catalog";
   import { discover, loadCharts, searchCatalog, setCountry } from "$lib/catalog.svelte";
+  import State from "$lib/State.svelte";
 
   let {
     tracks,
@@ -259,16 +260,14 @@
       }}>Turn on lookups</button
     >
   </div>
-{:else if discover.errorKind === "wait"}
-  <div class="banner" role="alert">
-    <p>Apple asked to wait. Try again in a minute.</p>
-    <button type="button" class="btn primary" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
-  </div>
-{:else if discover.errorKind === "offline" || discover.errorKind === "other"}
-  <div class="banner" role="alert">
-    <p>{discover.errorKind === "offline" ? "You are offline." : discover.error}</p>
-    <button type="button" class="btn primary" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
-  </div>
+{:else if discover.errorKind}
+  {@const text =
+    discover.errorKind === "wait"
+      ? "Apple asked to wait, so try again in a minute."
+      : discover.errorKind === "offline"
+        ? "You are offline."
+        : (discover.error ?? "Apple Music did not answer.")}
+  <State error {text} action={{ label: "Try again", onclick: () => void (searching ? searchCatalog(discover.query) : loadCharts()) }} />
 {:else if showWait}
   <div class="skeletons" aria-hidden="true">
     <div class="sk-rail">
@@ -282,7 +281,7 @@
   </div>
 {:else if searching}
   {#if !grouped.songs.length && !grouped.albums.length && !grouped.artists.length}
-    <p class="empty">No results.</p>
+    <State text="Apple Music has no result for this search." action={{ label: "Clear search", onclick: () => searchCatalog("") }} />
   {:else}
     {#if grouped.songs.length}{@render songList("Songs", grouped.songs)}{/if}
     {#if grouped.albums.length}{@render shelf("Albums", grouped.albums)}{/if}
@@ -293,7 +292,7 @@
   {#if discover.playlists.length}{@render shelf("Top playlists", discover.playlists)}{/if}
   {#if discover.songs.length}{@render songList("Top songs", discover.songs, true)}{/if}
   {#if !discover.albums.length && !discover.songs.length && !discover.playlists.length && !discover.loading}
-    <p class="empty">No charts for this country.</p>
+    <State text="Apple Music has no charts for this country." action={{ label: "Choose country", onclick: countryMenu }} />
   {/if}
 {/if}
 </div>
@@ -617,9 +616,6 @@
   .songs li:hover .row-ext,
   .songs li:focus-within .row-ext {
     opacity: 1;
-  }
-  .empty {
-    color: var(--muted);
   }
   .skeletons {
     display: flex;

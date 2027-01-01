@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { ARTIST_H, LETTER_H, jumpTo, letterOf, listRows, releaseKind, rowAtOffset, sortArtists } from "./artists";
+import { ARTIST_H, LETTER_H, jumpTo, letterOf, listRows, releaseKind, rowAtOffset, sortArtists, stuckLetter } from "./artists";
 
 const songs = (n: number, secs = 240, title = "Song") => Array.from({ length: n }, () => ({ title, secs }));
 
@@ -45,4 +45,14 @@ describe("releaseKind", () => {
     expect(releaseKind("Greatest Hits", songs(12))).toBe("compilation");
     expect(releaseKind("The Collection", songs(12))).toBe("album");
   });
+});
+
+test("stuckLetter: the next head pushes the last one up", () => {
+  const { rows } = listRows([["Abe", 0], ["Bo", 0]] as [string, number][]);
+  // A head 0, Abe 28, B head 80
+  expect(stuckLetter(rows, 0)).toEqual({ letter: "A", shift: 0 });
+  expect(stuckLetter(rows, 52)).toEqual({ letter: "A", shift: 0 });
+  expect(stuckLetter(rows, 62)).toEqual({ letter: "A", shift: -10 });
+  expect(stuckLetter(rows, 80)).toEqual({ letter: "B", shift: 0 });
+  expect(stuckLetter([], 0)).toEqual({ letter: "", shift: 0 });
 });
