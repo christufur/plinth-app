@@ -645,18 +645,37 @@ enum Preloaded {
 
 /// A fading-out track playing on its own [`rodio::Player`] beside the incoming track.
 struct Outgoing {
-    player: rodio::Player,
+    player: Arc<rodio::Player>,
     fade: Arc<FadeControl>,
 }
 
-/// Puts a fresh player in `player`'s place and returns the old one, which stops when it is dropped.
+/// Puts a fresh player in `player`'s place and returns the old one. Call `stop` on it to end its
+/// sound: dropping it is not enough while a [`start_seek`] still holds it.
 ///
 /// A new track never goes onto a cleared player: rodio counts the sources to skip, and one that ends
 /// by itself while `clear` waits leaves that count standing, so the new track would be skipped.
-fn swap_player(player: &mut rodio::Player, mixer: &rodio::mixer::Mixer, volume: f32) -> rodio::Player {
+fn swap_player(player: &mut Arc<rodio::Player>, mixer: &rodio::mixer::Mixer, volume: f32) -> Arc<rodio::Player> {
     let fresh = rodio::Player::connect_new(mixer);
     fresh.set_volume(volume);
-    std::mem::replace(player, fresh)
+    std::mem::replace(player, Arc::new(fresh))
+}
+
+/// How long a seek may hold up the audio thread. Long enough for a working output, so that seeks stay
+/// in order.
+const SEEK_WAIT: Duration = Duration::from_millis(250);
+
+/// Seeks beside the audio thread: rodio waits without limit until the output takes the seek, and an
+/// output can stand still, for example while a laptop's lid is closed. Receives `true` once it is done.
+///
+/// shortcut: if the output is closed before it takes the seek, this small thread stays until the app
+/// quits. Replace it if rodio gets a seek that does not wait.
+fn start_seek(player: &Arc<rodio::Player>, to: Duration) -> mpsc::Receiver<bool> {
+    let (tx, rx) = mpsc::channel();
+    let player = Arc::clone(player);
+    std::thread::spawn(move || {
+        let _ = tx.send(player.try_seek(to).is_ok());
+    });
+    rx
 }
 
 /// An open OS audio sink and the [`rodio::Player`]s attached to its mixer.
@@ -667,7 +686,7 @@ struct AudioOutput {
     mixer: rodio::mixer::Mixer,
     /// Enables [`SoftLimiter`] only while an outgoing crossfade track is playing.
     fading: Arc<AtomicBool>,
-    player: rodio::Player,
+    player: Arc<rodio::Player>,
     outgoing: Option<Outgoing>,
     /// The cpal id of the device this sink opened.
     active_id: Option<String>,
@@ -762,7 +781,7 @@ fn open_output(preferred: Option<&str>, volume: f32) -> Option<AudioOutput> {
         inner: mix_out,
         active: Arc::clone(&fading),
     });
-    let player = rodio::Player::connect_new(&mixer);
+    let player = Arc::new(rodio::Player::connect_new(&mixer));
     player.set_volume(volume);
     Some(AudioOutput {
         _sink: sink,
@@ -790,6 +809,8 @@ struct Engine {
     duration: f64,
     pos_offset: f64,
     last_pos: f64,
+    /// A seek that the output has not taken yet, and its target.
+    seeking: Option<(f64, mpsc::Receiver<bool>)>,
     paused: bool,
     was_playing: bool,
     volume: f32,
@@ -822,6 +843,7 @@ impl Engine {
             duration: 0.0,
             pos_offset: 0.0,
             last_pos: 0.0,
+            seeking: None,
             paused: false,
             was_playing: false,
             volume: 1.0,
@@ -854,6 +876,9 @@ impl Engine {
         };
         if out.player.empty() {
             return self.last_pos;
+        }
+        if let Some((target, _)) = &self.seeking {
+            return *target;
         }
         let pos = self.pos_offset + out.player.get_pos().as_secs_f64();
         if self.duration > 0.0 {
@@ -894,6 +919,7 @@ impl Engine {
         self.duration = secs;
         self.pos_offset = 0.0;
         self.last_pos = 0.0;
+        self.seeking = None;
         let _ = self.app.emit("track_changed", &path);
         true
     }
@@ -976,6 +1002,7 @@ impl Engine {
                 if let Some(old_fade) = old_fade {
                     old_fade.cancel();
                 }
+                old_player.stop();
                 out.fading.store(false, Ordering::Relaxed);
                 out.player.append(Fade::pass(source, Arc::clone(&new_fade)));
             }
@@ -987,6 +1014,7 @@ impl Engine {
         self.duration = secs;
         self.pos_offset = 0.0;
         self.last_pos = 0.0;
+        self.seeking = None;
         self.paused = false;
         let _ = self.app.emit("track_changed", &path);
     }
@@ -997,6 +1025,7 @@ impl Engine {
     fn reopen(&mut self, force_emit: bool) {
         let had_loaded = self.output.as_ref().is_some_and(|o| !o.player.empty());
         let resume_pos = if had_loaded { self.current_pos() } else { self.last_pos };
+        self.seeking = None;
         let was_paused = if had_loaded {
             self.output.as_ref().unwrap().player.is_paused()
         } else {
@@ -1110,13 +1139,14 @@ impl Engine {
             old_spec.store(false, Ordering::Relaxed);
         }
         // also throws away a staged track
-        swap_player(&mut out.player, &out.mixer, self.volume);
+        swap_player(&mut out.player, &out.mixer, self.volume).stop();
         self.preloaded = None;
         self.current_path = Some(path.clone());
         self.current_fade = Some(fade.clone());
         self.current_spectrum = Some(spectrum);
         self.pos_offset = offset;
         self.last_pos = offset;
+        self.seeking = None;
         self.paused = false;
         out.player.append(Fade::pass(src, fade));
         let _ = self.app.emit("track_changed", &path);
@@ -1156,13 +1186,15 @@ impl Engine {
         if let Some(old_spec) = self.current_spectrum.take() {
             old_spec.store(false, Ordering::Relaxed);
         }
-        if let Some(out) = &self.output {
-            out.player.clear();
+        if let Some(out) = &mut self.output {
+            // not `clear`: that waits for the output, which can stand still
+            swap_player(&mut out.player, &out.mixer, self.volume).stop();
         }
         self.current_path = None;
         self.duration = 0.0;
         self.pos_offset = 0.0;
         self.last_pos = 0.0;
+        self.seeking = None;
         self.paused = false;
         self.was_playing = false;
     }
@@ -1202,14 +1234,28 @@ impl Engine {
         let target = secs.clamp(0.0, max);
         if let Some(out) = &self.output {
             // only the source on now moves; a staged one still starts from its beginning
-            if out.player.try_seek(Duration::from_secs_f64(target)).is_ok() {
-                // rodio's TrackPosition now reports from `target`, so drop any pre-append offset
-                self.pos_offset = 0.0;
-                self.last_pos = target;
-            }
+            self.seeking = Some((target, start_seek(&out.player, Duration::from_secs_f64(target))));
+            self.finish_seek(SEEK_WAIT);
         } else {
             self.last_pos = target;
         }
+    }
+
+    /// Waits up to `wait` for the output to take a seek. Until then the track counts as at the target.
+    fn finish_seek(&mut self, wait: Duration) {
+        let Some((target, done)) = &self.seeking else {
+            return;
+        };
+        match done.recv_timeout(wait) {
+            Err(mpsc::RecvTimeoutError::Timeout) => return,
+            Ok(true) => {
+                // rodio's TrackPosition now reports from `target`, so drop any pre-append offset
+                self.pos_offset = 0.0;
+                self.last_pos = *target;
+            }
+            _ => {}
+        }
+        self.seeking = None;
     }
 
     fn set_volume(&mut self, v: f32) {
@@ -1236,6 +1282,7 @@ impl Engine {
     }
 
     fn tick(&mut self, already_switched: bool) {
+        self.finish_seek(Duration::ZERO);
         if self.error_cooldown_ticks > 0 {
             self.error_cooldown_ticks -= 1;
         }
@@ -1326,6 +1373,7 @@ impl Engine {
             self.current_spectrum = None;
             self.pos_offset = 0.0;
             self.last_pos = 0.0;
+            self.seeking = None;
             self.paused = false;
             let _ = self.app.emit("track_ended", ended);
         }
@@ -1726,15 +1774,38 @@ mod tests {
         let (mixer, mut out) = rodio::mixer::mixer(nz!(2), nz!(48_000));
         mixer.add(rodio::source::Zero::new(nz!(2), nz!(48_000)));
         let tone = |level| SamplesBuffer::new(nz!(2), nz!(48_000), vec![level; 96_000]);
-        let mut player = rodio::Player::connect_new(&mixer);
+        let mut player = Arc::new(rodio::Player::connect_new(&mixer));
         let old = Arc::new(FadeControl::new());
         player.append(Fade::pass(tone(0.1), Arc::clone(&old)));
         // stop between two of rodio's 5 ms control ticks
         assert_eq!(out.by_ref().take(1000).last(), Some(0.1));
         old.cancel();
-        swap_player(&mut player, &mixer, 1.0);
+        swap_player(&mut player, &mixer, 1.0).stop();
         player.append(Fade::pass(tone(0.5), Arc::new(FadeControl::new())));
         assert_eq!(out.by_ref().take(2000).last(), Some(0.5));
         assert!(!player.empty());
+    }
+
+    #[test]
+    fn a_seek_waits_for_a_stalled_output_without_holding_anyone_up() {
+        let (mixer, mut out) = rodio::mixer::mixer(nz!(1), nz!(1000));
+        mixer.add(rodio::source::Zero::new(nz!(1), nz!(1000)));
+        let player = Arc::new(rodio::Player::connect_new(&mixer));
+        let sound = [vec![0.1; 5000], vec![0.5; 5000]].concat();
+        player.append(Fade::pass(SamplesBuffer::new(nz!(1), nz!(1000), sound), Arc::new(FadeControl::new())));
+        assert_eq!(out.by_ref().take(100).last(), Some(0.1));
+        // nobody pulls samples now, as with a closed lid
+        let done = start_seek(&player, Duration::from_secs(7));
+        assert_eq!(done.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout));
+        // the output comes back, and the seek is carried out
+        assert_eq!(out.by_ref().take(100).last(), Some(0.5));
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert!(player.get_pos() >= Duration::from_secs(7));
+        // a cut-off while a seek is waiting still silences the old track
+        let mut player = player;
+        let _waiting = start_seek(&player, Duration::from_secs(6));
+        std::thread::sleep(Duration::from_millis(50));
+        swap_player(&mut player, &mixer, 1.0).stop();
+        assert_eq!(out.by_ref().take(100).last(), Some(0.0));
     }
 }
