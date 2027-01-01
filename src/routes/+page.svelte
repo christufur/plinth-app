@@ -7,6 +7,7 @@
   import Play from "@lucide/svelte/icons/play";
   import Shuffle from "@lucide/svelte/icons/shuffle";
   import Folder from "@lucide/svelte/icons/folder";
+  import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import { player, play, toggle, seek, setVolume, next, prev, toggleMute, toggleShuffle, cycleRepeat, fmt } from "$lib/player.svelte";
   import { library, pick, genreOf, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
   import { playlists, allPlaylists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
@@ -45,7 +46,10 @@
   import AlbumPage from "$lib/AlbumPage.svelte";
   import ArtistPage from "$lib/ArtistPage.svelte";
   import PlaylistPage from "$lib/PlaylistPage.svelte";
-  import VirtualRows from "$lib/VirtualRows.svelte";
+  import ArtistsView from "$lib/ArtistsView.svelte";
+  import GenreTile from "$lib/GenreTile.svelte";
+  import MosaicCover from "$lib/MosaicCover.svelte";
+  import { genreCoverPaths, mosaicPaths } from "$lib/mosaic";
   import Download from "$lib/Download.svelte";
   import DownloadStatus from "$lib/DownloadStatus.svelte";
   import PlayerBar from "$lib/PlayerBar.svelte";
@@ -99,10 +103,6 @@
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
   const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : sel!.kind === "genres" ? genreOf(t) : albumKey(t)) === sel!.v);
   let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? inSel(tracks) : tracks);
-  let artistAlbums = $derived(
-    (sel?.kind === "artists" || sel?.kind === "genres") && !query ? sortAlbums(buildAlbums(group(visible, albumKey)), "year") : [],
-  );
-
   // playlists store paths; a file that left the library still shows, so row indexes stay right
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
   const missing = (path: string): Track => ({
@@ -137,7 +137,6 @@
     const m = Math.floor((secs % 3600) / 60);
     return m ? `${h} h ${m} min` : `${h} h`;
   };
-  const albumCount = (ts: Track[]) => new Set(ts.map(albumKey).filter(Boolean)).size;
   // Favorites has its own row and page, so it is not among the playlists
   // Plinth's own, then the read-only ones from Apple Music
   let everyList = $derived(allPlaylists());
@@ -157,9 +156,12 @@
     });
   });
 
+  // the artists view has its own panes, so the page itself does not pad or scroll it
+  let artistsShown = $derived(view === "artists" && !query && hasLibrary);
+
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
-    !nowPlaying && view !== "settings" && hasLibrary && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents" || view === "favorites"),
+    !nowPlaying && view !== "settings" && hasLibrary && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents" || view === "favorites" || view === "artists"),
   );
 
   function openList(id: string, renameNow = false) {
@@ -250,6 +252,16 @@
         { text: "Import playlists…", action: () => (importing = true) },
         { text: "Add from a link…", action: () => (addingLink = true) },
         { text: "Choose music folder…", action: () => void pick() },
+      ],
+    });
+    await menu.popup();
+  }
+
+  async function playlistsMenu() {
+    const menu = await Menu.new({
+      items: [
+        { text: "New smart playlist…", action: () => (smartOpen = {}) },
+        { text: "Import playlists…", action: () => (importing = true) },
       ],
     });
     await menu.popup();
@@ -394,7 +406,7 @@
     <TopStrip bind:this={strip} {source} sources={bothSources()} />
   {/if}
 
-  <main {@attach scroll}>
+  <main {@attach scroll} class:split={artistsShown && !nowPlaying}>
     {#if nowPlaying}
       <NowPlaying onback={() => showNowPlaying(false)} onopen={openFromPlayer} />
     {:else}
@@ -437,23 +449,35 @@
           title={sep >= 0 ? sel.v.slice(sep + 1) : sel.v}
           tracks={visible}
           durationText={long(totalSecs(visible))}
-          onback={() => go("albums")}
+          more={allAlbums.filter((a) => a.artist === sel.v.slice(0, sep) && a.key !== sel.v)}
           onartist={(artist) => drill("artists", artist)}
+          onopenalbum={(a) => drill("albums", a.key)}
+          onplayalbum={(a) => playAll(a.tracks)}
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
           mixedSources={mixed}
         />
-      {:else if (sel?.kind === "artists" || sel?.kind === "genres") && !query}
-        {@const list = sel.kind}
+      {:else if artistsShown}
+        <ArtistsView
+          {artists}
+          selected={sel?.kind === "artists" ? sel.v : null}
+          durationOf={(ts) => long(totalSecs(ts))}
+          onopenalbum={(a) => drill("albums", a.key)}
+          onplayalbum={(a) => playAll(a.tracks)}
+          onopenplaylist={(id) => openList(id)}
+          onplay={playAll}
+          onshuffle={shuffleAll}
+          onmenu={menuFor}
+          mixedSources={mixed}
+        />
+      {:else if sel?.kind === "genres" && !query}
         <ArtistPage
-          kind={list === "genres" ? "genre" : "artist"}
+          kind="genre"
           id={sel.v}
-          artist={list === "genres" ? genreName(visible) : sel.v}
-          albums={artistAlbums}
+          artist={genreName(visible)}
           tracks={visible}
           durationText={long(totalSecs(visible))}
-          onback={() => go(list)}
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplay={() => playAll(visible)}
@@ -467,10 +491,10 @@
         <PlaylistPage
           playlist={pl}
           tracks={plTracks}
-          empty={plTracks.length || !pl.tracks.length ? undefined : emptyText(pl, "")}
+          emptyTitle={plTracks.length || !pl.tracks.length ? undefined : "Nothing here from this source"}
+          emptyHint={plTracks.length || !pl.tracks.length ? undefined : emptyText(pl, "")}
           durationText={long(totalSecs(plTracks))}
           bind:renaming
-          onback={() => go("playlists")}
           onplay={() => playAll(plTracks)}
           onshuffle={() => shuffleAll(plTracks)}
           onrename={pl.readonly ? undefined : (name) => rename(id, name)}
@@ -496,7 +520,8 @@
           playlist={fav ?? { id: FAVORITES, name: "Favorites", tracks: [] }}
           tracks={favTracks}
           durationText={long(totalSecs(favTracks))}
-          empty={emptyText(fav, "Songs you mark with the heart appear here.")}
+          emptyTitle={source !== "all" && fav?.tracks.length ? "Nothing here from this source" : undefined}
+          emptyHint={source !== "all" && fav?.tracks.length ? emptyText(fav, "") : undefined}
           onplay={() => playAll(favTracks)}
           onshuffle={() => shuffleAll(favTracks)}
           onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: favPlaces[i] }, onnew: (id) => openList(id, true) })}
@@ -581,38 +606,37 @@
           onplay={(a) => playAll(a.tracks)}
           mixedSources={mixed}
         />
-      {:else if view === "artists" || view === "genres"}
-        {@const genre = view === "genres"}
-        {@const list = genre ? genres : artists}
+      {:else if view === "genres"}
         <div class="page-head">
           <div>
-            <h1 class="page-title">{genre ? "Genres" : "Artists"}</h1>
-            <p class="page-sub">
-              <span class="num">{list.length}</span> {genre ? "genre" : "artist"}{list.length === 1 ? "" : "s"}
-            </p>
+            <h1 class="page-title">Genres</h1>
+            <p class="page-sub"><span class="num">{genres.length}</span> {genres.length === 1 ? "genre" : "genres"}</p>
           </div>
         </div>
-        <div class="row head" style:--cols="1fr 5rem 5rem">
-          <span>{genre ? "Genre" : "Artist"}</span><span class="num">Albums</span><span class="num">Songs</span>
-        </div>
-        <VirtualRows
-          items={list}
+        <AlbumGrid
+          items={genres}
           key={([name]) => name}
-          empty="No {genre ? "genres" : "artists"} found. Songs need {genre ? "a genre" : "an artist"} tag to show here; the rest are under Songs."
+          label="Genres"
+          minTile={260}
+          rowGap={16}
+          colGap={16}
+          estRowHeight={120}
+          emptyTitle="No genres found"
+          emptyHint="Songs need a genre tag to show here; the rest are under Songs."
+          onmenu={([name, ts]) => collectionMenu({ kind: "genre", id: name }, ts.map((t) => t.path))}
         >
-          {#snippet row([name, ts])}
-            <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill(genre ? "genres" : "artists", name)}
-              oncontextmenu={(e) => {
-                e.preventDefault();
-                collectionMenu({ kind: genre ? "genre" : "artist", id: name }, ts.map((t) => t.path));
-              }}
-            >
-              <span class="cell id">{genre ? genreName(ts) : name}</span>
-              <span class="num">{albumCount(ts)}</span>
-              <span class="num">{ts.length}</span>
-            </button>
+          {#snippet tile([name, ts], _, onkey)}
+            {@const count = new Set(ts.map(albumKey).filter(Boolean)).size}
+            <GenreTile
+              name={genreName(ts)}
+              subtitle="{count} {count === 1 ? 'album' : 'albums'} · {ts.length} {ts.length === 1 ? 'song' : 'songs'}"
+              covers={genreCoverPaths(ts)}
+              onopen={() => drill("genres", name)}
+              onplay={() => playAll(ts)}
+              {onkey}
+            />
           {/snippet}
-        </VirtualRows>
+        </AlbumGrid>
       {:else}
         <div class="page-head">
           <div>
@@ -622,35 +646,32 @@
             </p>
           </div>
           <div class="actions">
-            <button type="button" class="btn" onclick={() => (importing = true)}>Import playlists…</button>
-            <button type="button" class="btn" onclick={() => (smartOpen = {})}><ListFilter size={16} /> New smart playlist…</button>
-            <button type="button" class="btn primary" onclick={newPlaylist}><Plus size={16} /> New playlist</button>
+            <button type="button" class="btn primary" onclick={newPlaylist}><Plus size={16} aria-hidden="true" /> New playlist</button>
+            <button type="button" class="btn" aria-haspopup="menu" onclick={playlistsMenu}><Ellipsis size={16} aria-hidden="true" /> More</button>
           </div>
         </div>
-        <div class="row head" style:--cols="1fr 5rem 7.5rem">
-          <span>Name</span><span class="num">Songs</span><span class="num">Time</span>
-        </div>
-        <VirtualRows
+        <AlbumGrid
           items={lists}
           key={(p) => p.id}
-          empty="No playlists yet. Make one with New playlist, or right-click a song."
+          label="Playlists"
+          emptyTitle="No playlists yet"
+          emptyHint="Make one here, or right-click a song."
+          emptyAction={{ label: "New playlist", onclick: newPlaylist }}
+          onmenu={(p) => collectionMenu({ kind: "playlist", id: p.id }, tracksOf(p).map((t) => t.path))}
         >
-          {#snippet row(p)}
+          {#snippet tile(p, _, onkey)}
             {@const ts = tracksOf(p)}
-            <button type="button" class="row" style:--cols="1fr 5rem 7.5rem" onclick={() => openList(p.id)}
-              oncontextmenu={(e) => {
-                e.preventDefault();
-                collectionMenu({ kind: "playlist", id: p.id }, ts.map((t) => t.path));
-              }}
-            >
-              <span class="cell id">
-                {#if p.rules}<ListFilter class="smart" size={14} aria-hidden="true" />{/if}{p.name}
-              </span>
-              <span class="num">{ts.length}</span>
-              <span class="num">{long(totalSecs(ts))}</span>
-            </button>
+            <div class="card">
+              <MosaicCover paths={mosaicPaths(ts)} />
+              <button type="button" class="tile-open" onclick={() => openList(p.id)} onkeydown={onkey}>
+                <span class="card-name">
+                  {#if p.rules}<ListFilter class="smart" size={13} aria-label="Smart playlist" />{/if}{p.name}
+                </span>
+                <span class="card-sub">{ts.length} {ts.length === 1 ? "song" : "songs"}</span>
+              </button>
+            </div>
           {/snippet}
-        </VirtualRows>
+        </AlbumGrid>
       {/if}
     {/if}
   </main>
@@ -750,6 +771,61 @@
     overflow-x: hidden;
     min-width: 0;
   }
+  main.split {
+    padding: 0;
+    overflow: hidden;
+  }
+  /* the narrow form shows one page at a time and scrolls as every other page does */
+  main.split:has(:global(.artists.narrow.page)) {
+    padding: 14px var(--pad) 40px;
+    overflow-y: auto;
+  }
+  .card {
+    position: relative;
+    transition: transform 160ms ease-out;
+  }
+  .card:hover {
+    transform: translateY(-3px);
+  }
+  .card .tile-open {
+    all: unset;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    cursor: pointer;
+  }
+  /* the whole card is the target */
+  .card .tile-open::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: calc(var(--radius-row) * 1.125);
+  }
+  .card .tile-open:focus-visible::after {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+  }
+  .card-name {
+    margin-top: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-sub {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .card {
+      transition: none;
+    }
+    .card:hover {
+      transform: none;
+    }
+  }
   .page-head {
     display: flex;
     align-items: flex-end;
@@ -772,6 +848,10 @@
     margin: 4px 0 0;
     font-size: 12.5px;
     color: var(--muted);
+  }
+  /* counts in running text use the body face; tabular digits come from :root */
+  .page-sub .num {
+    font-family: var(--font);
   }
   .actions {
     display: flex;

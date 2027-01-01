@@ -1,335 +1,383 @@
 <script lang="ts">
-  import Ellipsis from "@lucide/svelte/icons/ellipsis";
-  import Pin from "@lucide/svelte/icons/pin";
-  import Play from "@lucide/svelte/icons/play";
-  import Shuffle from "@lucide/svelte/icons/shuffle";
-  import { coverOf, fetchedArt, type Track } from "$lib/library.svelte";
-  import type { AlbumItem } from "$lib/albums";
-  import { isPinned, togglePin } from "$lib/pins.svelte";
-  import { theme } from "$lib/theme.svelte";
-  import { computeCoverWash } from "$lib/coverWash";
-  import { heroTitleSize } from "$lib/wash";
+  import { albumKey, group, library, type Track } from "$lib/library.svelte";
+  import { buildAlbums, sortAlbums, type AlbumItem } from "$lib/albums";
+  import { releaseKind, type ReleaseKind } from "$lib/artists";
+  import { artistPhoto } from "$lib/artistPhoto.svelte";
+  import type { CatalogItem } from "$lib/catalog";
+  import { history, playCountOf } from "$lib/history.svelte";
+  import { allPlaylists, FAVORITES } from "$lib/playlists.svelte";
+  import { listInSource, pathInSource } from "$lib/source";
+  import { sourceNow } from "$lib/nav.svelte";
+  import { play } from "$lib/player.svelte";
   import { artistCoverPath, mosaicPaths } from "$lib/mosaic";
   import AlbumGrid from "$lib/AlbumGrid.svelte";
   import Cover from "$lib/Cover.svelte";
   import MosaicCover from "$lib/MosaicCover.svelte";
+  import PageHeader from "$lib/PageHeader.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
-  import { collectionMenu } from "$lib/menu";
+  import { collectionMenu, trackMenu } from "$lib/menu";
 
   // also the page of a genre: `id` is then its key, and `artist` the name to show
   let {
     kind = "artist",
     artist,
     id = artist,
-    albums,
     tracks,
     durationText,
     onopenalbum,
     onplayalbum,
+    onopenplaylist,
     onplay,
     onshuffle,
     onmenu,
+    more = [],
+    onmore,
     mixedSources,
   }: {
     kind?: "artist" | "genre";
     artist: string;
     id?: string;
-    albums: AlbumItem<Track>[];
     tracks: Track[];
     durationText: string;
     onopenalbum: (album: AlbumItem<Track>) => void;
     onplayalbum: (album: AlbumItem<Track>) => void;
+    onopenplaylist?: (id: string) => void;
     onplay: () => void;
     onshuffle: () => void;
     onmenu: (t: Track, index: number) => void;
+    // what Apple's catalogue has by this artist
+    more?: CatalogItem[];
+    onmore?: (item: CatalogItem) => void;
     mixedSources?: boolean;
   } = $props();
 
-  let pageEl = $state<HTMLElement | null>(null);
-  let wash = $state<string | null>(null);
-  let washOf: string | null = null;
-
-  let artistCover = $derived(kind === "artist" ? artistCoverPath(tracks) : null);
-  let genreMosaic = $derived(kind === "genre" ? mosaicPaths(tracks) : []);
-  let coverPath = $derived(kind === "artist" ? artistCover : (genreMosaic[0] ?? null));
-  let fetched = $derived(coverPath ? (fetchedArt.byPath[coverPath] ?? null) : null);
-  let titleScale = $derived(heroTitleSize(artist));
+  let isArtist = $derived(kind === "artist");
+  let albums = $derived(sortAlbums(buildAlbums(group(tracks, albumKey)), "year"));
+  let artistCover = $derived(isArtist ? artistCoverPath(tracks) : null);
+  let genreMosaic = $derived(isArtist ? [] : mosaicPaths(tracks));
+  let coverPath = $derived(isArtist ? artistCover : (genreMosaic[0] ?? null));
   let pin = $derived({ kind, id });
-  let pinned = $derived(isPinned(pin));
+  let paths = () => tracks.map((t) => t.path);
 
-  $effect(() => {
-    const path = coverPath;
-    const onlineSrc = fetched;
-    const el = pageEl;
-    const light = theme.resolved === "light";
-    void theme.id;
-    void theme.preview;
-
-    if (!path || !el) {
-      wash = null;
-      return;
-    }
-    // no colour of the page before while this one is read
-    if (path !== washOf) wash = null;
-    washOf = path;
-
-    let active = true;
-    (async () => {
-      const src = onlineSrc ?? (await coverOf(path));
-      if (!active || !src) {
-        if (active) wash = null;
-        return;
-      }
-      const next = await computeCoverWash(src, el, light);
-      if (active) wash = next;
-    })();
-
-    return () => {
-      active = false;
-    };
+  const GROUPS: { kind: ReleaseKind; title: string }[] = [
+    { kind: "album", title: "Albums" },
+    { kind: "single", title: "Singles and EPs" },
+    { kind: "live", title: "Live" },
+    { kind: "compilation", title: "Compilations" },
+  ];
+  let releases = $derived.by(() => {
+    if (!isArtist) return albums.length ? [{ title: "Albums", albums }] : [];
+    const kinds = albums.map((a) => releaseKind(a.title, a.tracks));
+    return GROUPS.map((g) => ({ title: g.title, albums: albums.filter((_, i) => kinds[i] === g.kind) })).filter((g) => g.albums.length);
   });
+
+  let latest = $derived(isArtist ? (albums[0] ?? null) : null);
+  let mostPlayed = $derived.by(() => {
+    if (!isArtist) return [];
+    void history.stats;
+    return tracks
+      .filter((t) => playCountOf(t.path) > 0)
+      .sort((a, b) => playCountOf(b.path) - playCountOf(a.path))
+      .slice(0, 6);
+  });
+  let inLists = $derived.by(() => {
+    if (!isArtist || !onopenplaylist) return [];
+    const mine = new Set(paths());
+    const source = sourceNow();
+    return allPlaylists().flatMap((p) => {
+      if (p.id === FAVORITES || p.rules || !listInSource(p, source) || !p.tracks.some((path) => mine.has(path))) return [];
+      return [{ id: p.id, name: p.name, paths: p.tracks.filter((path) => pathInSource(path, source)) }];
+    });
+  });
+  let byPath = $derived(inLists.length ? new Map(library.tracks.map((t) => [t.path, t])) : null);
+  const listCovers = (list: string[]) => mosaicPaths(list.flatMap((path) => byPath?.get(path) ?? []));
+  let shelf = $derived(isArtist && sourceNow() !== "files" ? more : []);
 </script>
 
-<div class="page" bind:this={pageEl}>
-  {#if wash}
-    <div class="wash" aria-hidden="true" style:--wash={wash}></div>
+<div class="page">
+  <PageHeader
+    title={artist}
+    eyebrow={isArtist ? undefined : "Genre"}
+    {coverPath}
+    photo={isArtist ? artistPhoto(artist) : null}
+    round={isArtist}
+    {pin}
+    empty={!tracks.length}
+    {onplay}
+    {onshuffle}
+    onmore={() => collectionMenu(pin, paths())}
+  >
+    {#snippet art()}
+      {#if isArtist}
+        <Cover path={artistCover} eager iconSize={48} />
+      {:else}
+        <MosaicCover paths={genreMosaic} eager iconSize={48} />
+      {/if}
+    {/snippet}
+    <p class="meta">
+      {albums.length}
+      {albums.length === 1 ? "album" : "albums"} · {tracks.length}
+      {tracks.length === 1 ? "song" : "songs"} · {durationText}
+    </p>
+  </PageHeader>
+
+  {#if mostPlayed.length || latest}
+    <div class="top" class:both={mostPlayed.length && latest}>
+      {#if mostPlayed.length}
+        <section aria-labelledby="most-played">
+          <h2 id="most-played">Most played</h2>
+          <ol class="played">
+            {#each mostPlayed as t (t.path)}
+              <li>
+                <button
+                  type="button"
+                  onclick={() => play(t.path, mostPlayed.map((x) => x.path), mostPlayed.indexOf(t))}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    trackMenu(t.path);
+                  }}
+                >
+                  <span class="thumb"><Cover path={t.path} iconSize={16} /></span>
+                  <span class="names">
+                    <span class="name">{t.title}</span>
+                    <span class="sub">{t.album ?? ""}</span>
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ol>
+        </section>
+      {/if}
+      {#if latest}
+        {@const a = latest}
+        <section aria-labelledby="latest">
+          <h2 id="latest">Latest in your library</h2>
+          <button
+            type="button"
+            class="latest lift"
+            onclick={() => onopenalbum(a)}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              collectionMenu({ kind: "album", id: a.key }, a.tracks.map((t) => t.path));
+            }}
+          >
+            <span class="latest-cover"><Cover path={a.coverPath} iconSize={28} /></span>
+            <span class="names">
+              <span class="name">{a.title}</span>
+              <span class="sub">{a.year ? `${a.year} · ` : ""}{a.trackCount} {a.trackCount === 1 ? "song" : "songs"}</span>
+            </span>
+          </button>
+        </section>
+      {/if}
+    </div>
   {/if}
 
-  <div class="body">
-    <section
-      class="hero"
-      aria-label={artist}
-      oncontextmenu={(e) => {
-        e.preventDefault();
-        collectionMenu(pin, tracks.map((t) => t.path));
-      }}
-    >
-      <div class="hero-art" class:round={kind === "artist"}>
-        {#if kind === "artist"}
-          <Cover path={artistCover} eager iconSize={48} />
-        {:else}
-          <MosaicCover paths={genreMosaic} eager iconSize={48} />
-        {/if}
-      </div>
-      <div class="hero-info">
-        <p class="eyebrow">{kind === "genre" ? "Genre" : "Artist"}</p>
-        <h1 class="hero-title" data-scale={titleScale}>{artist}</h1>
-        <p class="hero-meta">
-          <span><span class="stat">{albums.length}</span> {albums.length === 1 ? "album" : "albums"}</span>
-          <span aria-hidden="true">·</span>
-          <span><span class="stat">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
-          <span aria-hidden="true">·</span>
-          <span class="stat">{durationText}</span>
-        </p>
-        <div class="actions">
-          <button type="button" class="btn primary play-btn" onclick={onplay} disabled={!tracks.length}>
-            <Play size={15} fill="currentColor" aria-hidden="true" /> Play
-          </button>
-          <button type="button" class="btn ghost" onclick={onshuffle} disabled={!tracks.length}>
-            <Shuffle size={15} aria-hidden="true" /> Shuffle
-          </button>
-          <button
-            type="button"
-            class="icon action-icon"
-            class:on={pinned}
-            aria-pressed={pinned}
-            aria-label={pinned ? `Unpin ${kind}` : `Pin ${kind} to sidebar`}
-            data-tip={pinned ? "Unpin" : "Pin to sidebar"}
-            onclick={() => togglePin(pin)}
-          >
-            <Pin size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="icon action-icon"
-            aria-label="More {kind} actions"
-            data-tip="More"
-            onclick={() => collectionMenu(pin, tracks.map((t) => t.path))}
-          >
-            <Ellipsis size={17} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    </section>
-
-    {#if albums.length}
-      <section class="section">
-        <h2 class="section-title">Albums</h2>
-        <AlbumGrid {albums} showArtist={kind === "genre"} {mixedSources} onopen={onopenalbum} onplay={onplayalbum} />
-      </section>
-    {/if}
-
+  {#each releases as g (g.title)}
     <section class="section">
-      {#if albums.length}
-        <h2 class="section-title">Songs</h2>
-      {/if}
-      <TrackTable {tracks} {onmenu} {mixedSources} listKey="{kind}s:{id}" />
+      <h2>{g.title}</h2>
+      <AlbumGrid albums={g.albums} label={g.title} showArtist={!isArtist} {mixedSources} onopen={onopenalbum} onplay={onplayalbum} />
     </section>
-  </div>
+  {/each}
+
+  <section class="section">
+    {#if albums.length}<h2>Songs</h2>{/if}
+    <TrackTable {tracks} {onmenu} {mixedSources} listKey="{kind}s:{id}" />
+  </section>
+
+  {#if inLists.length}
+    <section class="section">
+      <h2>In your playlists</h2>
+      <div class="cards">
+        {#each inLists as p (p.id)}
+          <button type="button" class="card lift" onclick={() => onopenplaylist?.(p.id)}>
+            <MosaicCover paths={listCovers(p.paths)} />
+            <span class="name">{p.name}</span>
+            <span class="sub">{p.paths.length} {p.paths.length === 1 ? "song" : "songs"}</span>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if shelf.length}
+    <section class="section">
+      <h2>More on Apple Music</h2>
+      <div class="shelf">
+        {#each shelf as item (item.id)}
+          <button type="button" class="card lift" onclick={() => onmore?.(item)}>
+            <span class="remote">
+              {#if item.cover}<img src={item.cover} alt="" loading="lazy" decoding="async" />{/if}
+            </span>
+            <span class="name">{item.title}</span>
+            <span class="sub">{item.released?.slice(0, 4) ?? item.artist}</span>
+          </button>
+        {/each}
+      </div>
+    </section>
+  {/if}
 </div>
 
 <style>
   .page {
-    position: relative;
     container-type: inline-size;
-    margin: -14px calc(-1 * var(--pad)) 0;
-    padding: 24px var(--pad) 0;
-    min-width: 0;
-    overflow-x: clip;
-  }
-  .wash {
-    position: absolute;
-    inset: 0 0 auto;
-    height: 360px;
-    background: linear-gradient(
-      to bottom,
-      var(--wash) 0%,
-      color-mix(in srgb, var(--wash) 48%, transparent) 55%,
-      transparent 100%
-    );
-    pointer-events: none;
-    z-index: 0;
-  }
-  .body {
-    position: relative;
-    z-index: 1;
+    margin-top: -14px;
     min-width: 0;
   }
-  .hero {
+  .meta {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h2 {
+    margin-bottom: 12px;
+    font-size: 18px;
+    letter-spacing: -0.01em;
+  }
+  .section,
+  .top {
+    margin-bottom: 32px;
+    min-width: 0;
+  }
+  .top {
     display: grid;
-    grid-template-columns: 232px minmax(0, 1fr);
-    gap: 24px;
-    align-items: end;
-    margin-bottom: 24px;
+    gap: 32px 24px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* the song columns need room: the latest card moves beside them only on a wide pane */
+  @container (min-width: 680px) {
+    .top.both {
+      grid-template-columns: minmax(0, 1fr) 224px;
+    }
+    .top.both .latest {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .top.both .latest-cover {
+      width: 100%;
+      height: auto;
+      aspect-ratio: 1;
+    }
+  }
+  .played {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+    column-gap: 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .played button,
+  .latest,
+  .card {
+    all: unset;
+    box-sizing: border-box;
+    cursor: pointer;
     min-width: 0;
+    border-radius: var(--radius-row);
   }
-  .hero-art {
-    width: 232px;
-    height: 232px;
-    --cover-radius: min(12px, calc(var(--radius-row) * 1.5));
+  .played button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    height: 56px;
+    padding: 0 8px;
   }
-  .hero-art.round {
-    --cover-radius: 50%;
+  .played button:hover,
+  .latest:hover {
+    background: var(--surface);
   }
-  .hero-info {
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .thumb {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    --cover-radius: var(--radius-small);
+  }
+  .names {
     display: flex;
     flex-direction: column;
     min-width: 0;
   }
-  .eyebrow {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--muted);
+  .name,
+  .sub {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .hero-title {
-    margin: 8px 0;
-    font-size: clamp(26px, 3.8vw, 40px);
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    line-height: 1.1;
-    color: var(--text);
-    overflow-wrap: anywhere;
-  }
-  .hero-title[data-scale="long"] {
-    font-size: clamp(22px, 3vw, 32px);
-    line-height: 1.14;
-  }
-  .hero-title[data-scale="very-long"] {
-    font-size: clamp(19px, 2.2vw, 24px);
-    line-height: 1.2;
-  }
-  .hero-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 8px;
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .stat {
-    font-family: var(--font);
-    font-variant-numeric: tabular-nums;
-    font-weight: 400;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 16px;
-  }
-  .play-btn,
-  .ghost {
-    height: 36px;
-    padding: 0 16px;
-    transition: opacity 150ms ease-out, transform 150ms ease-out;
-  }
-  .play-btn:active:not(:disabled),
-  .ghost:active:not(:disabled),
-  .action-icon:active:not(:disabled) {
-    transform: scale(0.97);
-  }
-  .ghost {
-    border-color: transparent;
-    background: color-mix(in srgb, var(--text) 12%, transparent);
-    color: var(--text);
-    font-weight: 500;
-  }
-  .ghost:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--text) 18%, transparent);
-  }
-  .action-icon {
-    width: 32px;
-    height: 32px;
-    transition: opacity 150ms ease-out, transform 150ms ease-out;
-  }
-  .section {
-    margin-bottom: 24px;
-    min-width: 0;
-  }
-  .section:last-child {
-    margin-bottom: 0;
-  }
-  .section-title {
-    margin: 0 0 16px;
-    font-size: 18px;
+  .name {
     font-weight: 600;
-    letter-spacing: -0.01em;
     color: var(--text);
+  }
+  .sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .latest {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--rule);
+  }
+  .latest-cover {
+    flex: none;
+    width: 112px;
+    height: 112px;
+    --cover-radius: var(--radius-small);
+  }
+  .cards,
+  .shelf {
+    display: grid;
+    gap: 16px;
+  }
+  .cards {
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  }
+  .shelf {
+    grid-auto-flow: column;
+    grid-auto-columns: 148px;
+    overflow-x: auto;
+    /* room for the lift and the focus ring inside the scroll box */
+    padding: 4px 2px 8px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+  }
+  .card .name {
+    margin-top: 8px;
+  }
+  .remote {
+    display: block;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: var(--radius-row);
+    background: var(--surface);
+  }
+  .remote img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .lift {
+    transition: transform 160ms ease-out;
+  }
+  .lift:hover {
+    transform: translateY(-3px);
   }
   @media (prefers-reduced-motion: reduce) {
-    .play-btn,
-    .ghost,
-    .action-icon {
+    .lift {
       transition: none;
     }
-    .play-btn:active:not(:disabled),
-    .ghost:active:not(:disabled),
-    .action-icon:active:not(:disabled) {
+    .lift:hover {
       transform: none;
-    }
-  }
-  @container (max-width: 680px) {
-    .hero {
-      grid-template-columns: 168px minmax(0, 1fr);
-      gap: 16px;
-      align-items: start;
-    }
-    .hero-art {
-      width: 168px;
-      height: 168px;
-    }
-  }
-  @container (max-width: 480px) {
-    .hero {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 16px;
-    }
-    .hero-art {
-      width: 168px;
-      height: 168px;
     }
   }
 </style>
