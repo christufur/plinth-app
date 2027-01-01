@@ -1759,8 +1759,18 @@ pub fn run() {
             catalog::catalog_search,
             catalog::catalog_album
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                app.state::<Audio>()
+                    .apple
+                    .shutdown(Duration::from_millis(500));
+            }
+        });
 }
 
 #[cfg(test)]

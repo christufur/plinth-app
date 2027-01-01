@@ -497,18 +497,36 @@ pub fn should_stop_music_on_timeout(
 }
 
 /// Tracks muted volume while waiting to apply a `start_at > 0` seek so the opening of a restored
-/// track is never heard before jumping, and guarantees the target volume is always restored.
+/// track is never heard before jumping, and guarantees Music's volume is always restored (also on
+/// Plinth shutdown or if Music quits during the mute).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartSeekMute {
-    pending: Option<(u64, f64, f32)>,
+    /// `(gen, seek_secs, play_volume, cancel_restore_volume)`.
+    pending: Option<(u64, f64, f32, f32)>,
+    /// Saved volume when Music quit while muted; written back the next time Music is running and
+    /// we talk to it (never launches Music just for this).
+    deferred_restore: Option<f32>,
 }
 
 impl StartSeekMute {
     /// Arms a muted start seek for `gen` when `start_at > 0.0`, returning `true` when Music's
     /// volume should be set to 0 before calling `playOnce:YES`.
-    pub fn arm(&mut self, gen: u64, start_at: f64, target_volume: f32) -> bool {
+    /// `pre_mute_volume` is Music's volume before muting (restored on cancel/shutdown/quit).
+    pub fn arm(
+        &mut self,
+        gen: u64,
+        start_at: f64,
+        target_volume: f32,
+        pre_mute_volume: f32,
+    ) -> bool {
+        self.deferred_restore = None;
         if start_at.is_finite() && start_at > 0.0 {
-            self.pending = Some((gen, start_at, target_volume.clamp(0.0, 1.0)));
+            self.pending = Some((
+                gen,
+                start_at,
+                target_volume.clamp(0.0, 1.0),
+                pre_mute_volume.clamp(0.0, 1.0),
+            ));
             true
         } else {
             self.pending = None;
@@ -519,29 +537,52 @@ impl StartSeekMute {
     /// Updates the volume that will be restored if the user adjusts volume while muted.
     /// Returns `true` if currently muted (caller should not unmute Music yet).
     pub fn update_volume(&mut self, target_volume: f32) -> bool {
-        if let Some((_, _, vol)) = &mut self.pending {
-            *vol = target_volume.clamp(0.0, 1.0);
+        let clamped = target_volume.clamp(0.0, 1.0);
+        if let Some((_, _, play_vol, cancel_vol)) = &mut self.pending {
+            *play_vol = clamped;
+            *cancel_vol = clamped;
             true
         } else {
+            self.deferred_restore = None;
             false
         }
     }
 
-    /// Consumes the pending seek when `gen` is confirmed playing, returning `(seek_secs, restore_vol)`.
+    /// Consumes the pending seek when `gen` is confirmed playing, returning `(seek_secs, play_vol)`.
     pub fn take_ready(&mut self, gen: u64) -> Option<(f64, f32)> {
-        let (pgen, secs, vol) = self.pending?;
+        let (pgen, secs, play_vol, _) = self.pending?;
         if pgen == gen {
             self.pending = None;
-            Some((secs, vol))
+            self.deferred_restore = None;
+            Some((secs, play_vol))
         } else {
             None
         }
     }
 
-    /// Cancels any pending muted start (on failure, timeout, pause, stop, or user takeover),
-    /// returning the target volume to restore immediately if it was muted.
+    /// Cancels any pending muted start (or deferred restore) when Music is running, returning the
+    /// volume to write back immediately.
     pub fn cancel(&mut self) -> Option<f32> {
-        self.pending.take().map(|(_, _, vol)| vol)
+        self.pending
+            .take()
+            .map(|(_, _, _, cancel_vol)| cancel_vol)
+            .or_else(|| self.deferred_restore.take())
+    }
+
+    /// Called when Music quits during a muted start: preserves the saved volume to restore the
+    /// next time Music is running and we talk to it.
+    pub fn on_music_terminated(&mut self) {
+        if let Some((_, _, _, cancel_vol)) = self.pending.take() {
+            self.deferred_restore = Some(cancel_vol);
+        }
+    }
+
+    pub fn take_deferred_restore(&mut self) -> Option<f32> {
+        self.deferred_restore.take()
+    }
+
+    pub fn has_deferred_restore(&self) -> bool {
+        self.deferred_restore.is_some()
     }
 
     pub fn is_muted(&self) -> bool {
@@ -988,6 +1029,9 @@ pub enum Cmd {
     Volume {
         vol: f32,
     },
+    /// Called on Plinth exit: restores a muted `start_at` volume if Music is running and does
+    /// nothing else (never launches Music, never stops an active Apple song).
+    Shutdown(Sender<()>),
 }
 
 impl Cmd {
@@ -1001,6 +1045,7 @@ impl Cmd {
                 | Cmd::Stop { .. }
                 | Cmd::Seek { .. }
                 | Cmd::Volume { .. }
+                | Cmd::Shutdown(_)
         )
     }
 }
@@ -1075,6 +1120,14 @@ impl AppleHandle {
             ack: Some(tx),
         });
         rx.recv_timeout(timeout).is_ok()
+    }
+
+    /// Restores any muted `start_at` volume on Plinth exit, waiting at most `timeout`.
+    /// Never launches Music and does nothing else.
+    pub fn shutdown(&self, timeout: Duration) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Shutdown(tx));
+        let _ = rx.recv_timeout(timeout);
     }
 
     /// Queries `apple_status` on the worker thread (never launches Music).
@@ -1241,6 +1294,9 @@ mod stub {
                         if let Some(tx) = ack {
                             let _ = tx.send(());
                         }
+                    }
+                    Cmd::Shutdown(reply) => {
+                        let _ = reply.send(());
                     }
                     Cmd::Pause { .. }
                     | Cmd::Resume { .. }
@@ -2425,7 +2481,7 @@ mod macos {
                     self.sb_app = None;
                     self.launched_at = None;
                     self.hid_on_launch = false;
-                    let _ = self.start_seek_mute.cancel();
+                    self.start_seek_mute.on_music_terminated();
                     self.dispatch(SmInput::MusicTerminated);
                 }
             }
@@ -2480,6 +2536,8 @@ mod macos {
                 self.hid_on_launch = true;
             }
 
+            self.flush_deferred_volume_restore();
+
             if for_play {
                 if let Some(launched) = self.launched_at {
                     let elapsed = launched.elapsed();
@@ -2504,6 +2562,36 @@ mod macos {
                 let _: () = unsafe { msg_send![&**app, setSoundVolume: pct] };
                 self.last_vol_write = Some(Instant::now());
                 self.pending_vol = None;
+            }
+        }
+
+        fn read_music_volume(app: &AnyObject, fallback: f32) -> f32 {
+            let pct: isize = unsafe { msg_send![app, soundVolume] };
+            if (0..=100).contains(&pct) {
+                pct as f32 / 100.0
+            } else {
+                fallback.clamp(0.0, 1.0)
+            }
+        }
+
+        /// If Music previously quit during a `start_at` mute and is now running, writes the saved
+        /// volume back without ever launching Music or prompting for permission.
+        fn flush_deferred_volume_restore(&mut self) {
+            if !self.start_seek_mute.has_deferred_restore()
+                || !is_music_running()
+                || determine_permission(false) != 0
+            {
+                return;
+            }
+            if self.sb_app.is_none() {
+                if let Ok(a) = sb_application() {
+                    self.sb_app = Some(a);
+                }
+            }
+            if self.sb_app.is_some() {
+                if let Some(vol) = self.start_seek_mute.take_deferred_restore() {
+                    self.write_volume_now(vol);
+                }
             }
         }
 
@@ -2611,7 +2699,8 @@ mod macos {
             }
 
             let dur: f64 = unsafe { msg_send![&*track, duration] };
-            if self.start_seek_mute.arm(gen, start_at, volume) {
+            let pre_mute_vol = Self::read_music_volume(&app, volume);
+            if self.start_seek_mute.arm(gen, start_at, volume, pre_mute_vol) {
                 // Mute briefly so the start of the track isn't heard before seeking to start_at.
                 self.write_volume_now(0.0);
             } else {
@@ -2655,7 +2744,11 @@ mod macos {
         }
 
         fn handle_cmd(&mut self, cmd: Cmd) {
-            autoreleasepool(|_| match cmd {
+            autoreleasepool(|_| {
+                if !matches!(cmd, Cmd::Shutdown(_)) {
+                    self.flush_deferred_volume_restore();
+                }
+                match cmd {
                 Cmd::Status(reply) => {
                     let _ = reply.send(query_status());
                 }
@@ -2818,7 +2911,28 @@ mod macos {
                 Cmd::Volume { vol } => {
                     self.schedule_volume(vol);
                 }
-            });
+                Cmd::Shutdown(reply) => {
+                    // Only undo an active/deferred start_at mute if Music is already running.
+                    // Never launch Music and never disturb an active Apple song.
+                    if is_music_running()
+                        && (self.start_seek_mute.is_muted()
+                            || self.start_seek_mute.has_deferred_restore())
+                        && determine_permission(false) == 0
+                    {
+                        if self.sb_app.is_none() {
+                            if let Ok(a) = sb_application() {
+                                self.sb_app = Some(a);
+                            }
+                        }
+                        if self.sb_app.is_some() {
+                            if let Some(vol) = self.start_seek_mute.cancel() {
+                                self.write_volume_now(vol);
+                            }
+                        }
+                    }
+                    let _ = reply.send(());
+                }
+            }});
         }
 
         fn tick(&mut self) {
@@ -3480,10 +3594,10 @@ mod tests {
     #[test]
     fn start_seek_mute_arms_updates_and_always_restores_volume() {
         let mut m = StartSeekMute::default();
-        assert!(!m.arm(1, 0.0, 0.8));
+        assert!(!m.arm(1, 0.0, 0.8, 0.94));
         assert!(!m.is_muted());
 
-        assert!(m.arm(2, 42.5, 0.8));
+        assert!(m.arm(2, 42.5, 0.8, 0.94));
         assert!(m.is_muted());
         // Volume change while muted updates the restore target without unmuting early.
         assert!(m.update_volume(0.6));
@@ -3491,10 +3605,22 @@ mod tests {
         assert_eq!(m.take_ready(2), Some((42.5, 0.6)));
         assert!(!m.is_muted());
 
-        // Cancel on failure / timeout / pause / stop always returns the volume to restore.
-        assert!(m.arm(3, 10.0, 0.75));
-        assert_eq!(m.cancel(), Some(0.75));
+        // Cancel (shutdown / failure / timeout / pause / stop) restores pre-mute volume.
+        assert!(m.arm(3, 10.0, 0.25, 0.94));
+        assert_eq!(m.cancel(), Some(0.94));
         assert_eq!(m.cancel(), None);
+
+        // If Music quits during mute, saved volume is deferred until Music runs again.
+        assert!(m.arm(4, 20.0, 0.25, 0.94));
+        m.on_music_terminated();
+        assert!(!m.is_muted());
+        assert!(m.has_deferred_restore());
+        assert_eq!(m.take_deferred_restore(), Some(0.94));
+        assert!(!m.has_deferred_restore());
+
+        // Shutdown command is classified as transport so it preempts bulk reads.
+        let (tx, _) = mpsc::channel();
+        assert!(Cmd::Shutdown(tx).is_transport());
     }
 
     #[test]
