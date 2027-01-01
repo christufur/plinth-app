@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import AlertCircle from "@lucide/svelte/icons/alert-circle";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Heart from "@lucide/svelte/icons/heart";
   import ImageIcon from "@lucide/svelte/icons/image";
+  import Maximize2 from "@lucide/svelte/icons/maximize-2";
+  import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import PictureInPicture2 from "@lucide/svelte/icons/picture-in-picture-2";
   import X from "@lucide/svelte/icons/x";
   import { player, fmt, upcoming } from "$lib/player.svelte";
@@ -11,6 +15,8 @@
   import { ensureCover } from "$lib/online.svelte";
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
+  import { ambientEnabled } from "$lib/ambient";
+  import Ambient from "$lib/Ambient.svelte";
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
@@ -43,6 +49,74 @@
     showLeft = !showLeft;
     localStorage.setItem("timeLeft", showLeft ? "1" : "0");
   }
+
+  let colours = $state(ambientEnabled());
+  let full = $state(false);
+  let idle = $state(false);
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function textField(target: EventTarget | null) {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
+  async function setFull(on: boolean) {
+    try {
+      await getCurrentWindow().setFullscreen(on);
+    } catch {
+      // harness and missing permission still toggle the page chrome
+    }
+    full = on;
+    if (!on) idle = false;
+    bumpIdle();
+  }
+
+  function bumpIdle() {
+    idle = false;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+    if (!full) return;
+    idleTimer = setTimeout(() => {
+      idle = true;
+    }, 3000);
+  }
+
+  function onWinKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && full) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setFull(false);
+      return;
+    }
+    if ((e.key === "f" || e.key === "F") && !e.metaKey && !e.ctrlKey && !e.altKey && !textField(e.target)) {
+      e.preventDefault();
+      setFull(!full);
+    }
+    bumpIdle();
+  }
+
+  $effect(() => {
+    window.addEventListener("keydown", onWinKey, true);
+    window.addEventListener("pointermove", bumpIdle);
+    window.addEventListener("pointerdown", bumpIdle);
+    const onStore = () => {
+      colours = ambientEnabled();
+    };
+    window.addEventListener("storage", onStore);
+    return () => {
+      window.removeEventListener("keydown", onWinKey, true);
+      window.removeEventListener("pointermove", bumpIdle);
+      window.removeEventListener("pointerdown", bumpIdle);
+      window.removeEventListener("storage", onStore);
+      if (idleTimer) clearTimeout(idleTimer);
+    };
+  });
+
+  onDestroy(() => {
+    if (full) getCurrentWindow().setFullscreen(false).catch(() => {});
+  });
 
   let cover = $state<string | null>(null);
   $effect(() => {
@@ -87,10 +161,14 @@
 <!-- focus lands here, so a keyboard user starts on this screen without a ring on the first button -->
 <section
   class="now-playing"
+  class:full
+  class:idle
+  class:ambient={colours && !!shown}
   aria-label="Now Playing"
   tabindex="-1"
   {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
 >
+  <Ambient src={shown} enabled={colours} />
   <header class="np-top">
     <button
       type="button"
@@ -139,17 +217,31 @@
       </button>
     </div>
 
-    <button
-      type="button"
-      class="icon top-icon"
-      aria-label="Open mini player"
-      data-tip="Mini player"
-      data-tip-below
-      data-tip-end
-      onclick={() => invoke("open_popout")}
-    >
-      <PictureInPicture2 size={16} />
-    </button>
+    <div class="top-actions">
+      <button
+        type="button"
+        class="icon top-icon"
+        aria-label={full ? "Leave full screen" : "Full screen"}
+        aria-pressed={full}
+        data-tip={full ? "Leave full screen (Esc)" : "Full screen (F)"}
+        data-tip-below
+        data-tip-end
+        onclick={() => setFull(!full)}
+      >
+        {#if full}<Minimize2 size={16} />{:else}<Maximize2 size={16} />{/if}
+      </button>
+      <button
+        type="button"
+        class="icon top-icon"
+        aria-label="Open mini player"
+        data-tip="Mini player"
+        data-tip-below
+        data-tip-end
+        onclick={() => invoke("open_popout")}
+      >
+        <PictureInPicture2 size={16} />
+      </button>
+    </div>
   </header>
 
   <div class="np-body">
@@ -280,6 +372,7 @@
 <style>
   .now-playing {
     container-type: size;
+    position: relative;
     display: grid;
     grid-template-rows: 52px minmax(0, 1fr) 72px;
     box-sizing: border-box;
@@ -287,6 +380,27 @@
     background: var(--ground);
     color: var(--text);
     outline: none;
+    overflow: hidden;
+  }
+  .now-playing.ambient {
+    background: transparent;
+  }
+  .now-playing > :not(.ambient) {
+    position: relative;
+    z-index: 1;
+  }
+  .now-playing.idle {
+    cursor: none;
+  }
+  .now-playing.idle .np-top,
+  .now-playing.idle .np-bar {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .np-top {
@@ -296,6 +410,7 @@
     gap: 12px;
     padding: 0 28px;
     border-bottom: 1px solid var(--rule);
+    transition: opacity 180ms ease;
   }
   .back {
     all: unset;
@@ -512,6 +627,7 @@
     padding: 0 24px;
     background: var(--surface);
     border-top: 1px solid var(--rule);
+    transition: opacity 180ms ease;
   }
   .np-bar-left {
     min-width: 0;
@@ -741,6 +857,10 @@
   @media (prefers-reduced-motion: reduce) {
     .np-sleeve img {
       animation: none;
+    }
+    .np-top,
+    .np-bar {
+      transition: none;
     }
   }
 </style>
