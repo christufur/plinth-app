@@ -13,21 +13,23 @@
   --font-num: "JetBrains Mono", ui-monospace, monospace;
   font: 400 13px/1.5 var(--font);
   font-variant-numeric: tabular-nums;
-  --ground: light-dark(#fff, #121212);
-  --surface: light-dark(#f5f5f5, #1c1c1c);
-  --raised: light-dark(#ebebeb, #2c2c2c);
+  --ground: light-dark(#ffffff, #121212);
+  --surface: light-dark(#f4f5f6, #1b1b1b);
+  --raised: light-dark(#e9ebee, #262626);
   --overlay: light-dark(#fff, #242424);
-  --rule: light-dark(#ededed, #262626);
-  --control: light-dark(#d1d5db, #4a4a4a);
-  --text: light-dark(#111, #f0f0f0);
-  --muted: light-dark(#5f6368, #b4b4b4);
-  --faint: light-dark(#6b6b6b, #949494);
+  --rule: light-dark(#e3e5e8, #272727);
+  --control: light-dark(#c5cad1, #484848);
+  --text: light-dark(#111315, #f0f0f0);
+  --muted: light-dark(#4e535a, #b2b2b2);
+  --faint: light-dark(#62676f, #8f8f8f);
   /* Plinth blue; darker on white so text keeps 4.5:1 */
-  --accent: light-dark(#0066cc, #08f);
+  --accent: light-dark(#005ec4, #3399ff);
+  /* selected rows and the playing track */
+  --accent-tint: color-mix(in srgb, var(--accent) 12%, var(--ground));
   /* the one filled control, made primary by inversion */
-  --primary: light-dark(#111, #f0f0f0);
-  --on-primary: light-dark(#fff, #000);
-  --negative: light-dark(#c4242a, #e5484d);
+  --primary: light-dark(#111315, #f0f0f0);
+  --on-primary: light-dark(#ffffff, #111315);
+  --negative: light-dark(#b91c1c, #f06868);
   /* YouTube red: only on the YouTube controls, so they never look like the library search */
   --yt: light-dark(#c4302b, #ff4e45);
   --radius-small: 4px;
@@ -35,13 +37,13 @@
   --radius-row: 8px;
   --radius-dialog: 16px;
   --radius-pill: 999px;
-  --row-h: 28px;
+  --row-h: 36px;
   --sidebar-w: 220px;
-  --top-h: 64px;
+  --top-h: 56px;
   /* player bar: fixed so it can't jump, and the page leaves room for it */
-  --bar-h: 9rem;
-  --pad: 29px;
-  --fs-title: 20px;
+  --bar-h: 76px;
+  --pad: 28px;
+  --fs-title: 26px;
   --fs-small: 12px;
 }
 body {

@@ -314,9 +314,9 @@ const RADIUS_VARS: Record<RadiusChoice, Record<string, string>> = {
 };
 
 const DENSITY_VARS: Record<DensityChoice, Record<string, string>> = {
-  compact: { "--row-h": "24px", "--pad": "20px" },
-  normal: { "--row-h": "28px", "--pad": "29px" },
-  roomy: { "--row-h": "36px", "--pad": "36px" },
+  compact: { "--row-h": "28px", "--pad": "20px" },
+  normal: { "--row-h": "36px", "--pad": "28px" },
+  roomy: { "--row-h": "44px", "--pad": "36px" },
 };
 
 const FONT_VAR: Record<FontChoice, string> = {

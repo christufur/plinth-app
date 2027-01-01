@@ -110,14 +110,14 @@ describe("cssVars", () => {
     const vars = cssVars(t);
     expect(vars["--ground"]).toBe("light-dark(#ffffff, #121212)");
     expect(vars["--overlay"]).toBe("light-dark(#ffffff, #242424)");
-    expect(vars["--on-primary"]).toBe("light-dark(#ffffff, #000000)");
+    expect(vars["--on-primary"]).toBe("light-dark(#ffffff, #111315)");
     expect(vars["--radius-small"]).toBe("4px");
     expect(vars["--radius-control"]).toBe("6px");
     expect(vars["--radius-row"]).toBe("8px");
     expect(vars["--radius-dialog"]).toBe("16px");
     expect(vars["--radius-pill"]).toBe("999px");
-    expect(vars["--row-h"]).toBe("28px");
-    expect(vars["--pad"]).toBe("29px");
+    expect(vars["--row-h"]).toBe("36px");
+    expect(vars["--pad"]).toBe("28px");
     expect(vars["--font"]).toBe("system-ui, -apple-system, sans-serif");
   });
 
@@ -126,7 +126,7 @@ describe("cssVars", () => {
     const vars = cssVars(t);
     expect(vars["--radius-dialog"]).toBe("0px");
     expect(vars["--radius-pill"]).toBe("0px");
-    expect(vars["--row-h"]).toBe("24px");
+    expect(vars["--row-h"]).toBe("28px");
     expect(vars["--pad"]).toBe("20px");
     expect(vars["--font"]).toBe("ui-serif, Georgia, serif");
   });
