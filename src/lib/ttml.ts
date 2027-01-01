@@ -118,7 +118,8 @@ export function parseXml(src: string): XmlNode | null {
       }
       const close = src[i + 1] === "/";
       const gt = src.indexOf(">", i + 1);
-      if (gt < 0) return null;
+      // the attribute pattern is quadratic, and no real tag is this long
+      if (gt < 0 || gt - i > 4096) return null;
       const inner = src.slice(i + (close ? 2 : 1), gt).trim();
       if (close) {
         const name = inner.split(/\s/)[0] ?? "";

@@ -4,17 +4,15 @@ import {
   ANCHOR_RATIO,
   anchorScrollTop,
   applyTimingShift,
-  centeredScrollTop,
   createSmoother,
   flipDelay,
   formatPlayError,
   formatTimingShift,
   gapState,
   gapWindow,
-  hasWordTimes,
-  interpPos,
   isHeldWord,
-  isManualScroll,
+  isLive,
+  overlapLines,
   isRtlLine,
   lineBlur,
   lineOpacity,
@@ -40,25 +38,13 @@ function memStore(): Store {
   };
 }
 
-describe("anchorScrollTop and centeredScrollTop", () => {
+describe("anchorScrollTop", () => {
   test("places the line center at 38% of the sheet height and clamps at 0", () => {
     expect(ANCHOR_RATIO).toBeCloseTo(0.38, 3);
     expect(anchorScrollTop(400, 40, 500)).toBeCloseTo(400 - 190 + 20, 5);
     expect(anchorScrollTop(50, 40, 500)).toBe(0);
   });
 
-  test("centeredScrollTop centers vertically and never returns negative scroll", () => {
-    expect(centeredScrollTop(400, 40, 300)).toBe(270);
-    expect(centeredScrollTop(20, 40, 300)).toBe(0);
-  });
-});
-
-describe("isManualScroll", () => {
-  test("ignores scrolls within the programmatic window and flags scrolls after it", () => {
-    expect(isManualScroll(1000, 1500)).toBe(false);
-    expect(isManualScroll(1500, 1500)).toBe(true);
-    expect(isManualScroll(1600, 1500)).toBe(true);
-  });
 });
 
 describe("formatPlayError", () => {
@@ -128,13 +114,14 @@ describe("distance steps: lineOpacity and lineBlur", () => {
     expect(lineOpacity(5, true)).toBeGreaterThanOrEqual(0.72);
   });
 
-  test("blurs by distance only in stage mode while following with motion enabled", () => {
-    expect(lineBlur(0, true, false, false)).toBe(0);
-    expect(lineBlur(1, true, false, false)).toBeGreaterThan(0);
-    expect(lineBlur(4, true, false, false)).toBeGreaterThan(lineBlur(1, true, false, false));
-    expect(lineBlur(3, false, false, false)).toBe(0);
-    expect(lineBlur(3, true, true, false)).toBe(0);
-    expect(lineBlur(3, true, false, true)).toBe(0);
+  test("blurs only far lines in stage mode while following with motion enabled", () => {
+    expect([1, 2].map((d) => lineBlur(d, true))).toEqual([0, 0]);
+    expect(lineBlur(3, true)).toBeGreaterThan(0);
+    expect(lineBlur(5, true)).toBeLessThan(1.5);
+    expect(lineBlur(10, true)).toBe(0);
+    expect(lineBlur(5, false)).toBe(0);
+    expect(lineBlur(5, true, true)).toBe(0);
+    expect(lineBlur(5, true, false, true)).toBe(0);
   });
 });
 
@@ -248,14 +235,16 @@ describe("timing shift and preferences", () => {
   });
 });
 
-describe("hasWordTimes and interpPos", () => {
-  test("is true only when a line carries words", () => {
-    expect(hasWordTimes([{ time: 1 }])).toBe(false);
-    expect(hasWordTimes([{ time: 1, words: [{ time: 1, end: 2, text: "a" }] }])).toBe(true);
-  });
-
-  test("advances while playing and holds while paused", () => {
-    expect(interpPos(10, 1000, 1250, true)).toBeCloseTo(10.25, 5);
-    expect(interpPos(10, 1000, 1250, false)).toBe(10);
+describe("overlapping lines", () => {
+  const lines = [
+    { time: 0, end: 6 },
+    { time: 2, end: 3, background: true },
+    { time: 4, end: 8 },
+    { time: 8, end: 9 },
+  ];
+  test("finds backing and overlapping vocals", () => {
+    expect(overlapLines(lines)).toEqual([0, 1]);
+    expect(isLive(lines[0], 5)).toBe(true);
+    expect(isLive(lines[0], 6)).toBe(false);
   });
 });

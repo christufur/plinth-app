@@ -78,6 +78,8 @@ function wordsOf(body: string): { text: string; words?: Word[] } {
 /** A synced lyrics sheet as sorted lines. Metadata tags ([ar:..], [offset:..]) and blank text drop out. */
 export function parseLrc(text: string): Line[] {
   const lines: Line[] = [];
+  // a hostile sheet (thousands of stamps on one long line) must not fill the DOM
+  const MAX_LINES = 2000;
   for (const raw of text.split(/\r?\n/)) {
     const times: number[] = [];
     TIME.lastIndex = 0;
@@ -90,7 +92,7 @@ export function parseLrc(text: string): Line[] {
     if (!body) continue;
     const parsed = wordsOf(body);
     if (!parsed.text) continue;
-    for (const time of times) {
+    for (const time of times.slice(0, MAX_LINES - lines.length)) {
       const line: Line = { time, text: parsed.text };
       if (parsed.words && times.length === 1) {
         line.words = parsed.words;

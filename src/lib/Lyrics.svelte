@@ -33,7 +33,8 @@
     gapState,
     gapWindow,
     isHeldWord,
-    isManualScroll,
+    isLive,
+    overlapLines,
     isRtlLine,
     lineBlur,
     lineOpacity,
@@ -82,7 +83,10 @@
   };
 
   let lyrics = $state<FetchedLyrics | null>(null);
-  let loading = $state(false);
+  let pending = $state(false);
+  let slow = $state(false);
+  let failed = $state(false);
+  let attempt = $state(0);
   let following = $state(true);
   let hovering = $state(false);
   let focused = $state(false);
@@ -101,6 +105,7 @@
   let savingChoice = $state(false);
 
   let wrapEl = $state<HTMLElement | null>(null);
+  let scrolledAt = $state(0);
   let listEl = $state<HTMLElement | null>(null);
   let aaBtnEl = $state<HTMLButtonElement | null>(null);
   let searchInputEl = $state<HTMLInputElement | null>(null);
@@ -125,7 +130,7 @@
   let rowOrderByLine: number[] = [];
   let allRows: HTMLElement[] = [];
   let wordEntries: WordEntry[][] = [];
-  let bgIndices: number[] = [];
+  let extraIndices: number[] = [];
   let gapEntries: GapEntry[] = [];
   const activeAnims = new Map<HTMLElement, Animation>();
 
@@ -133,97 +138,75 @@
   let curActive = -1;
   let curGap = -1;
   let pendingSeek = true;
-  let programmaticUntil = 0;
-  let lastProgrammaticTop = -1;
-  let lastScrollAt = 0;
-  let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  // a click on a line asks the next jump to glide like normal playback
+  let glide = false;
   let searchSeq = 0;
 
-  function prefersReducedMotion(): boolean {
-    return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
+  const motion = typeof matchMedia !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const prefersReducedMotion = () => !!motion?.matches;
 
   function cancelFlip() {
     for (const anim of activeAnims.values()) anim.cancel();
     activeAnims.clear();
   }
 
-  function clearResumeTimer() {
-    if (resumeTimer) {
-      clearTimeout(resumeTimer);
-      resumeTimer = null;
-    }
-  }
-
-  function scheduleAutoResume(delay = AUTO_RESUME_MS) {
-    clearResumeTimer();
-    if (following || !lines.length) return;
-    resumeTimer = setTimeout(() => {
-      resumeTimer = null;
-      if (!following && player.state === "playing" && !popoverOpen && lines.length) {
-        resumeFollow();
-      }
-    }, delay);
-  }
-
   // Load lyrics & per-song timing offset when the song or online switch changes.
   $effect(() => {
     const path = track;
     // Read here so toggling the online switch re-runs the lookup immediately.
-    const on = online.enabled;
+    void online.enabled;
+    void attempt;
     lyrics = null;
-    loading = false;
+    pending = !!path;
+    slow = false;
+    failed = false;
     following = true;
     popoverOpen = false;
     popoverView = "menu";
+    searchSeq++;
+    searching = false;
+    searchQuery = "";
     candidates = [];
     searchError = null;
-    lastScrollAt = 0;
-    clearResumeTimer();
+    scrolledAt = 0;
     timingShift = path ? loadTimingShift(path) : 0;
     if (!path) return;
 
-    // Offline reads the local cache immediately; delay the loading indicator so cache hits don't flicker.
-    const wait = setTimeout(() => {
-      loading = on;
-    }, 100);
+    // delay the loading text so cache hits don't flicker
+    const wait = setTimeout(() => (slow = true), 100);
+    let stale = false;
+    // untracked: a library rescan must not reload the sheet
+    untrack(() => lyricsOf(path))
+      .then(
+        (l) => {
+          if (!stale) lyrics = l;
+        },
+        () => {
+          if (!stale) failed = true;
+        },
+      )
+      .finally(() => {
+        clearTimeout(wait);
+        if (!stale) pending = false;
+      });
 
-    lyricsOf(path).then((l) => {
+    return () => {
+      stale = true;
       clearTimeout(wait);
-      if (track !== path) return;
-      lyrics = l;
-      loading = false;
-    });
-
-    return () => clearTimeout(wait);
+    };
   });
 
   // Resume automatically 4 s after the last scroll once playback is running.
   $effect(() => {
-    const playing = player.state === "playing";
-    const isFollowing = following;
-    const isPopover = popoverOpen;
-    if (isFollowing || !playing || isPopover || !lines.length) {
-      clearResumeTimer();
-      return;
-    }
-    const elapsed = lastScrollAt ? performance.now() - lastScrollAt : 0;
-    scheduleAutoResume(Math.max(0, AUTO_RESUME_MS - elapsed));
-    return () => clearResumeTimer();
+    if (following || popoverOpen || player.state !== "playing" || !lines.length) return;
+    const elapsed = scrolledAt ? performance.now() - scrolledAt : 0;
+    const timer = setTimeout(resumeFollow, Math.max(0, AUTO_RESUME_MS - elapsed));
+    return () => clearTimeout(timer);
   });
 
-  // Unblur and brighten lines while the pointer rests over the lyrics area.
-  $effect(() => {
-    const el = wrapEl;
-    if (!el) return;
-    const enter = () => (hovering = true);
-    const leave = () => (hovering = false);
-    el.addEventListener("pointerenter", enter);
-    el.addEventListener("pointerleave", leave);
-    return () => {
-      el.removeEventListener("pointerenter", enter);
-      el.removeEventListener("pointerleave", leave);
-    };
+  $effect(() => () => {
+    if (copyTimer) clearTimeout(copyTimer);
+    cancelFlip();
   });
 
   // Close popover on outside click.
@@ -232,7 +215,7 @@
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target || !wrapEl) return;
-      if (target instanceof HTMLElement && target.closest("[data-lyrics-popover], .aa-btn, .empty-find")) return;
+      if (target instanceof HTMLElement && target.closest(".popover, .aa-btn, .empty-find")) return;
       closePopover(false);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -246,7 +229,7 @@
     btnEls = new Array(sheet.length);
     rowOrderByLine = new Array(sheet.length);
     wordEntries = new Array(sheet.length);
-    bgIndices = [];
+    extraIndices = overlapLines(sheet);
     gapEntries = [];
 
     for (let oi = 0; oi < allRows.length; oi++) {
@@ -259,7 +242,6 @@
         rowOrderByLine[li] = oi;
         const btn = row.querySelector<HTMLElement>(".line");
         if (btn) btnEls[li] = btn;
-        if (line.background) bgIndices.push(li);
 
         const spans = row.querySelectorAll<HTMLElement>(".word");
         const words = line.words ?? [];
@@ -293,16 +275,8 @@
     }
   }
 
-  function resetLineWords(li: number, filled: boolean) {
-    const entries = wordEntries[li];
-    if (!entries?.length) return;
-    const f = filled ? 1 : 0;
-    for (let i = 0; i < entries.length; i++) {
-      const w = entries[i];
-      if (w.fill !== f) {
-        w.fill = f;
-        w.el.style.setProperty("--fill", String(f));
-      }
+  function resetLineWords(li: number) {
+    for (const w of wordEntries[li] ?? []) {
       if (w.lift !== 0) {
         w.lift = 0;
         w.el.style.setProperty("--lift", "0");
@@ -329,20 +303,18 @@
       const line = sheet[i];
       if (!btn || !line) return;
       const d = activeIdx < 0 ? i + 1 : i - activeIdx;
-      const bgOn = !!line.background && effPos >= line.time && effPos < (line.end ?? line.time + 4);
-      const isActive = i === activeIdx || bgOn;
+      const isActive = i === activeIdx || (extraIndices.includes(i) && isLive(line, effPos));
       const op = isActive ? 1 : lineOpacity(d, isReading);
       const bl = isActive ? 0 : lineBlur(d, isStage, isReading, reduced);
       btn.style.opacity = String(op);
       btn.style.filter = bl > 0 ? `blur(${bl}px)` : "";
       btn.classList.toggle("active", isActive);
-      btn.classList.toggle("past", !isActive && activeIdx >= 0 && i < activeIdx);
       if (i === activeIdx) btn.setAttribute("aria-current", "true");
       else btn.removeAttribute("aria-current");
-      if (!isActive) resetLineWords(i, activeIdx >= 0 && i < activeIdx);
+      if (!isActive) resetLineWords(i);
     };
 
-    if (full || sheet.length <= 32) {
+    if (full) {
       for (let i = 0; i < sheet.length; i++) paintOne(i);
       return;
     }
@@ -356,7 +328,7 @@
     if (prevIdx >= 0) addWindow(prevIdx);
     if (activeIdx >= 0) addWindow(activeIdx);
     else addWindow(0);
-    for (const bi of bgIndices) touched.add(bi);
+    for (const i of extraIndices) touched.add(i);
     for (const i of touched) paintOne(i);
   }
 
@@ -390,10 +362,9 @@
 
   function paintActiveWords(sheet: Line[], activeIdx: number, effPos: number, reduced: boolean) {
     if (activeIdx >= 0) paintWordsForLine(activeIdx, effPos, reduced);
-    for (let k = 0; k < bgIndices.length; k++) {
-      const bi = bgIndices[k];
-      const line = sheet[bi];
-      const on = effPos >= line.time && effPos < (line.end ?? line.time + 4);
+    for (const bi of extraIndices) {
+      if (bi === activeIdx) continue;
+      const on = isLive(sheet[bi], effPos);
       const btn = btnEls[bi];
       if (!btn) continue;
       const wasOn = btn.classList.contains("active");
@@ -409,7 +380,7 @@
           btn.style.opacity = String(lineOpacity(d, isRead));
           const bl = lineBlur(d, isStg, isRead, reduced);
           btn.style.filter = bl > 0 ? `blur(${bl}px)` : "";
-          resetLineWords(bi, activeIdx >= 0 && bi < activeIdx);
+          resetLineWords(bi);
         }
       }
       if (on) paintWordsForLine(bi, effPos, reduced);
@@ -467,10 +438,10 @@
     const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
     const nextTop = Math.min(maxScroll, anchorScrollTop(targetRow.offsetTop, targetRow.offsetHeight, box.clientHeight));
 
-    if (!animate || reduced || Math.abs(nextTop - box.scrollTop) < 0.5) {
+    const travel = Math.abs(nextTop - box.scrollTop);
+    // a glide across many screens would only streak
+    if (!animate || reduced || travel < 0.5 || travel > box.clientHeight * 1.5) {
       cancelFlip();
-      programmaticUntil = performance.now() + 260;
-      lastProgrammaticTop = nextTop;
       box.scrollTop = nextTop;
       return;
     }
@@ -492,8 +463,6 @@
     }
 
     cancelFlip();
-    programmaticUntil = performance.now() + 260;
-    lastProgrammaticTop = nextTop;
     box.scrollTop = nextTop;
 
     const direction: 1 | -1 = targetOrderIdx >= prevOrderIdx ? 1 : -1;
@@ -542,7 +511,8 @@
     if ((lineChanged || isSeek) && untrack(() => following)) {
       const nextAnchor = anchorOrderFor(nextLine, nextGap);
       if (nextAnchor.row) {
-        const shouldFlip = !isSeek && (prevLine >= 0 || prevGap >= 0);
+        const shouldFlip = (!isSeek || glide) && (prevLine >= 0 || prevGap >= 0);
+        glide = false;
         moveToAnchor(box, nextAnchor.row, nextAnchor.orderIdx, prevAnchor.orderIdx, shouldFlip);
       }
     }
@@ -561,7 +531,7 @@
       rowEls = [];
       btnEls = [];
       wordEntries = [];
-      bgIndices = [];
+      extraIndices = [];
       gapEntries = [];
       curActive = -1;
       curGap = -1;
@@ -588,6 +558,17 @@
     if (!box || !sheet.length) return;
     const eff = applyTimingShift(smoother.pos, untrack(() => timingShift));
     paintLineRange(sheet, curActive, curActive, eff, isReading, isStage, prefersReducedMotion(), true);
+    // a new text size moves every line
+    untrack(() => reanchor());
+  });
+
+  // A window or panel resize moves the anchor too.
+  $effect(() => {
+    const box = listEl;
+    if (!box || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => reanchor());
+    observer.observe(box);
+    return () => observer.disconnect();
   });
 
   // Repaint & re-anchor immediately when the user nudges the timing shift.
@@ -605,7 +586,8 @@
     const playing = player.state === "playing";
     const box = listEl;
     const sheet = lines;
-    if (!box || !sheet.length) return;
+    // hidden and playing: the visibility handler resyncs on return
+    if (!box || !sheet.length || (playing && document.visibilityState !== "visible")) return;
     const now = performance.now();
     const { pos: nextPos, jumped } = pushEnginePos(smoother, pos, now, playing, pendingSeek);
     pendingSeek = false;
@@ -657,40 +639,37 @@
     };
   });
 
-  function pauseFollow() {
-    cancelFlip();
-    lastProgrammaticTop = -1;
-    if (!lines.length) return;
-    lastScrollAt = performance.now();
-    if (following) following = false;
-    if (player.state === "playing" && !popoverOpen) scheduleAutoResume();
-  }
-
-  function onScroll() {
-    if (!lines.length) return;
+  function reanchor() {
     const box = listEl;
-    if (!isManualScroll(performance.now(), programmaticUntil)) return;
-    if (box && lastProgrammaticTop >= 0 && Math.abs(box.scrollTop - lastProgrammaticTop) <= 2) {
-      lastProgrammaticTop = -1;
-      return;
-    }
-    lastProgrammaticTop = -1;
-    lastScrollAt = performance.now();
-    if (following) {
-      cancelFlip();
-      following = false;
-    }
-    if (player.state === "playing" && !popoverOpen) scheduleAutoResume();
+    if (!box || !following || !lines.length) return;
+    const { row, orderIdx } = anchorOrderFor(curActive, curGap);
+    if (row) moveToAnchor(box, row, orderIdx, orderIdx, false);
   }
 
+  function pauseFollow() {
+    if (!lines.length) return;
+    cancelFlip();
+    scrolledAt = performance.now();
+    following = false;
+  }
+
+  // Up and Down move from line to line (Enter seeks); the other scroll keys scroll the sheet.
   function onSheetKeyDown(e: KeyboardEvent) {
-    if (SCROLL_KEYS.has(e.key)) {
-      pauseFollow();
-    }
+    if (!SCROLL_KEYS.has(e.key) || !lines.length) return;
+    // Space on a line button is that button's click
+    if (e.key === " " && e.target !== listEl) return;
+    pauseFollow();
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const at = btnEls.indexOf(e.target as HTMLElement);
+    const step = e.key === "ArrowUp" ? -1 : 1;
+    const next = at < 0 ? Math.max(0, curActive) : Math.min(lines.length - 1, Math.max(0, at + step));
+    btnEls[next]?.focus({ preventScroll: true });
+    btnEls[next]?.scrollIntoView({ block: "center" });
   }
 
   function resumeFollow() {
-    clearResumeTimer();
     following = true;
     const box = listEl;
     if (!box || !lines.length) return;
@@ -699,9 +678,9 @@
   }
 
   function seekToLine(time: number) {
-    clearResumeTimer();
     following = true;
     pendingSeek = true;
+    glide = true;
     seek(seekTimeForLine(time, timingShift));
   }
 
@@ -798,7 +777,7 @@
   }
 
   function onPopoverKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
+    if (popoverOpen && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       closePopover(true);
@@ -831,6 +810,7 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="lyrics-wrap"
   class:stage
@@ -838,6 +818,10 @@
   class:popover-open={popoverOpen}
   style:--lyric-scale={String(scaleVal)}
   bind:this={wrapEl}
+  data-lyrics-popover={popoverOpen || undefined}
+  onpointerenter={() => (hovering = true)}
+  onpointerleave={() => (hovering = false)}
+  onkeydown={onPopoverKeyDown}
 >
   {#if track}
     <button
@@ -859,9 +843,7 @@
       class:wide={popoverView === "find"}
       role="dialog"
       aria-label={popoverView === "find" ? "Find lyrics" : "Lyrics options"}
-      data-lyrics-popover
       tabindex="-1"
-      onkeydown={onPopoverKeyDown}
     >
       {#if popoverView === "menu"}
         <div class="pop-section">
@@ -986,7 +968,7 @@
             {:else if !candidates.length}
               <p class="find-note">No matching lyrics found.</p>
             {:else}
-              {#each candidates as item (item.id + ":" + item.title + ":" + item.duration)}
+              {#each candidates as item, i (i)}
                 <button
                   type="button"
                   class="cand"
@@ -1028,7 +1010,6 @@
     tabindex="0"
     onwheel={pauseFollow}
     ontouchmove={pauseFollow}
-    onscroll={onScroll}
     onkeydown={onSheetKeyDown}
     onfocus={() => (focused = true)}
     onblur={() => (focused = false)}
@@ -1037,9 +1018,16 @@
       <div class="empty-state">
         <p class="status">No song playing.</p>
       </div>
-    {:else if loading}
-      <div class="empty-state">
-        <p class="status">Looking up lyrics…</p>
+    {:else if pending}
+      {#if slow}
+        <div class="empty-state" role="status">
+          <p class="status">Looking up lyrics…</p>
+        </div>
+      {/if}
+    {:else if failed}
+      <div class="empty-state" role="alert">
+        <p class="status">Couldn’t load lyrics.</p>
+        <button type="button" class="btn empty-find" onclick={() => attempt++}>Retry</button>
       </div>
     {:else if lines.length}
       <div class="spacer-top" aria-hidden="true"></div>
@@ -1090,10 +1078,15 @@
       {/if}
       <div class="spacer-bottom" aria-hidden="true"></div>
     {:else if plain}
-      <div class="plain">{plain}</div>
+      <div class="plain" dir="auto">{plain}</div>
       {#if showCredit}
         <p class="credit plain-credit">Lyrics from LRCLIB</p>
       {/if}
+    {:else if lyrics?.instrumental}
+      <div class="empty-state">
+        <p class="status">Instrumental</p>
+        <button type="button" class="btn empty-find" onclick={openFind}>Find lyrics</button>
+      </div>
     {:else}
       <div class="empty-state">
         <p class="status">{online.enabled ? "No lyrics for this song." : "Online lookups are off."}</p>
@@ -1120,11 +1113,11 @@
     min-height: 0;
     height: 100%;
     --lyric-size: clamp(28px, 3.4cqw, 54px);
-    --line-gap: 20px;
+    /* clearly more than the space between the rows of one wrapped line */
+    --line-gap: calc(var(--lyric-size) * var(--lyric-scale, 1) * 0.65);
   }
   .lyrics-wrap.panel {
     --lyric-size: 22px;
-    --line-gap: 14px;
   }
 
   .sheet {
@@ -1173,14 +1166,13 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    will-change: transform;
   }
   .row[hidden] {
     display: none;
   }
   .row.bg-row {
     /* Keep background vocals tucked closely beneath their parent line. */
-    margin-top: calc(var(--line-gap) * -0.6);
+    margin-top: calc(var(--line-gap) * -0.55);
   }
 
   .line {
@@ -1192,7 +1184,7 @@
     font-family: var(--font-display, var(--font));
     font-size: calc(var(--lyric-size) * var(--lyric-scale, 1));
     font-weight: 700;
-    line-height: 1.22;
+    line-height: 1.16;
     letter-spacing: -0.02em;
     text-wrap: balance;
     color: var(--text);
@@ -1221,6 +1213,12 @@
   .line:global(.active) {
     transform: scale(1);
     color: var(--text);
+  }
+  .line:focus-visible {
+    outline: 2px solid var(--accent);
+    border-radius: var(--radius-small);
+    opacity: 1 !important;
+    filter: none !important;
   }
   .line:hover {
     opacity: 1 !important;
@@ -1673,13 +1671,11 @@
   @container (max-width: 840px) or (max-height: 620px) {
     .lyrics-wrap.stage {
       --lyric-size: clamp(24px, 3.2cqw, 34px);
-      --line-gap: 15px;
     }
   }
   @container (max-width: 680px) or (max-height: 520px) {
     .lyrics-wrap.stage {
       --lyric-size: clamp(20px, 4.2cqw, 25px);
-      --line-gap: 12px;
     }
     .dot {
       width: 10px;

@@ -914,7 +914,7 @@ fn own_lyrics(path: &Path) -> Option<online::Lyrics> {
             })
         });
     let text = Some(text.to_owned());
-    Some(if timed { online::Lyrics { synced: text, plain: None } } else { online::Lyrics { synced: None, plain: text } })
+    Some(if timed { online::Lyrics { synced: text, plain: None, ..Default::default() } } else { online::Lyrics { synced: None, plain: text, ..Default::default() } })
 }
 
 /// **Command.** Asks where to save an exported theme and writes it there. `Ok(None)` means the user
@@ -1131,7 +1131,7 @@ async fn save_lyrics_choice(
             secs,
         )
     };
-    let saved = online::save_lyrics_choice(&base, &t, online::Lyrics { synced, plain })?;
+    let saved = online::save_lyrics_choice(&base, &t, online::Lyrics { synced, plain, ..Default::default() })?;
     Ok(LyricsPayload {
         lyrics: saved,
         source: "lrclib",
@@ -2159,7 +2159,7 @@ mod tests {
         );
         tag.save_to_path(&p, WriteOptions::default()).unwrap();
 
-        let lyrics = online::Lyrics { synced: Some("[00:01.00]hi".into()), plain: Some("hi\nthere".into()) };
+        let lyrics = online::Lyrics { synced: Some("[00:01.00]hi".into()), plain: Some("hi\nthere".into()), ..Default::default() };
         // 1x1 JPEG header is enough: the writer only copies the bytes
         let art = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F'];
         write_online_at(&p, Some(art.clone()), Some(lyrics)).unwrap();
@@ -2177,7 +2177,7 @@ mod tests {
         assert_eq!(tag.get_string(ItemKey::UnsyncLyrics), Some("hi\nthere"));
 
         // a second save replaces the cover rather than stacking another front one, or another back one
-        write_online_at(&p, Some(art.clone()), Some(online::Lyrics { synced: Some("[00:02.00]x".into()), plain: None }))
+        write_online_at(&p, Some(art.clone()), Some(online::Lyrics { synced: Some("[00:02.00]x".into()), plain: None, ..Default::default() }))
             .unwrap();
         let f = lofty::read_from_path(&p).unwrap();
         let pics = f.primary_tag().unwrap().pictures();
@@ -2240,7 +2240,7 @@ mod tests {
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tone.m4a"), &song).unwrap();
         assert!(own_lyrics(&song).is_none());
         // the file's own tag
-        let plain = online::Lyrics { synced: None, plain: Some("[Chorus]\nhi".into()) };
+        let plain = online::Lyrics { synced: None, plain: Some("[Chorus]\nhi".into()), ..Default::default() };
         write_online_at(&song, None, Some(plain.clone())).unwrap();
         assert_eq!(own_lyrics(&song), Some(plain));
         // then the sheets beside it, word-timed first
@@ -2254,10 +2254,10 @@ mod tests {
         assert!(own_lyrics(&song).is_none());
 
         // a fetched timed sheet beats the user's plain one, and being offline does not hide it
-        let plain = || Some(online::Lyrics { synced: None, plain: Some("mine".into()) });
-        let timed = Some(online::Lyrics { synced: Some("[00:01.00]x".into()), plain: None });
+        let plain = || Some(online::Lyrics { synced: None, plain: Some("mine".into()), ..Default::default() });
+        let timed = Some(online::Lyrics { synced: Some("[00:01.00]x".into()), plain: None, ..Default::default() });
         assert_eq!(best_lyrics(plain(), Ok(timed.clone())).unwrap(), timed);
-        assert_eq!(best_lyrics(plain(), Ok(Some(online::Lyrics { synced: None, plain: Some("x".into()) }))).unwrap(), plain());
+        assert_eq!(best_lyrics(plain(), Ok(Some(online::Lyrics { synced: None, plain: Some("x".into()), ..Default::default() }))).unwrap(), plain());
         assert_eq!(best_lyrics(plain(), Err("offline".into())).unwrap(), plain());
     }
 

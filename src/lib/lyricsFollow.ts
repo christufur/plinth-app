@@ -26,16 +26,6 @@ export function anchorScrollTop(
   return Math.max(0, lineTop - containerHeight * ratio + lineHeight / 2);
 }
 
-/** Compute the scrollTop that centers a lyric line vertically inside its scroll container. */
-export function centeredScrollTop(lineTop: number, lineHeight: number, containerHeight: number): number {
-  return anchorScrollTop(lineTop, lineHeight, containerHeight, 0.5);
-}
-
-/** Decide whether a scroll event came from the user rather than our own programmatic jump. */
-export function isManualScroll(now: number, programmaticUntil: number): boolean {
-  return now >= programmaticUntil;
-}
-
 /** Format a readable error message for a failed track path without inventing technical details. */
 export function formatPlayError(path: string, title?: string | null): string {
   const name = title?.trim() || path.split(/[\\/]/).filter(Boolean).pop() || "this track";
@@ -125,19 +115,34 @@ export function lineOpacity(distance: number, reading = false): number {
   if (reading) return d === 1 ? 0.82 : 0.74;
   if (d === 1) return 0.64;
   if (d === 2) return 0.54;
-  if (d === 3) return 0.38;
-  return 0.26;
+  if (d === 3) return 0.46;
+  return 0.3;
 }
 
-/** Blur radius in px for a line in Now Playing; always 0 in side panel, reading mode, or reduced motion. */
+/** Blur radius in px in Now Playing: the next lines stay sharp, and rows far off screen get no filter layer. */
 export function lineBlur(distance: number, stage: boolean, reading = false, reducedMotion = false): number {
   if (!stage || reading || reducedMotion) return 0;
   const d = Math.abs(distance);
-  if (d === 0) return 0;
-  if (d === 1) return 0.6;
-  if (d === 2) return 1.2;
-  if (d === 3) return 1.9;
-  return 2.6;
+  if (d <= 2 || d > 9) return 0;
+  return d === 3 ? 0.5 : 1.1;
+}
+
+/** True while a line that can sound beside the active one (backing or overlapping vocals) is sung. */
+export function isLive(line: TimedLine, pos: number): boolean {
+  return pos >= line.time && pos < (line.end ?? line.time + 4);
+}
+
+/** Lines that can be live while another line is the active one. */
+export function overlapLines(lines: Array<TimedLine & { background?: boolean }>): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const end = lines[i].end;
+    // a background line does not count as the next line
+    let n = i + 1;
+    while (lines[n]?.background) n++;
+    if (lines[i].background || (end != null && n < lines.length && end > lines[n].time + 0.05)) out.push(i);
+  }
+  return out;
 }
 
 /** Per-line stagger delay in ms for FLIP transitions so lines cascade after each other. */
@@ -145,10 +150,6 @@ export function flipDelay(index: number, activeIndex: number, direction: 1 | -1 
   const delta = direction >= 0 ? index - activeIndex : activeIndex - index;
   if (delta <= 0) return 0;
   return Math.min(210, delta * 30);
-}
-
-export function hasWordTimes(lines: TimedLine[]): boolean {
-  return lines.some((l) => (l.words?.length ?? 0) > 0);
 }
 
 /** A rest longer than 5 s between this line and the next, or before the first line. */
@@ -188,12 +189,6 @@ export function gapState(
   };
   const closing = pos >= closeAt && closeDur > 0 ? Math.min(1, (pos - closeAt) / closeDur) : 0;
   return { active: true, dots: [dot(0), dot(1), dot(2)], closing };
-}
-
-/** Position between 250 ms events, frozen when paused. */
-export function interpPos(eventPos: number, eventAt: number, now: number, playing: boolean): number {
-  if (!playing) return eventPos;
-  return eventPos + Math.max(0, now - eventAt) / 1000;
 }
 
 export type PosSmoother = {

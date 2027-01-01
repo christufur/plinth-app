@@ -4,6 +4,7 @@ import { library, setFetchedArt, albumKey, artistOf, lookupNames, type Track } f
 export type FetchedLyrics = {
   synced: string | null;
   plain: string | null;
+  instrumental?: boolean;
   source?: "own" | "lrclib";
   hasOwnFile?: boolean;
 };
@@ -96,7 +97,13 @@ export const lyricsOf = (path: string) => {
   const meta = lyricsMeta(path);
   // off answers from the cache alone, and only the tags key that
   if (!online.enabled) return invoke<FetchedLyrics | null>("cached_lyrics", meta).catch(() => null);
-  const p = pending.get(path) ?? invoke<FetchedLyrics | null>("fetch_lyrics", meta).catch(() => null);
+  // a failed look-up is forgotten, so Retry asks again
+  const p =
+    pending.get(path) ??
+    invoke<FetchedLyrics | null>("fetch_lyrics", meta).catch((e) => {
+      pending.delete(path);
+      throw e;
+    });
   pending.set(path, p);
   return p;
 };

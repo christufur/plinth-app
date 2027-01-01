@@ -49,6 +49,9 @@ pub struct Lyrics {
     pub synced: Option<String>,
     /// The lyrics as plain text.
     pub plain: Option<String>,
+    /// LRCLIB knows the song has no words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instrumental: bool,
 }
 
 /// One selectable LRCLIB search candidate sent to the frontend for "Find other lyrics".
@@ -68,7 +71,7 @@ pub struct LyricsCandidate {
 impl Lyrics {
     /// Whether there are any lyrics at all; the default value means "not found".
     pub fn found(&self) -> bool {
-        self.synced.is_some() || self.plain.is_some()
+        self.synced.is_some() || self.plain.is_some() || self.instrumental
     }
 }
 
@@ -321,7 +324,8 @@ pub fn cached(base: &Path, t: &Track) -> (Option<Vec<u8>>, Option<Lyrics>) {
         .clone()
         .zip(t.album.clone())
         .and_then(|(a, b)| std::fs::read(cover_file(base, &a, &b)).ok());
-    (art, cached_lyrics(base, t))
+    // an instrumental mark is nothing to write into a file
+    (art, cached_lyrics(base, t).filter(|l| !l.instrumental))
 }
 
 /// Lyrics the cache holds for a track, without touching the network. A remembered miss gives `None`.
@@ -340,7 +344,7 @@ pub fn save_lyrics_choice(base: &Path, t: &Track, lyrics: Lyrics) -> Result<Lyri
     let k = key(&[&tags_artist, &t.title, t.album.as_deref().unwrap_or("")]);
     let clean = Lyrics {
         synced: clean_lyrics_field(lyrics.synced),
-        plain: clean_lyrics_field(lyrics.plain),
+        plain: clean_lyrics_field(lyrics.plain), ..Default::default()
     };
     if !clean.found() {
         return Err("Chosen lyrics are empty.".into());
@@ -427,6 +431,7 @@ fn lyrics_of(r: Lrclib) -> Lyrics {
     Lyrics {
         synced: clean_lyrics_field(r.synced),
         plain: clean_lyrics_field(r.plain),
+        instrumental: r.instrumental == Some(true), ..Default::default()
     }
 }
 
@@ -469,13 +474,15 @@ struct Lrclib {
     /// The recording's length in seconds.
     #[serde(default)]
     duration: Option<f64>,
+    #[serde(default)]
+    instrumental: Option<bool>,
 }
 
 /// Chooses the best lyrics out of an optional exact `/api/get` record and `/api/search` hits.
 /// Prefers timed lyrics within 2 s (nearest duration first), keeping plain text as fallback.
 fn pick_best_hit(exact: Option<Lrclib>, hits: Vec<Lrclib>, secs: f64) -> Lyrics {
     let exact_lyrics = exact.map(lyrics_of).unwrap_or_default();
-    if exact_lyrics.synced.is_some() {
+    if exact_lyrics.synced.is_some() || exact_lyrics.instrumental {
         return exact_lyrics;
     }
 
@@ -575,7 +582,7 @@ async fn lrclib(artist: &str, title: &str, album: Option<&str>, secs: f64) -> Re
         None => None,
     };
     let exact_preview = exact.clone().map(lyrics_of).unwrap_or_default();
-    if exact_preview.synced.is_some() {
+    if exact_preview.synced.is_some() || exact_preview.instrumental {
         return Ok(exact_preview);
     }
     // /get is exact or plain-only: search too so a timed sheet within 2 s can win
@@ -788,7 +795,7 @@ mod tests {
         assert!(!e.lyrics.found());
         assert!(e.missing_since.is_some_and(|s| miss_fresh(s, now())));
         // a later hit replaces the miss, so it is served forever after
-        let hit = Lyrics { synced: Some("[00:01.00]hi".into()), plain: None };
+        let hit = Lyrics { synced: Some("[00:01.00]hi".into()), plain: None, ..Default::default() };
         write_entry(&dir, &k, &hit).unwrap();
         let e = read_entry(&dir, &k).unwrap();
         assert_eq!(e.lyrics, hit);
@@ -860,6 +867,7 @@ mod tests {
             synced: synced.map(Into::into),
             plain: plain.map(Into::into),
             duration,
+            instrumental: None,
         }
     }
 
@@ -914,6 +922,14 @@ mod tests {
     }
 
     #[test]
+    fn an_instrumental_counts_as_an_answer() {
+        let mut h = hit(Some(200.0), None, None);
+        h.instrumental = Some(true);
+        let got = pick_best_hit(Some(h), Vec::new(), 200.0);
+        assert!(got.instrumental && got.found());
+    }
+
+    #[test]
     fn plain_only_cache_retries_at_most_once_in_thirty_days() {
         let now = 1_800_000_000;
         assert!(plain_fresh(now, now));
@@ -947,7 +963,7 @@ mod tests {
         let t = track(Some("Band"), "Song", Some("Record"));
         let chosen = Lyrics {
             synced: Some("[00:01.00]picked".into()),
-            plain: Some("picked".into()),
+            plain: Some("picked".into()), ..Default::default()
         };
         let saved = save_lyrics_choice(&dir, &t, chosen.clone()).unwrap();
         assert_eq!(saved, chosen);
