@@ -1,0 +1,28 @@
+{
+  "tracks": [
+    {
+      "artist": "Björk",
+      "album": "Volta",
+      "track": "Declare Independence",
+      "uri": "spotify:track:0000000000000000000001"
+    }
+  ],
+  "albums": [
+    {
+      "artist": "Björk",
+      "album": "Volta",
+      "uri": "spotify:album:0000000000000000000002"
+    }
+  ],
+  "shows": [],
+  "episodes": [],
+  "bannedTracks": [],
+  "artists": [
+    {
+      "name": "Björk",
+      "uri": "spotify:artist:0000000000000000000003"
+    }
+  ],
+  "bannedArtists": [],
+  "other": []
+}

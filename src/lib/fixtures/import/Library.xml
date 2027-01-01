@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Major Version</key>
+	<integer>1</integer>
+	<key>Minor Version</key>
+	<integer>1</integer>
+	<key>Application Version</key>
+	<string>1.6.0.151</string>
+	<key>Music Folder</key>
+	<string>file:///Users/me/Music/Music/Media.localized/</string>
+	<key>Library Persistent ID</key>
+	<string>B8C06F9A0CABC5D1</string>
+	<key>Tracks</key>
+	<dict>
+		<key>101</key>
+		<dict>
+			<key>Track ID</key>
+			<integer>101</integer>
+			<key>Name</key>
+			<string>Violence</string>
+			<key>Artist</key>
+			<string>Beach Bunny</string>
+			<key>Album Artist</key>
+			<string>Beach Bunny</string>
+			<key>Album</key>
+			<string>Tunnel Vision</string>
+			<key>Kind</key>
+			<string>Apple Music AAC audio file</string>
+			<key>Total Time</key>
+			<integer>170197</integer>
+			<key>Disc Number</key>
+			<integer>1</integer>
+			<key>Track Number</key>
+			<integer>8</integer>
+			<key>Year</key>
+			<integer>2025</integer>
+			<key>Persistent ID</key>
+			<string>AB136D1611978C51</string>
+			<key>Track Type</key>
+			<string>Remote</string>
+			<key>Apple Music</key>
+			<true/>
+			<key>Favorited</key>
+			<true/>
+			<key>Loved</key>
+			<true/>
+		</dict>
+		<key>102</key>
+		<dict>
+			<key>Track ID</key>
+			<integer>102</integer>
+			<key>Name</key>
+			<string>Heaven &amp; Hell</string>
+			<key>Artist</key>
+			<string>Me</string>
+			<key>Album</key>
+			<string>Mine</string>
+			<key>Kind</key>
+			<string>MPEG audio file</string>
+			<key>Total Time</key>
+			<integer>241000</integer>
+			<key>Track Number</key>
+			<integer>1</integer>
+			<key>Persistent ID</key>
+			<string>AB136D1611978C52</string>
+			<key>Track Type</key>
+			<string>File</string>
+			<key>Location</key>
+			<string>file:///Users/me/Music/Heaven%20&amp;%20Hell.mp3</string>
+		</dict>
+	</dict>
+	<key>Playlists</key>
+	<array>
+		<dict>
+			<key>Name</key>
+			<string>Library</string>
+			<key>Master</key>
+			<true/>
+			<key>Visible</key>
+			<false/>
+			<key>Playlist ID</key>
+			<integer>1</integer>
+			<key>Playlist Persistent ID</key>
+			<string>01</string>
+			<key>All Items</key>
+			<true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key>
+					<integer>101</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key>
+					<integer>102</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key>
+			<string>Top</string>
+			<key>Smart Info</key>
+			<data>
+			AA==
+			</data>
+			<key>Smart Criteria</key>
+			<data>
+			AA==
+			</data>
+			<key>Playlist ID</key>
+			<integer>2</integer>
+			<key>Playlist Persistent ID</key>
+			<string>02</string>
+			<key>All Items</key>
+			<true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key>
+					<integer>101</integer>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>Name</key>
+			<string>Still Good</string>
+			<key>Description</key>
+			<string></string>
+			<key>Playlist ID</key>
+			<integer>133369</integer>
+			<key>Playlist Persistent ID</key>
+			<string>EBA2D04E1C93A92A</string>
+			<key>All Items</key>
+			<true/>
+			<key>Playlist Items</key>
+			<array>
+				<dict>
+					<key>Track ID</key>
+					<integer>102</integer>
+				</dict>
+				<dict>
+					<key>Track ID</key>
+					<integer>101</integer>
+				</dict>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
