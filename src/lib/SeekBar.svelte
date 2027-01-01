@@ -160,7 +160,7 @@
     onkeydown={onKeyDown}
   >
     <div class="track" aria-hidden="true">
-      <div class="fill" style:width="{pct}%"></div>
+      <div class="fill" style:width="{disabled ? 0 : pct}%"></div>
     </div>
     <div class="thumb" aria-hidden="true" style:left="{pct}%"></div>
     {#if (hovering || scrubbing) && !disabled}
@@ -177,18 +177,19 @@
   {@render slider()}
 {:else}
   <div class="progress">
-    <span class="time start">{player.track ? fmt(shownPos) : "—:—"}</span>
+    <span class="time start" class:gone={!player.track}>{fmt(shownPos)}</span>
     {@render slider()}
     <button
       type="button"
       class="time total"
+      class:gone={!player.track}
       aria-label={showLeft ? "Show total time" : "Show time left"}
       data-tip={showLeft ? "Show total time" : "Show time left"}
       data-tip-end
       disabled={!player.track}
       onclick={toggleTimeLeft}
     >
-      {#if !player.track}—:—{:else if showLeft}-{fmt(Math.max(0, player.duration - shownPos))}{:else}{fmt(player.duration)}{/if}
+      {#if showLeft}-{fmt(Math.max(0, player.duration - shownPos))}{:else}{fmt(player.duration)}{/if}
     </button>
   </div>
 {/if}
@@ -204,7 +205,7 @@
   .time {
     flex: none;
     min-width: 2.6rem;
-    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
     line-height: 1;
     color: var(--faint);
@@ -216,7 +217,7 @@
     all: unset;
     flex: none;
     min-width: 2.6rem;
-    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
     line-height: 1;
     color: var(--faint);
@@ -247,8 +248,14 @@
     user-select: none;
     outline: none;
   }
+  /* no song keeps the row's size, without saying anything */
+  .time.gone,
+  .total.gone {
+    visibility: hidden;
+  }
+  /* unknown length: a plain bar */
   .rail.disabled {
-    opacity: 0.4;
+    opacity: 0.6;
     cursor: default;
   }
   .rail:focus-visible .track {
@@ -296,12 +303,17 @@
     height: 22px;
   }
   .progress .track {
-    height: 5px;
+    height: 4px;
     /* seen on the player bar's surface in every theme */
     background: color-mix(in srgb, var(--text) 16%, transparent);
   }
   .progress .thumb {
     opacity: 0;
+  }
+  .progress .rail:not(.disabled):hover .track,
+  .progress .rail.dragging .track,
+  .progress .rail:focus-visible .track {
+    transform: scaleY(1.5);
   }
   .progress .rail:not(.disabled):hover .thumb,
   .progress .rail.dragging .thumb,
@@ -359,7 +371,7 @@
     background: var(--overlay);
     color: var(--text);
     box-shadow: 0 3px 10px rgb(0 0 0 / 28%);
-    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
     font-weight: 500;
     line-height: 1.3;
