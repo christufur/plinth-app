@@ -4,6 +4,8 @@
 
 <script lang="ts">
   import { MediaQuery } from "svelte/reactivity";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { edgesY } from "$lib/shelf";
   import House from "@lucide/svelte/icons/house";
   import Sparkles from "@lucide/svelte/icons/sparkles";
   import Clock from "@lucide/svelte/icons/clock";
@@ -89,6 +91,17 @@
     e.stopPropagation();
     setWidth(width + (e.key === "ArrowLeft" ? -10 : 10));
   }
+
+  // macOS draws its window buttons over the top left corner, which the narrow rail would sit under
+  const mac = navigator.userAgent.includes("Macintosh");
+  let fullscreen = $state(false);
+  $effect(() => {
+    if (!mac) return;
+    const read = async () => (fullscreen = await getCurrentWindow().isFullscreen().catch(() => false));
+    void read();
+    window.addEventListener("resize", read);
+    return () => window.removeEventListener("resize", read);
+  });
 
   let listOpen = $state(localStorage.getItem("playlistsOpen") === "1");
   function toggleList() {
@@ -178,7 +191,7 @@
   </button>
 {/snippet}
 
-<nav class="sidebar" class:folded style:--sidebar-w="{width}px" aria-label="Library">
+<nav class="sidebar" class:folded class:buttons={mac && !fullscreen} style:--sidebar-w="{width}px" aria-label="Library">
   <div class="top" data-tauri-drag-region>
     {#if !narrow.current}
       <button
@@ -194,7 +207,7 @@
     {/if}
   </div>
 
-  <div class="middle">
+  <div class="middle" {@attach edgesY}>
     {#each top.filter((it) => it.id !== "discover" || sourceNow() !== "files") as it (it.id)}{@render item(it)}{/each}
 
     {#if pins.length}
@@ -410,6 +423,11 @@
   .folded .top {
     justify-content: center;
   }
+  /* the window buttons end 23px down: the fold button goes under them */
+  .folded.buttons .top {
+    align-items: flex-end;
+    height: 60px;
+  }
   .middle {
     display: flex;
     flex: 1;
@@ -421,6 +439,8 @@
     padding: 0 3px 8px;
     overflow: hidden auto;
     scrollbar-width: thin;
+    /* says that there is more to scroll to */
+    mask-image: linear-gradient(transparent, black var(--fade-t, 0px), black calc(100% - var(--fade-b, 0px)), transparent);
   }
   .section {
     display: flex;
@@ -603,6 +623,22 @@
   }
   /* a short window: every row of the icon rail still fits */
   @media (max-height: 560px) {
+    .section {
+      padding: 4px 4px 2px 10px;
+    }
+    .folded .section {
+      margin-top: 4px;
+      padding: 2px 0 0;
+    }
+    .foot {
+      padding-top: 4px;
+    }
+    .sidebar {
+      padding-bottom: 4px;
+    }
+    .middle {
+      padding-bottom: 2px;
+    }
     .nav {
       min-height: 28px;
     }
@@ -610,7 +646,15 @@
       top: 2px;
     }
     .sources {
-      min-height: 40px;
+      min-height: 32px;
+    }
+  }
+  @media (max-width: 999px) and (max-height: 560px) {
+    .folded .top {
+      height: 8px;
+    }
+    .folded.buttons .top {
+      height: 28px;
     }
   }
   @media (prefers-reduced-motion: reduce) {
