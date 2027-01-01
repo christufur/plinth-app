@@ -25,6 +25,8 @@ export const player = $state({
   shuffle: false,
   repeat: (localStorage.getItem("repeat") ?? "off") as "off" | "all" | "one",
   canUndo: false,
+  // sleep timer "end of this song": the next natural end stops playback
+  stopAtEnd: false,
 });
 
 // shortcut: kept in memory only, cleared on restart; persist it if people ask
@@ -39,6 +41,8 @@ let returned = 0;
 let resumeAt = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
+// what stopAtEnd took back out of the audio thread; its hand-over may already be on the way
+let late: ReturnType<typeof nextTrack> = null;
 // `send` is false for a gapless hand-over: the audio thread is already on the track, so only the
 // lists need to move
 function start(path: string, send = true) {
@@ -46,7 +50,7 @@ function start(path: string, send = true) {
   now = path;
   resumeAt = 0;
   // play empties the audio thread, and a hand-over has just used it up
-  staged = null;
+  staged = late = null;
   return send ? invoke("play", { path }) : Promise.resolve();
 }
 
@@ -72,8 +76,14 @@ listen<string>("track_changed", (e) => {
   // the audio thread ran into the staged track on its own, so there is no gap and no track_ended:
   // move the lists as that next(true) would, only without playing the track again
   const gapless = staged !== null && e.payload === staged.path;
-  staged = null;
-  if (gapless) next(true, false);
+  const overran = player.stopAtEnd && e.payload === late?.path;
+  staged = late = null;
+  if (gapless || overran) next(true, false);
+  // the hand-over beat the cancel: stop at the very start of the next song
+  if (overran) {
+    player.stopAtEnd = false;
+    invoke("pause");
+  }
 });
 listen<PlayState>("state_changed", (e) => (player.state = e.payload));
 listen<[number, number]>("position", (e) => ([player.pos, player.duration] = e.payload));
@@ -87,7 +97,8 @@ listen<string>("play_failed", (e) => {
 listen("track_ended", () => {
   player.state = "stopped";
   player.pos = 0;
-  next(true);
+  if (player.stopAtEnd) player.stopAtEnd = false;
+  else next(true);
 });
 
 // gapless: hand the next track to the audio thread shortly before this one ends, so it can run
@@ -96,7 +107,8 @@ listen("track_ended", () => {
 const LEAD = 5;
 function syncPreload() {
   const near = player.state !== "stopped" && player.duration > 0 && player.duration - player.pos <= LEAD;
-  const want = near ? nextTrack(player, player.repeat) : null;
+  const want = near ? nextTrack(player, player.repeat, player.stopAtEnd) : null;
+  if (player.stopAtEnd && staged) late = staged;
   // a new track, or another queue, repeat or shuffle: the staged one is not what plays next now
   if (staged?.path === want?.path && staged?.step === want?.step) return;
   staged = want;
@@ -233,7 +245,7 @@ export function prev() {
   dropUndo();
   // not start(): going back must not push the track we just left onto the history
   now = path;
-  staged = null;
+  staged = late = null;
   return invoke("play", { path });
 }
 

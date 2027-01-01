@@ -1,7 +1,8 @@
 import { Menu } from "@tauri-apps/api/menu";
 import { playlists, add, addTracks, removeTrack } from "$lib/playlists.svelte";
-import { playNext, addToQueue } from "$lib/player.svelte";
+import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
+import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
@@ -40,6 +41,27 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
       ...(from ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }] : []),
       { item: "Separator" },
       { text: "Edit tags…", action: () => editTags(path) },
+    ],
+  });
+  await menu.popup();
+}
+
+// an album, artist or playlist: `paths` are its songs in play order. `move` is the sidebar's reorder
+export async function collectionMenu(pin: Pin, paths: string[], move?: { up?: () => void; down?: () => void }) {
+  const none = !paths.length;
+  const menu = await Menu.new({
+    items: [
+      { text: "Play", enabled: !none, action: () => void play(paths[0], paths, 0) },
+      { text: "Play next", enabled: !none, action: () => playNext(paths) },
+      { text: "Add to queue", enabled: !none, action: () => addToQueue(paths) },
+      { item: "Separator" },
+      { text: isPinned(pin) ? "Unpin" : "Pin to sidebar", action: () => togglePin(pin) },
+      ...(move
+        ? [
+            { text: "Move up", enabled: !!move.up, action: () => move.up?.() },
+            { text: "Move down", enabled: !!move.down, action: () => move.down?.() },
+          ]
+        : []),
     ],
   });
   await menu.popup();

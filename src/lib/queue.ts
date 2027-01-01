@@ -60,11 +60,14 @@ export function backStep(history: number, started: number, at: number, fromQueue
 }
 
 // the track that plays next, without moving anything: the path a gapless preload should decode, and
-// how the lists reach it. Repeat one loops `track`, the one playing
+// how the lists reach it. Repeat one loops `track`, the one playing. `stop` = the sleep timer ends
+// playback with this track, so nothing may be staged behind it
 export function nextTrack(
   { context, at, queue, track }: { context: string[]; at: number; queue: string[]; track: string | null },
   repeat: "off" | "all" | "one",
+  stop = false,
 ) {
+  if (stop) return null;
   const step = nextStep(queue.length, Math.max(context.length - at - 1, 0), repeat, true, context.length > 0);
   if (step === "queue") return { step, path: queue[0] };
   if (step === "list") return { step, path: context[at + 1] };

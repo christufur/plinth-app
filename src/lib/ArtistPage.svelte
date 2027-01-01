@@ -6,6 +6,7 @@
   import type { AlbumItem } from "$lib/albums";
   import AlbumGrid from "$lib/AlbumGrid.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
+  import { collectionMenu } from "$lib/menu";
 
   let {
     artist,
@@ -36,7 +37,14 @@
   <ArrowLeft size={14} aria-hidden="true" /> Artists
 </button>
 
-<section class="head">
+<section
+  class="head"
+  aria-label={artist}
+  oncontextmenu={(e) => {
+    e.preventDefault();
+    collectionMenu({ kind: "artist", id: artist }, tracks.map((t) => t.path));
+  }}
+>
   <div class="eyebrow">Artist</div>
   <h1 class="hero-title">{artist}</h1>
   <p class="hero-meta">

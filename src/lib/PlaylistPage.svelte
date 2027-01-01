@@ -5,6 +5,7 @@
   import type { Track } from "$lib/library.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
+  import { collectionMenu } from "$lib/menu";
 
   let {
     playlist,
@@ -49,7 +50,16 @@
   <ArrowLeft size={14} aria-hidden="true" /> Playlists
 </button>
 
-<section class="head">
+<section
+  class="head"
+  aria-label={playlist.name}
+  oncontextmenu={(e) => {
+    // the rename field keeps its own cut and paste menu
+    if (e.target instanceof HTMLInputElement) return;
+    e.preventDefault();
+    collectionMenu({ kind: "playlist", id: playlist.id }, tracks.map((t) => t.path));
+  }}
+>
   <div class="eyebrow">{smart ? "Smart playlist" : "Playlist"}</div>
   {#if renaming}
     <input

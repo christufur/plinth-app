@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import ChevronLeft from "@lucide/svelte/icons/chevron-left";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import { ask } from "@tauri-apps/plugin-dialog";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import Plus from "@lucide/svelte/icons/plus";
@@ -20,9 +22,26 @@
   import { syncPopout } from "$lib/popout.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
   import { theme, toggleTheme, resetTheme } from "$lib/theme.svelte";
-  import { trackMenu } from "$lib/menu";
+  import { collectionMenu, trackMenu } from "$lib/menu";
+  import {
+    nav,
+    go,
+    drill,
+    openPlaylist,
+    search,
+    showNowPlaying,
+    back,
+    forward,
+    canBack,
+    canForward,
+    scroll,
+    type NavView,
+  } from "$lib/nav.svelte";
+  import { pins, togglePin, movePin, type Pin } from "$lib/pins.svelte";
+  import QuickSearch, { quick } from "$lib/QuickSearch.svelte";
+  import type { SettingsSection } from "$lib/settings";
   import { tagEditor } from "$lib/tagEdit.svelte";
-  import Sidebar, { type NavView } from "$lib/Sidebar.svelte";
+  import Sidebar, { type PinItem } from "$lib/Sidebar.svelte";
   import AlbumGrid from "$lib/AlbumGrid.svelte";
   import AlbumPage from "$lib/AlbumPage.svelte";
   import ArtistPage from "$lib/ArtistPage.svelte";
@@ -42,12 +61,12 @@
 
   syncPopout();
 
-  let nowPlaying = $state(false);
-  let query = $state("");
   let searchEl = $state<HTMLInputElement>();
 
-  let view = $state<NavView>("home");
-  let sel = $state<{ kind: "artists" | "albums" | "playlist"; v: string } | null>(null);
+  let view = $derived(nav.view);
+  let sel = $derived(nav.sel);
+  let query = $derived(nav.query);
+  let nowPlaying = $derived(nav.nowPlaying);
   let renaming = $state(false);
 
   const ALBUM_SORT_KEY = "albumSort";
@@ -123,29 +142,60 @@
     !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents"),
   );
 
-  function go(v: NavView) {
-    nowPlaying = false;
-    view = v;
-    sel = null;
-    query = "";
-  }
-  function drill(kind: "artists" | "albums", v: string) {
-    nowPlaying = false;
-    sel = { kind, v };
-    view = kind;
-    query = "";
-  }
-  function openPlaylist(id: string, renameNow = false) {
-    nowPlaying = false;
-    sel = { kind: "playlist", v: id };
-    view = "playlists";
-    query = "";
+  function openList(id: string, renameNow = false) {
+    openPlaylist(id);
     renaming = renameNow;
   }
   function newPlaylist() {
     const id = add();
-    if (id) openPlaylist(id, true);
+    if (id) openList(id, true);
   }
+  // Settings opened on one section; the count remounts it when that section is asked for again
+  let settings = $state<{ section: SettingsSection; n: number }>({ section: "appearance", n: 0 });
+  function openSettings(section?: SettingsSection) {
+    if (section) settings = { section, n: settings.n + 1 };
+    go("settings");
+  }
+  // the next plain visit starts on the first section again
+  $effect(() => {
+    if (view !== "settings") settings.section = "appearance";
+  });
+
+  // pins whose target is in the library now; the others stay saved
+  let pinned = $derived.by(() => {
+    const albums = new Map(libraryAlbums.map((a) => [a.key, a]));
+    const byArtist = new Map(artists);
+    const items: (PinItem & { pin: Pin; paths: () => string[] })[] = [];
+    for (const pin of pins.list) {
+      const paths = (ts: Track[]) => () => ts.map((t) => t.path);
+      const key = `${pin.kind}:${pin.id}`;
+      if (pin.kind === "album") {
+        const a = albums.get(pin.id);
+        if (a) items.push({ key, pin, kind: pin.kind, label: a.title, cover: a.coverPath, paths: paths(a.tracks) });
+      } else if (pin.kind === "artist") {
+        const ts = byArtist.get(pin.id);
+        if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
+      } else {
+        const p = playlists.playlists.find((x) => x.id === pin.id);
+        if (p) items.push({ key, pin, kind: pin.kind, label: p.name, paths: () => tracksOf(p).map((t) => t.path) });
+      }
+    }
+    return items;
+  });
+  function openPin(i: number) {
+    const { pin } = pinned[i];
+    if (pin.kind === "playlist") openList(pin.id);
+    else drill(pin.kind === "album" ? "albums" : "artists", pin.id);
+  }
+  const movePinned = (from: number, to: number) => movePin(pinned[from].pin, pinned[to].pin);
+  function pinMenu(i: number) {
+    const { pin, paths } = pinned[i];
+    collectionMenu(pin, paths(), {
+      up: i > 0 ? () => movePinned(i, i - 1) : undefined,
+      down: i < pinned.length - 1 ? () => movePinned(i, i + 1) : undefined,
+    });
+  }
+
   // null = closed; { id, name, rules } edits that playlist, {} is a new one
   let smartOpen = $state<{ id?: string; name?: string; rules?: SmartRules } | null>(null);
   let importing = $state(false);
@@ -154,7 +204,7 @@
     smartOpen = null;
     if (editing) return setRules(editing, name, rules);
     const id = addSmart(name, rules);
-    if (id) openPlaylist(id);
+    if (id) openList(id);
   }
   const playAll = (ts: Track[]) => ts.length && play(ts[0].path, ts.map((t) => t.path), 0);
   function shuffleAll(ts: Track[]) {
@@ -163,7 +213,7 @@
     const start = Math.floor(Math.random() * ts.length);
     play(ts[start].path, ts.map((t) => t.path), start);
   }
-  const menuFor = (t: Track) => trackMenu(t.path, { onnew: (id) => openPlaylist(id, true) });
+  const menuFor = (t: Track) => trackMenu(t.path, { onnew: (id) => openList(id, true) });
 
   async function deletePlaylist() {
     if (!pl) return;
@@ -171,7 +221,9 @@
     const ok = await ask(`Delete "${name}"? The songs stay in your library.`, { title: "Delete playlist", kind: "warning" });
     if (!ok) return;
     remove(id);
-    sel = null;
+    // a pin to a deleted playlist can never come back, unlike an album on an unplugged disk
+    if (pins.list.some((p) => p.kind === "playlist" && p.id === id)) togglePin({ kind: "playlist", id });
+    go("playlists");
   }
 
   const keys: Record<string, () => void> = {
@@ -209,9 +261,27 @@
       resetTheme();
       return;
     }
+    const mod = e.metaKey || e.ctrlKey;
+    // quick search opens from anywhere, also from a text field, but not over another dialog
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (quick.open) quick.open = false;
+      else if (!document.querySelector("dialog[open]")) quick.open = true;
+      return;
+    }
     // an open dialog owns the keyboard
     if ((e.target as HTMLElement).closest("dialog")) return;
-    if (e.key === "Escape") nowPlaying = false;
+    // Alt+←/→ stays with a text field, where it moves by word
+    const typing = (e.target as HTMLElement).matches("input, textarea");
+    const arrow = e.altKey && !mod && !typing ? e.key : "";
+    const bracket = mod && !e.altKey ? e.key : "";
+    if (arrow === "ArrowLeft" || bracket === "[" || arrow === "ArrowRight" || bracket === "]") {
+      e.preventDefault();
+      if (arrow === "ArrowLeft" || bracket === "[") back();
+      else forward();
+      return;
+    }
+    if (e.key === "Escape") showNowPlaying(false);
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ",") {
       e.preventDefault();
       go("settings");
@@ -224,7 +294,7 @@
     }
     if ((e.metaKey || e.ctrlKey) && e.key === "f") {
       e.preventDefault();
-      nowPlaying = false;
+      showNowPlaying(false);
       // Now Playing has no search box until it closes
       tick().then(() => searchEl?.focus());
       return;
@@ -233,7 +303,7 @@
     const to = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey ? views[e.key] : undefined;
     if (to && (e.target as HTMLElement).tagName !== "INPUT") {
       e.preventDefault();
-      if (to === "now") nowPlaying = true;
+      if (to === "now") showNowPlaying(true);
       else go(to);
       return;
     }
@@ -247,11 +317,45 @@
   }
 </script>
 
-<svelte:window onkeydown={onkey} />
+<!-- mouse buttons 4 and 5; the mousedown guard keeps the webview from navigating on its own -->
+<svelte:window
+  onkeydown={onkey}
+  onmousedown={(e) => (e.button === 3 || e.button === 4) && e.preventDefault()}
+  onmouseup={(e) => {
+    if ((e.button !== 3 && e.button !== 4) || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    if (e.button === 3) back();
+    else forward();
+  }}
+/>
 
 <div class="app" class:full={nowPlaying}>
   {#if !nowPlaying}
     <header class="top">
+      <div class="history">
+        <button
+          type="button"
+          class="icon"
+          onclick={back}
+          disabled={!canBack()}
+          aria-label="Back"
+          data-tip="Back (⌘[)"
+          data-tip-below
+        >
+          <ChevronLeft size={16} />
+        </button>
+        <button
+          type="button"
+          class="icon"
+          onclick={forward}
+          disabled={!canForward()}
+          aria-label="Forward"
+          data-tip="Forward (⌘])"
+          data-tip-below
+        >
+          <ChevronRight size={16} />
+        </button>
+      </div>
       <label class="search">
         <Search size={15} aria-hidden="true" />
         <input
@@ -259,12 +363,9 @@
           placeholder="Search library"
           aria-label="Search the library (⌘F)"
           bind:this={searchEl}
-          bind:value={query}
-          oninput={() => {
-            view = "tracks";
-            sel = null;
-          }}
-          onkeydown={(e) => e.key === "Escape" && ((query = ""), searchEl?.blur())}
+          value={query}
+          oninput={(e) => search(e.currentTarget.value)}
+          onkeydown={(e) => e.key === "Escape" && (query && search(""), searchEl?.blur())}
         />
         <kbd>⌘F</kbd>
       </label>
@@ -311,19 +412,26 @@
     playlistsError={playlists.error}
     folder={library.folder}
     onnavigate={go}
-    onopenplaylist={(id) => openPlaylist(id)}
+    pins={pinned}
+    onopenpin={openPin}
+    onpinmenu={pinMenu}
+    onmovepin={movePinned}
+    onplaylistmenu={(p) => collectionMenu({ kind: "playlist", id: p.id }, tracksOf(p).map((t) => t.path))}
+    onopenplaylist={(id) => openList(id)}
     onnewplaylist={newPlaylist}
     onpickfolder={pick}
   />
 
-  <main>
+  <main {@attach scroll}>
     {#if nowPlaying}
-      <NowPlaying onback={() => (nowPlaying = false)} onopen={openFromPlayer} />
+      <NowPlaying onback={() => showNowPlaying(false)} onopen={openFromPlayer} />
     {:else}
       <DownloadStatus />
 
       {#if view === "settings"}
-        <Settings onimport={() => (importing = true)} />
+        {#key settings.n}
+          <Settings section={settings.section} onimport={() => (importing = true)} />
+        {/key}
       {:else if !library.folder}
         <div class="page-head">
           <div>
@@ -395,7 +503,7 @@
           onrename={(name) => rename(id, name)}
           oneditrules={() => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
           ondelete={deletePlaylist}
-          onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openPlaylist(nid, true) }))}
+          onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
           onmove={smart ? undefined : (from, to) => moveTrack(id, from, to)}
         />
       {:else if view === "home"}
@@ -486,7 +594,12 @@
           empty="No artists found. Songs need an artist tag to show here; the rest are under Tracks."
         >
           {#snippet row([name, ts])}
-            <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill("artists", name)}>
+            <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill("artists", name)}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                collectionMenu({ kind: "artist", id: name }, ts.map((t) => t.path));
+              }}
+            >
               <span class="cell id">{name}</span>
               <span class="num">{albumCount(ts)}</span>
               <span class="num">{ts.length}</span>
@@ -517,7 +630,12 @@
         >
           {#snippet row(p)}
             {@const ts = tracksOf(p)}
-            <button type="button" class="row" style:--cols="1fr 5rem 7.5rem" onclick={() => openPlaylist(p.id)}>
+            <button type="button" class="row" style:--cols="1fr 5rem 7.5rem" onclick={() => openList(p.id)}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                collectionMenu({ kind: "playlist", id: p.id }, ts.map((t) => t.path));
+              }}
+            >
               <span class="cell id">
                 {#if p.rules}<ListFilter class="smart" size={14} aria-hidden="true" />{/if}{p.name}
               </span>
@@ -532,7 +650,7 @@
 </div>
 
 {#if !nowPlaying}
-  <PlayerBar onopen={openFromPlayer} onnowplaying={() => (nowPlaying = true)} />
+  <PlayerBar onopen={openFromPlayer} onnowplaying={() => showNowPlaying(true)} />
 {/if}
 
 <!-- right-click a track → Edit tags: the menu sets the track, this renders until Save or Cancel -->
@@ -541,6 +659,15 @@
 {/if}
 
 <!-- a smart playlist's rules: new, or the open one's -->
+{#if quick.open}
+  <QuickSearch
+    onnewplaylist={newPlaylist}
+    onsmartplaylist={() => (smartOpen = {})}
+    onimport={() => (importing = true)}
+    onsettings={openSettings}
+  />
+{/if}
+
 {#if smartOpen}
   <SmartEditor name={smartOpen.name} rules={smartOpen.rules} onsave={saveSmart} onclose={() => (smartOpen = null)} />
 {/if}
@@ -550,7 +677,7 @@
     onclose={() => (importing = false)}
     ondone={(id) => {
       importing = false;
-      openPlaylist(id);
+      openList(id);
     }}
   />
 {/if}
@@ -584,6 +711,11 @@
     background: var(--ground);
     border-bottom: 1px solid var(--rule);
     min-width: 0;
+  }
+  .history {
+    display: flex;
+    flex: none;
+    margin-right: -4px;
   }
   .search {
     display: flex;

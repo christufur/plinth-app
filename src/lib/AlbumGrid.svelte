@@ -4,6 +4,7 @@
   import type { Track } from "$lib/library.svelte";
   import { gridColumns, stepGrid, visibleRowRange, type AlbumItem, type GridKey } from "$lib/albums";
   import Cover from "$lib/Cover.svelte";
+  import { collectionMenu } from "$lib/menu";
 
   let {
     albums,
@@ -141,7 +142,16 @@
   {#each visibleRows as row (row.rowIndex)}
     <div class="album-row" role="row">
       {#each row.items as { album, index } (album.key)}
-        <div class="tile" role="gridcell" data-album-idx={index}>
+        <div
+          class="tile"
+          role="gridcell"
+          tabindex="-1"
+          data-album-idx={index}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            collectionMenu({ kind: "album", id: album.key }, album.tracks.map((t) => t.path));
+          }}
+        >
           <div class="cover-frame">
             <Cover path={album.coverPath} />
             <button

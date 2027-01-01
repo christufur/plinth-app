@@ -131,4 +131,9 @@ describe("nextTrack", () => {
   test("repeat one loops the playing track", () => {
     expect(nextTrack({ context: ["a", "b"], at: 0, queue: ["x"], track: "a" }, "one")).toEqual({ step: "same", path: "a" });
   });
+  test("end of this song stages nothing, also with repeat one", () => {
+    const lists = { context: ["a", "b"], at: 0, queue: ["x"], track: "a" };
+    expect(nextTrack(lists, "one", true)).toBe(null);
+    expect(nextTrack(lists, "off", true)).toBe(null);
+  });
 });
