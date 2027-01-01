@@ -43,6 +43,11 @@ export function updateLocalTrack(updated: Track) {
   syncTracks();
 }
 
+export function addLocalTrack(track: Track) {
+  localTracks = [track, ...localTracks.filter((t) => t.path !== track.path)];
+  syncTracks();
+}
+
 export async function load(dir: string) {
   const switched = library.folder !== dir;
   library.folder = dir;
