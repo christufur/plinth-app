@@ -14,11 +14,13 @@
   export const focusSearch = () => input?.focus();
 
   // the page under the strip: a hairline once it moved, its title once the large one scrolled away
-  let strip: HTMLElement;
+  let strip: HTMLElement | null = null;
   let scrolled = $state(false);
   let away = $state(false);
   let heading = $state("");
   function measure(el: Element) {
+    // a frame asked for just before the strip left the page
+    if (!strip) return;
     const edge = strip.getBoundingClientRect().bottom;
     // only a page-sized box that starts at the strip counts, not a shelf or a list inside the page
     if (el.clientHeight < window.innerHeight / 2 || Math.abs(el.getBoundingClientRect().top - edge) > 2) return;

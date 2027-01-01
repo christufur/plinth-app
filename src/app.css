@@ -459,6 +459,11 @@ button.row.active .num:first-child {
 :root.morphing {
   view-transition-name: none;
 }
+/* the place a cover is on its way to shows no empty, shadowed box */
+:root.morphing [data-morph] {
+  background-color: transparent;
+  box-shadow: none;
+}
 ::view-transition {
   pointer-events: none;
 }

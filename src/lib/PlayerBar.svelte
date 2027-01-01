@@ -228,6 +228,11 @@
   .cover:disabled {
     cursor: default;
   }
+  /* at the window's left edge: a centred tip would be cut off */
+  .cover::before {
+    left: 0;
+    transform: none;
+  }
   .swap {
     position: relative;
     width: 100%;
