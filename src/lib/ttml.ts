@@ -10,6 +10,8 @@ export type XmlNode = {
 };
 
 const MAX = 1_000_000;
+// the same cap as LRC: a hostile sheet must not fill the DOM
+const MAX_LINES = 2000;
 
 const local = (name: string) => {
   const i = name.indexOf(":");
@@ -28,7 +30,8 @@ function decode(text: string): string {
   return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (all, body: string) => {
     if (body[0] === "#") {
       const n = body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-      return Number.isFinite(n) ? String.fromCodePoint(n) : all;
+      // past the last code point it throws, which would lose the whole sheet
+      return n <= 0x10ffff ? String.fromCodePoint(n) : all;
     }
     switch (body) {
       case "amp":
@@ -295,6 +298,7 @@ export function linesFromTtmlTree(root: XmlNode): Line[] {
   findAll(root, "p", ps);
   const lines: Line[] = [];
   for (const p of ps) {
+    if (lines.length >= MAX_LINES) break;
     const bgKids = p.children.filter((c): c is XmlNode => typeof c !== "string" && isBg(c));
     const main = lineFrom(
       bgKids.length
@@ -324,7 +328,7 @@ export function linesFromTtmlTree(root: XmlNode): Line[] {
   // only two singers who both have lines make a duet
   const sung = (who: Line["agent"]) => lines.some((l) => l.agent === who && !l.background);
   if (!sung("first") || !sung("second")) for (const l of lines) delete l.agent;
-  return lines.sort((a, b) => a.time - b.time || Number(!!a.background) - Number(!!b.background));
+  return lines.sort((a, b) => a.time - b.time || Number(!!a.background) - Number(!!b.background)).slice(0, MAX_LINES);
 }
 
 export function parseTtml(text: string): Line[] {
