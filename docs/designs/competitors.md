@@ -42,7 +42,7 @@ release notes, pages and source. Neither was run. "Not found" means that it was 
 | Theme gallery online | the new repository |
 | A download to install | a release, then the Homebrew tap |
 | Crossfade for local files | a second sound source in the player; it must not harm gapless |
-| Discord status | small, but it shows other people what you play; off by default |
+| Discord status | an application ID that the owner makes at Discord; off by default, because other people see what you play |
 | Last.fm | an API key from the owner |
 | Equalizer for Apple songs | not planned: the Music app plays them, with its own equalizer |
 | Spotify playback | not planned: Spotify's rules do not allow its streams to be mixed with another service |
