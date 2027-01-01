@@ -10,9 +10,10 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::Track;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 /// Prefix identifying an Apple Music library track everywhere in Plinth.
@@ -922,6 +923,7 @@ pub enum Cmd {
     },
     Stop {
         gen: u64,
+        ack: Option<Sender<()>>,
     },
     Seek {
         gen: u64,
@@ -930,6 +932,59 @@ pub enum Cmd {
     Volume {
         vol: f32,
     },
+}
+
+impl Cmd {
+    /// Transport commands always run ahead of bulk library/playlist/cover reads.
+    pub fn is_transport(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Play { .. }
+                | Cmd::Pause { .. }
+                | Cmd::Resume { .. }
+                | Cmd::Stop { .. }
+                | Cmd::Seek { .. }
+                | Cmd::Volume { .. }
+        )
+    }
+}
+
+/// Priority queue separating waiting transport messages from bulk reads so playback controls never
+/// queue behind slow library, playlist, or cover-art fetches.
+struct PriorityQueue<T> {
+    transport: VecDeque<T>,
+    bulk: VecDeque<T>,
+}
+
+impl<T> Default for PriorityQueue<T> {
+    fn default() -> Self {
+        Self {
+            transport: VecDeque::new(),
+            bulk: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> PriorityQueue<T> {
+    fn push(&mut self, item: T, is_transport: bool) {
+        if is_transport {
+            self.transport.push_back(item);
+        } else {
+            self.bulk.push_back(item);
+        }
+    }
+
+    fn pop_transport(&mut self) -> Option<T> {
+        self.transport.pop_front()
+    }
+
+    fn pop_next(&mut self) -> Option<T> {
+        self.transport.pop_front().or_else(|| self.bulk.pop_front())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.transport.is_empty() && self.bulk.is_empty()
+    }
 }
 
 /// Thread-safe handle to the Apple Music worker thread.
@@ -953,6 +1008,17 @@ impl AppleHandle {
         let _ = self.tx.send(WorkerMsg::Cmd(cmd));
         #[cfg(target_os = "macos")]
         self.wake.wake();
+    }
+
+    /// Stops Apple playback and waits up to `timeout` for the worker to confirm Music stopped.
+    /// Returns `true` when confirmed, `false` on timeout or disconnected worker.
+    pub fn stop_and_wait(&self, gen: u64, timeout: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Stop {
+            gen,
+            ack: Some(tx),
+        });
+        rx.recv_timeout(timeout).is_ok()
     }
 
     /// Queries `apple_status` on the worker thread (never launches Music).
@@ -1115,9 +1181,13 @@ mod stub {
                             },
                         );
                     }
+                    Cmd::Stop { ack, .. } => {
+                        if let Some(tx) = ack {
+                            let _ = tx.send(());
+                        }
+                    }
                     Cmd::Pause { .. }
                     | Cmd::Resume { .. }
-                    | Cmd::Stop { .. }
                     | Cmd::Seek { .. }
                     | Cmd::Volume { .. } => {}
                 }
@@ -1582,6 +1652,7 @@ mod macos {
     fn read_library(
         sb_app: &AnyObject,
         local_folder: Option<&Path>,
+        on_yield: &mut dyn FnMut(),
     ) -> Result<(Vec<Track>, LibraryIndex), BridgeErr> {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
@@ -1589,6 +1660,7 @@ mod macos {
             local_folder: local_folder.map(Path::to_path_buf),
         };
         let lib_pl = library_playlist(sb_app)?;
+        on_yield();
         let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
         let Some(tracks) = tracks else {
             check_last_error(sb_app)?;
@@ -1598,33 +1670,42 @@ mod macos {
             check_last_error(sb_app)?;
             return Ok((Vec::new(), index));
         };
+        on_yield();
         let count = ids.count();
         if count == 0 {
             check_last_error(sb_app)?;
             return Ok((Vec::new(), index));
         }
 
-        let names = bulk_column(&tracks, sel!(name));
-        let artists = bulk_column(&tracks, sel!(artist));
-        let album_artists = bulk_column(&tracks, sel!(albumArtist));
-        let albums = bulk_column(&tracks, sel!(album));
-        let track_nos = bulk_column(&tracks, sel!(trackNumber));
-        let discs = bulk_column(&tracks, sel!(discNumber));
-        let years = bulk_column(&tracks, sel!(year));
-        let genres = bulk_column(&tracks, sel!(genre));
-        let durations = bulk_column(&tracks, sel!(duration));
-        let dates_added = bulk_column(&tracks, sel!(dateAdded));
-        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        let mut fetch_col = |s: objc2::runtime::Sel| -> Option<Retained<NSArray<AnyObject>>> {
+            let col = bulk_column(&tracks, s);
+            on_yield();
+            col
+        };
+
+        let names = fetch_col(sel!(name));
+        let artists = fetch_col(sel!(artist));
+        let album_artists = fetch_col(sel!(albumArtist));
+        let albums = fetch_col(sel!(album));
+        let track_nos = fetch_col(sel!(trackNumber));
+        let discs = fetch_col(sel!(discNumber));
+        let years = fetch_col(sel!(year));
+        let genres = fetch_col(sel!(genre));
+        let durations = fetch_col(sel!(duration));
+        let dates_added = fetch_col(sel!(dateAdded));
+        let media_kinds = fetch_col(sel!(mediaKind));
 
         let locations = if local_folder.is_some() {
-            file_track_locations(&lib_pl)
+            let locs = file_track_locations(&lib_pl);
+            on_yield();
+            locs
         } else {
             HashMap::new()
         };
 
         let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
             col.as_ref()
-                .filter(|a| idx < a.count())
+                .filter(|a| a.count() == count && idx < a.count())
                 .map(|a| a.objectAtIndex(idx))
         };
 
@@ -1725,8 +1806,10 @@ mod macos {
     fn read_playlists(
         sb_app: &AnyObject,
         index: &LibraryIndex,
+        on_yield: &mut dyn FnMut(),
     ) -> Result<(Vec<ApplePlaylist>, usize), BridgeErr> {
         let src = library_source(sb_app)?;
+        on_yield();
         let user_pls: Option<Retained<NSArray<AnyObject>>> =
             unsafe { msg_send![&*src, userPlaylists] };
         let Some(user_pls) = user_pls else {
@@ -1738,6 +1821,7 @@ mod macos {
             check_last_error(sb_app)?;
             return Ok((Vec::new(), 0));
         };
+        on_yield();
         let count = ids.count();
         if count == 0 {
             check_last_error(sb_app)?;
@@ -1745,13 +1829,17 @@ mod macos {
         }
 
         let names = bulk_column(user_pls_obj, sel!(name));
+        on_yield();
         let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
+        on_yield();
         let visibles = bulk_column(user_pls_obj, sel!(visible));
+        on_yield();
         let smarts = bulk_column(user_pls_obj, sel!(smart));
+        on_yield();
 
         let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
             col.as_ref()
-                .filter(|a| idx < a.count())
+                .filter(|a| a.count() == count && idx < a.count())
                 .map(|a| a.objectAtIndex(idx))
         };
 
@@ -1759,6 +1847,7 @@ mod macos {
         let mut total_unmatched = 0usize;
 
         for i in 0..count {
+            on_yield();
             let special_kind = at(&special_kinds, i)
                 .and_then(|o| obj_to_u32(&o))
                 .unwrap_or(0);
@@ -1787,6 +1876,7 @@ mod macos {
                     }
                 }
             }
+            on_yield();
 
             let raw = RawApplePlaylist {
                 persistent_id: pid,
@@ -2001,8 +2091,18 @@ mod macos {
         })
     }
 
+    fn msg_is_transport(msg: &WorkerMsg) -> bool {
+        match msg {
+            WorkerMsg::Cmd(cmd) => cmd.is_transport(),
+            WorkerMsg::Notification(_) | WorkerMsg::Terminated => true,
+        }
+    }
+
     struct Worker<F> {
         emit: F,
+        rx: Receiver<WorkerMsg>,
+        queue: PriorityQueue<WorkerMsg>,
+        disconnected: bool,
         sm: AppleStateMachine,
         sb_app: Option<Retained<AnyObject>>,
         library_index: Option<LibraryIndex>,
@@ -2016,10 +2116,13 @@ mod macos {
     }
 
     impl<F: Fn(SmEvent)> Worker<F> {
-        fn new(emit: F) -> Self {
+        fn new(emit: F, rx: Receiver<WorkerMsg>) -> Self {
             let now = Instant::now();
             Self {
                 emit,
+                rx,
+                queue: PriorityQueue::default(),
+                disconnected: false,
                 sm: AppleStateMachine::new(),
                 sb_app: None,
                 library_index: None,
@@ -2030,6 +2133,49 @@ mod macos {
                 last_vol_write: None,
                 pending_vol: None,
                 start_seek_mute: StartSeekMute::default(),
+            }
+        }
+
+        /// Drains all waiting channel messages into the priority queue (transport ahead of bulk).
+        fn drain_incoming(&mut self) {
+            loop {
+                match self.rx.try_recv() {
+                    Ok(msg) => {
+                        let high = msg_is_transport(&msg);
+                        self.queue.push(msg, high);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// Immediately services any waiting transport commands or notifications between bulk calls.
+        fn service_pending_transport(&mut self) {
+            self.drain_incoming();
+            while let Some(msg) = self.queue.pop_transport() {
+                self.handle_msg(msg);
+                self.drain_incoming();
+            }
+        }
+
+        fn handle_msg(&mut self, msg: WorkerMsg) {
+            match msg {
+                WorkerMsg::Cmd(cmd) => self.handle_cmd(cmd),
+                WorkerMsg::Notification(n) => {
+                    self.dispatch(SmInput::Notification(n));
+                    self.apply_pending_start_seek();
+                }
+                WorkerMsg::Terminated => {
+                    self.sb_app = None;
+                    self.launched_at = None;
+                    self.hid_on_launch = false;
+                    let _ = self.start_seek_mute.cancel();
+                    self.dispatch(SmInput::MusicTerminated);
+                }
             }
         }
 
@@ -2270,7 +2416,10 @@ mod macos {
                 } => {
                     let res = self
                         .ensure_ready(false)
-                        .and_then(|app| read_library(&app, local_folder.as_deref()))
+                        .and_then(|app| {
+                            let mut yield_fn = || self.service_pending_transport();
+                            read_library(&app, local_folder.as_deref(), &mut yield_fn)
+                        })
                         .map(|(tracks, idx)| {
                             self.library_index = Some(idx);
                             tracks
@@ -2303,8 +2452,9 @@ mod macos {
                                 let idx = read_library_index(&app, local_folder.as_deref())?;
                                 self.library_index = Some(idx);
                             }
-                            let idx = self.library_index.as_ref().unwrap();
-                            read_playlists(&app, idx)
+                            let idx = self.library_index.clone().unwrap();
+                            let mut yield_fn = || self.service_pending_transport();
+                            read_playlists(&app, &idx, &mut yield_fn)
                         })
                         .map_err(|e| e.message());
                     let _ = reply.send(res);
@@ -2373,7 +2523,7 @@ mod macos {
                         self.handle_play(gen, path, last_pos, volume);
                     }
                 }
-                Cmd::Stop { gen } => {
+                Cmd::Stop { gen, ack } => {
                     let had_active = self.sm.has_active();
                     self.dispatch(SmInput::CmdStop { gen });
                     if had_active && is_music_running() {
@@ -2382,6 +2532,9 @@ mod macos {
                         }
                     }
                     self.restore_muted_volume();
+                    if let Some(tx) = ack {
+                        let _ = tx.send(());
+                    }
                 }
                 Cmd::Seek { gen, secs } => {
                     if gen == self.sm.active_gen() && self.sm.has_active() {
@@ -2488,7 +2641,7 @@ mod macos {
                 let wake = Arc::new(RunLoopWake::current());
                 let _ = wake_tx.send(Arc::clone(&wake));
 
-                let mut worker = Worker::new(emit);
+                let mut worker = Worker::new(emit, rx);
                 let epoch = worker.epoch;
 
                 // Observe `com.apple.Music.playerInfo` distributed notifications.
@@ -2551,29 +2704,17 @@ mod macos {
                 };
 
                 loop {
-                    loop {
-                        match rx.try_recv() {
-                            Ok(WorkerMsg::Cmd(cmd)) => worker.handle_cmd(cmd),
-                            Ok(WorkerMsg::Notification(n)) => {
-                                worker.dispatch(SmInput::Notification(n));
-                                worker.apply_pending_start_seek();
-                            }
-                            Ok(WorkerMsg::Terminated) => {
-                                worker.sb_app = None;
-                                worker.launched_at = None;
-                                worker.hid_on_launch = false;
-                                let _ = worker.start_seek_mute.cancel();
-                                worker.dispatch(SmInput::MusicTerminated);
-                            }
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => {
-                                unsafe {
-                                    dist_center.removeObserver(&*(Retained::as_ptr(&info_observer) as *const AnyObject));
-                                    ws_center.removeObserver(&*(Retained::as_ptr(&term_observer) as *const AnyObject));
-                                }
-                                return;
-                            }
+                    worker.drain_incoming();
+                    while let Some(msg) = worker.queue.pop_next() {
+                        worker.handle_msg(msg);
+                        worker.drain_incoming();
+                    }
+                    if worker.disconnected && worker.queue.is_empty() {
+                        unsafe {
+                            dist_center.removeObserver(&*(Retained::as_ptr(&info_observer) as *const AnyObject));
+                            ws_center.removeObserver(&*(Retained::as_ptr(&term_observer) as *const AnyObject));
                         }
+                        return;
                     }
 
                     worker.tick();
@@ -3062,6 +3203,40 @@ mod tests {
     }
 
     #[test]
+    fn priority_queue_runs_transport_commands_before_bulk_reads() {
+        let mut q: PriorityQueue<&str> = PriorityQueue::default();
+        q.push("library", false);
+        q.push("playlists", false);
+        q.push("cover", false);
+        q.push("stop", true);
+        q.push("play", true);
+        q.push("favorites", false);
+
+        // Transport commands come out first in FIFO order, then bulk commands in FIFO order.
+        let mut order = Vec::new();
+        while let Some(item) = q.pop_next() {
+            order.push(item);
+        }
+        assert_eq!(order, vec!["stop", "play", "library", "playlists", "cover", "favorites"]);
+
+        // Verify Cmd::is_transport classification.
+        let (st_tx, _) = mpsc::channel();
+        assert!(!Cmd::Status(st_tx).is_transport());
+        assert!(Cmd::Pause { gen: 1 }.is_transport());
+        assert!(Cmd::Resume { gen: 1, volume: 1.0 }.is_transport());
+        assert!(Cmd::Stop { gen: 1, ack: None }.is_transport());
+        assert!(Cmd::Seek { gen: 1, secs: 5.0 }.is_transport());
+        assert!(Cmd::Volume { vol: 0.5 }.is_transport());
+        assert!(Cmd::Play {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            start_at: 0.0,
+            volume: 1.0,
+        }
+        .is_transport());
+    }
+
+    #[test]
     fn maps_apple_playlists_filters_system_and_folders_keeps_duplicates_and_maps_local_files() {
         let mut index = LibraryIndex::default();
         index.apple_song_ids.insert(ID_A.into());
@@ -3273,7 +3448,7 @@ mod tests {
         // Restore original volume (1.0 = 100) and stop cleanly.
         handle.send(Cmd::Volume { vol: 1.0 });
         std::thread::sleep(Duration::from_millis(300));
-        handle.send(Cmd::Stop { gen: 2 });
+        handle.send(Cmd::Stop { gen: 2, ack: None });
         std::thread::sleep(Duration::from_millis(300));
 
         let evs = events.lock().unwrap();
@@ -3500,7 +3675,7 @@ mod tests {
         println!("step 7 (natural end -> exactly 1 TrackEnded): ok");
 
         // 9. Advance queue to Local Track #2 (Apple already ended; ensure Apple stopped cleanly).
-        apple.send(Cmd::Stop { gen: 3 });
+        apple.send(Cmd::Stop { gen: 3, ack: None });
         let src2 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[1].path).unwrap()).unwrap();
         local_player.append(src2);
         local_player.play();
@@ -3512,7 +3687,7 @@ mod tests {
         // 10. Restore Music volume to 100 (1.0) and leave stopped.
         apple.send(Cmd::Volume { vol: 1.0 });
         std::thread::sleep(Duration::from_millis(300));
-        apple.send(Cmd::Stop { gen: 4 });
+        apple.send(Cmd::Stop { gen: 4, ack: None });
         std::thread::sleep(Duration::from_millis(200));
         println!("step 9 (volume restored to 100, stopped): ok");
     }
@@ -3672,7 +3847,7 @@ mod tests {
         println!("apple #1 -> natural end (TrackEnded={}): ok", ended_1);
 
         // Queue item 2: Local synthetic WAV plays to natural end
-        apple.send(Cmd::Stop { gen: 2 });
+        apple.send(Cmd::Stop { gen: 2, ack: None });
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
         sink.log_on_drop(false);
         let local_player = rodio::Player::connect_new(sink.mixer());

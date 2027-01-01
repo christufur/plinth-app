@@ -1320,7 +1320,7 @@ fn play(path: String, start_at: Option<f64>, a: State<Audio>) {
         });
     } else {
         if prev == ActiveEngine::Apple {
-            a.apple.send(apple::Cmd::Stop { gen });
+            a.apple.send(apple::Cmd::Stop { gen, ack: None });
         }
         send(&a, player::Cmd::Play(path, start));
     }
