@@ -81,6 +81,32 @@ Not taken: how Sonora plays Apple Music. It keeps the cookie of an Apple web sig
 
 Contracts (done in Rust): `log_play(path, at)`, `load_plays() -> {path, at}[]` oldest first, `clear_plays()`. `fetch_lyrics` and `cached_lyrics` now give the user's own sheet first; `synced` holds LRC, enhanced LRC (`<mm:ss.xx>` before each word) or TTML (starts with `<`).
 
+### Wave 2c: a new shell [owner: new layout, Apple Music plus local files first]
+Goal: one place for all your music. The subscription and your own files look and act the same. This replaces the shell of design A. Mockup: `design/d.html` in the session's scratch folder (views home, album, albums).
+
+**Layout**
+- **Header = the player, 68 px, full width of the content.** Back and forward, transport, a display with cover, title, artist, both times and the seek line, then lyrics, queue, output, volume. Always solid. There is no bottom bar: one bar of 68 px replaces two of 132 px together.
+- **Sidebar:** Search (Cmd/Ctrl+K), Home, Discover. Library: Recently added, Albums, Artists, Songs. Playlists with small covers, pins first. At the bottom one entry: Sources and settings, with the state of Apple Music and the folders.
+- **Source switch** on Home and every library page: All, Apple Music, My files. Songs from files carry a small file mark; subscription songs carry none.
+- **Side panel, 340 px:** Lyrics or Up next beside the page, so you can browse and read at the same time. The cover in the header opens the full Now Playing page.
+- **Home:** three large cards (continue, your week, not heard for a while), then shelves.
+- **Album and playlist pages** have a wash of colour from the cover. Lyrics use the interface font, bold, not a serif.
+
+**What moves or goes, and why**
+
+| Today | New | Reason |
+|---|---|---|
+| "Add from URL" in the header | "+" beside Library: Add folder, Import playlists, Add from a link | It is used now and then. The header is for things used every few minutes. Next to a subscription, a YouTube button as the first thing says the wrong thing about the app |
+| Theme button and online-lookup button in the header | Settings and quick search | Set once, then left alone |
+| Bottom player bar | Header | Apple moved its controls to a clear bar at the bottom in macOS 26, and users complain: times need a hover and covers shine through |
+| Counts in the sidebar | Page title line | Numbers there help nobody to choose |
+| Music folder switch in the sidebar | Sources and settings | With Apple Music there is more than one source |
+| Logo and name in the sidebar | Gone, window buttons take the place on a Mac | The user knows which app is open |
+| Recents in the sidebar | "Recently played" on Home opens it | One way in is enough |
+| "Tracks" | "Songs" | The word that Apple Music and Spotify users know |
+
+**Discover:** Apple's public charts and public catalogue search, no account and no key. Honest limit: a song that is not in your library opens in Apple Music, where you add it with one click; then it plays in Plinth.
+
 ### Wave 3: Apple Music engine
 Router, macOS engine, library merge, catalogue search, Windows engine.
 
