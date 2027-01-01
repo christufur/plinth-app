@@ -178,6 +178,8 @@ export function remove(id: string) {
 
 export function rename(id: string, name: string) {
   if (isApplePlaylistId(id)) return;
+  // undo would delete a new playlist that now has its own name
+  hide("list");
   edit(id, (p) => ({ ...p, name }));
 }
 

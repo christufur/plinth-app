@@ -1,5 +1,10 @@
 <!-- The cover as points of light that follow the music (dots.ts). Mounted means on: it asks Rust for the sound
      while the window is visible and gives it back when hidden or removed. Imports no player: the mini player uses it. -->
+<script module lang="ts">
+  // one request at a time: a slow "on" must not land after the "off" that followed it
+  let asking: Promise<unknown> = Promise.resolve();
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -69,6 +74,7 @@
     let t = 0;
     let visible = document.visibilityState === "visible";
     let asked = false;
+    let listening = false;
     let gone = false;
 
     const draw = () =>
@@ -133,9 +139,10 @@
 
     // reduced motion and no WebGL move nothing, so they need no sound
     const ask = (on: boolean) => {
-      if (on === asked || (on && (still || !dots))) return;
+      if (on === asked || (on && (still || !dots || !listening))) return;
       asked = on;
-      invoke<VisualizerStatus>("set_visualizer", { on })
+      asking = asking
+        .then(() => invoke<VisualizerStatus>("set_visualizer", { on }))
         .then((answer) => {
           if (!gone && on && asked && answer) status = answer;
         })
@@ -147,16 +154,20 @@
       here.listen<number[]>("spectrum", (e) => {
         if (!visible || still) return;
         target = e.payload;
+        // zeros count as silence, so the points settle and the frames stop
+        if (!e.payload.some((v) => v > 0)) return;
         heard = performance.now();
-        // zeros after the points have settled need no frame
-        if (e.payload.some((v) => v > 0)) wake();
+        wake();
       }),
       here.listen<VisualizerStatus>("visualizer_status", (e) => {
         status = e.payload;
       }),
     ]);
     // listen first: the first events can follow the command at once
-    listeners.then(() => !gone && ask(visible));
+    listeners.then(() => {
+      listening = true;
+      if (!gone) ask(visible);
+    });
 
     const onVisibility = () => {
       visible = document.visibilityState === "visible";
@@ -172,12 +183,14 @@
       onbeat?.(0);
       dots = null;
       failed = true;
+      ask(false);
     };
     const onRestored = () => {
       dots = createDots(canvas);
       failed = !dots;
       dots?.pictures(before, after);
       fit();
+      ask(visible);
       wake();
     };
     document.addEventListener("visibilitychange", onVisibility);

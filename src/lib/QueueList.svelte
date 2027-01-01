@@ -45,11 +45,21 @@
 
   // the list a row is being dragged from, so the other one can offer a place even when it is empty
   let dragging = $state<Slot["list"] | null>(null);
+  // the song as it was picked up: the rows are keyed by index, so their own values move on when a song ends
+  let picked: { slot: Slot; path: string; queued: number } | null = null;
 
-  function dropOn(from: Slot, target: HTMLElement, after: boolean) {
+  function dropOn(target: HTMLElement, after: boolean) {
+    if (!picked) return;
+    const { slot, path, queued } = picked;
+    // playback takes songs from the front of the queue
+    const from: Slot = slot.list === "queue" ? { list: "queue", i: slot.i - (queued - player.queue.length) } : slot;
+    // it began to play, or the list changed: nothing to move any more
+    if (player[from.list][from.i] !== path || (from.list === "context" && from.i <= player.at)) return;
     const [list, k] = (target.dataset.before ?? target.dataset.at!).split(":");
     const to: Slot =
       list === "now" ? { list: "queue", i: 0 } : { list: list === "q" ? "queue" : "context", i: Number(k) + (after ? 1 : 0) };
+    // put back where it was
+    if (to.list === from.list && (to.i === from.i || to.i === from.i + 1)) return;
     moveAcross(from, to);
   }
   // Alt+↓ under the last queued song goes to the top of the list, Alt+↑ above it to the end of the queue
@@ -90,9 +100,12 @@
         index: k,
         count,
         onmove,
-        onto: (target, after) => dropOn(slot, target, after),
+        onto: dropOn,
         onedge: (dir) => cross(slot, dir, document.activeElement?.closest(".lists") ?? null),
-        ondrag: (on) => (dragging = on ? slot.list : null),
+        ondrag: (on) => {
+          dragging = on ? slot.list : null;
+          if (on) picked = { slot, path, queued: player.queue.length };
+        },
       }}
     >
       <GripVertical size={14} />

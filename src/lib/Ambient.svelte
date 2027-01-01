@@ -1,7 +1,7 @@
 <script lang="ts">
   import { arrive, linger } from "$lib/motion";
   import { player } from "$lib/player.svelte";
-  import { theme } from "$lib/theme.svelte";
+  import { activeTheme, theme } from "$lib/theme.svelte";
   import { blur, cloud, coverColours, mix, parseCssColor, SATURATE, saturate, scrimStrength, tone, type Rgb } from "$lib/ambient";
 
   // `bass` (0..1) swells the areas a little; the caller smooths it
@@ -88,7 +88,8 @@
   $effect(() => {
     const url = shown;
     const el = root;
-    const _mode = theme.resolved;
+    // the inks are read from the page, so a change of theme or mode paints again
+    void [theme.resolved, activeTheme()];
     if (!url) art = null;
     if (!url || !el) return;
     let stale = false;

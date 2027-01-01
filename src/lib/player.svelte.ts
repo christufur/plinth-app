@@ -303,6 +303,8 @@ function added(list: "queue" | "context", i: number, n: number, text: string, wa
       if (!out) return;
       // the shuffle-off order comes back only if none of the songs stays
       if (list === "context" && out.length === player.context.length - n) ordered = was;
+      // a song that previous put back may be among those taken out
+      if (list === "queue") returned = 0;
       player[list] = out;
       dropUndo();
     },
@@ -357,7 +359,7 @@ export function moveInContext(from: number, to: number) {
 export function moveAcross(from: Slot, to: Slot) {
   snapshot();
   returned = 0;
-  ordered = null;
+  if (from.list === "context" || to.list === "context") ordered = null;
   ({ context: player.context, queue: player.queue } = moveBetween(player, from, to));
 }
 export function removeFromQueue(i: number) {

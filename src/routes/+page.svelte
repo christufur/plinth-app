@@ -46,6 +46,7 @@
   import { tagEditor } from "$lib/tagEdit.svelte";
   import { inSource, listInSource, pathInSource } from "$lib/source";
   import { apple, toggleApple } from "$lib/apple.svelte";
+  import { isApplePlaylistId } from "$lib/apple";
   import TopStrip from "$lib/TopStrip.svelte";
   import SidePanel from "$lib/SidePanel.svelte";
   import Discover from "$lib/Discover.svelte";
@@ -189,10 +190,15 @@
   // the page on screen has nothing from the source just chosen: go up to its list
   $effect(() => {
     if (source === "all") return;
-    untrack(() => {
+    // after this flush: a step cuts a running cover move, and that flushes the page itself
+    queueMicrotask(() => {
       if (view === "discover" && source === "files") go("home");
       else if (sel && (sel.kind === "playlist" ? !pl : !inSel(tracks).length)) go(view);
     });
+  });
+  // the open playlist was made a moment ago and then taken back by undo
+  $effect(() => {
+    if (sel?.kind === "playlist" && !isApplePlaylistId(sel.v) && !everyList.some((p) => p.id === sel!.v)) queueMicrotask(() => go("playlists"));
   });
 
   // the artists view has its own panes, so the page itself does not pad or scroll it

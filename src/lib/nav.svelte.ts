@@ -70,13 +70,18 @@ export function scroll(el: HTMLElement) {
   return () => (scroller = null);
 }
 
+// pages just put on screen that do not have their scroll place back yet
+let restoring = 0;
+
 const save = () => {
   // Now Playing borrows the scroller, so its offset is not the page's
-  if (scroller && !nav.nowPlaying) trail = setScroll(trail, scroller.scrollTop);
+  if (scroller && !nav.nowPlaying && !restoring) trail = setScroll(trail, scroller.scrollTop);
 };
 async function restore() {
   const { scroll } = trail.list[trail.at];
+  restoring++;
   await tick();
+  restoring--;
   if (scroller) scroller.scrollTop = scroll;
 }
 

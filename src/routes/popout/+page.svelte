@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { emit, listen } from "@tauri-apps/api/event";
   import SkipBack from "@lucide/svelte/icons/skip-back";
@@ -51,6 +51,16 @@
   let strip = $derived(height <= 180);
   let problem = $state<"no-sound" | "unsupported" | null>(null);
   let helpOpen = $state(false);
+  let helpButton = $state<HTMLElement>();
+  // the sound came back, or the visualizer went off: the help must not stay, or return by itself
+  $effect(() => {
+    if (!visual || problem !== "no-sound") helpOpen = false;
+  });
+  async function closeHelp() {
+    helpOpen = false;
+    await tick();
+    helpButton?.focus();
+  }
   // main comes back when this window goes
   const close = () => {
     // the page dies with the window, maybe before it can say so
@@ -118,7 +128,7 @@
         {#if visual && strip && problem}
           <div class="problem">
             <span>{problem === "no-sound" ? "No sound from Music" : "Cannot read Music's sound"}</span>
-            {#if problem === "no-sound"}<button onclick={() => (helpOpen = true)}>How to fix</button>{/if}
+            {#if problem === "no-sound"}<button bind:this={helpButton} onclick={() => (helpOpen = true)}>How to fix</button>{/if}
           </div>
         {:else}
           <button class="artist" onclick={close}>{song.artist || "\u00a0"}</button>
@@ -231,9 +241,9 @@
     <button class="icon small" aria-label="Close mini player" onclick={close}><X size={14} /></button>
   </div>
   {#if visual && strip && helpOpen}
-    <div class="help" role="dialog" aria-label="No sound from Music">
+    <div class="help" role="dialog" tabindex="-1" aria-label="No sound from Music" onkeydown={(e) => e.key === "Escape" && closeHelp()}>
       <p>No sound from Music. Allow Plinth under System Settings, Privacy &amp; Security, Screen &amp; System Audio Recording.</p>
-      <button class="icon small" aria-label="Close message" onclick={() => (helpOpen = false)}><X size={14} /></button>
+      <button class="icon small" aria-label="Close message" onclick={closeHelp} {@attach (el: HTMLElement) => el.focus()}><X size={14} /></button>
     </div>
   {/if}
   <button class="icon grip" aria-label="Resize mini player" onpointerdown={() => getCurrentWindow().startResizeDragging("SouthEast")}><Grip size={12} /></button>

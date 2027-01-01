@@ -50,10 +50,13 @@ export function morph(key: string | null, ms: number, change: () => unknown) {
     return change();
   };
   const stop = () => {
-    apply();
-    flushSync();
-    transition.skipTransition();
-    clear();
+    try {
+      apply();
+      flushSync();
+    } finally {
+      transition.skipTransition();
+      clear();
+    }
   };
   const clear = () => {
     if (running !== stop) return;

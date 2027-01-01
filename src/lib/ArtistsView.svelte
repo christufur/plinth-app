@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import Search from "@lucide/svelte/icons/search";
   import { albumKey, type Track } from "$lib/library.svelte";
   import type { AlbumItem } from "$lib/albums";
@@ -162,10 +162,6 @@
     kept.filter = filter;
   });
 
-  onMount(() => {
-    if (list) list.scrollTop = kept.top;
-  });
-
   // a link from elsewhere (player, album page, pin, quick search) brings its artist into view
   $effect(() => {
     const name = selected;
@@ -190,7 +186,8 @@
   // each artist starts at the top of the right pane; back from an album, the pane is where it was left
   $effect(() => {
     if (!pane) return;
-    pane.scrollTop = current === kept.paneArtist ? kept.paneTop : 0;
+    if (current !== kept.paneArtist) kept.paneTop = 0;
+    pane.scrollTop = kept.paneTop;
     kept.paneArtist = current;
   });
 </script>
@@ -215,6 +212,7 @@
           aria-label="Artists"
           tabindex="-1"
           bind:this={list}
+          {@attach (el: HTMLElement) => void (el.scrollTop = kept.top)}
           bind:clientHeight={height}
           onscroll={() => (kept.top = top = list!.scrollTop)}
           onkeydown={onkey}
