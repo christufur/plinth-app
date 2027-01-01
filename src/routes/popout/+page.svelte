@@ -16,12 +16,11 @@
   import Repeat from "@lucide/svelte/icons/repeat";
   import Repeat1 from "@lucide/svelte/icons/repeat-1";
   import Volume2 from "@lucide/svelte/icons/volume-2";
-  import AudioWaveform from "@lucide/svelte/icons/audio-waveform";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { fmt } from "$lib/queue";
   import "$lib/theme.svelte";
   import Visualizer from "$lib/Visualizer.svelte";
-  import { VISUALIZER_MINI_KEY, setVisualizerEnabled, visualizerEnabled } from "$lib/visualizer";
+  import { VISUALIZER_KEY, visualizerEnabled } from "$lib/visualizer";
 
   // this window must never import player.svelte or library.svelte: a second copy would skip a track at every song end
   let song = $state({
@@ -34,6 +33,7 @@
     shuffle: false,
     repeat: "off",
     volume: 1,
+    visualizer: visualizerEnabled(VISUALIZER_KEY),
   });
   let volumeOpen = $state(false);
   // the title scrolls only when it doesn't fit, as in the player bar
@@ -41,11 +41,9 @@
   let textW = $state(0);
   let overflow = $derived(textW > titleW);
   const send = (cmd: string) => emit("popout_cmd", cmd);
-  let visual = $state(visualizerEnabled(VISUALIZER_MINI_KEY));
-  function toggleVisual() {
-    visual = !visual;
-    setVisualizerEnabled(VISUALIZER_MINI_KEY, visual);
-  }
+  let visual = $derived(song.visualizer);
+  let vizFailed = $state(false);
+  let vizActive = $derived(visual && !vizFailed);
   // the strips have no room for the visualizer's message, so they show a short one of their own
   let height = $state(0);
   let strip = $derived(height <= 180);
@@ -80,7 +78,11 @@
   let cover = $state<string | null>(null);
   onMount(() => {
     const listeners = Promise.all([
-      listen<typeof song>("popout_state", (e) => void Object.assign(song, e.payload)),
+      listen<Partial<typeof song>>("popout_state", (e) => {
+        const { visualizer, ...rest } = e.payload;
+        Object.assign(song, rest);
+        if (typeof visualizer === "boolean") song.visualizer = visualizer;
+      }),
       // main finds the art, the same way it does for its own views
       listen<string | null>("popout_cover", (e) => (cover = e.payload)),
       listen<string>("state_changed", (e) => (playState = e.payload)),
@@ -102,18 +104,17 @@
 <svelte:window bind:innerHeight={height} />
 
 <!-- no title bar: the cover and empty areas drag the window, its edges and the grip resize it -->
-<main class:tinted={cover} class:visual data-tauri-drag-region>
+<main class:tinted={cover} class:visual={vizActive} data-tauri-drag-region>
   <!-- the blank part of the window takes the song's colour; dark, so the text reads on any art -->
-  {#if cover}<div class="backdrop" aria-hidden="true"><img src={cover} alt="" /></div>{/if}
+  {#if cover && !vizActive}<div class="backdrop" aria-hidden="true"><img src={cover} alt="" /></div>{/if}
+  {#if visual}
+    <Visualizer {cover} playing={playState === "playing"} mini dimFrom={strip ? 0 : 1} compact={strip} bind:problem bind:failed={vizFailed} />
+  {/if}
   <div class="cover" data-tauri-drag-region>
     {#key cover}
       {#if cover}<img src={cover} alt="" />{:else}<ImageIcon size={24} strokeWidth={1.5} />{/if}
     {/key}
   </div>
-
-  {#if visual}
-    <div class="dots"><Visualizer {cover} playing={playState === "playing"} compact={strip} bind:problem /></div>
-  {/if}
 
   <div class="panel" data-tauri-drag-region>
     <div class="info" data-tauri-drag-region>
@@ -226,16 +227,6 @@
         <input type="range" aria-label="Volume level" min="0" max="1" step="0.01" value={song.volume} oninput={(e) => emit("popout_volume", +e.currentTarget.value)} />
       {/if}
     </div>
-    <button
-      class="icon small"
-      class:on={visual}
-      aria-pressed={visual}
-      aria-label="Visualizer"
-      data-tip="Visualizer"
-      data-tip-below
-      data-tip-end
-      onclick={toggleVisual}><AudioWaveform size={14} /></button
-    >
     <button class="icon small" aria-label="Minimize mini player" data-tip="Minimize" onclick={() => getCurrentWindow().minimize()}><Minus size={14} /></button>
     <button class="icon small" aria-label="Open main window" onclick={close}><Maximize2 size={14} /></button>
     <button class="icon small" aria-label="Close mini player" onclick={close}><X size={14} /></button>
@@ -288,6 +279,7 @@
   }
   .cover {
     position: relative;
+    z-index: 1;
     display: grid;
     place-items: center;
     overflow: hidden;
@@ -315,7 +307,7 @@
   }
   .panel {
     position: relative;
-    z-index: 1;
+    z-index: 2;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -435,25 +427,10 @@
     opacity: 0.35;
     cursor: default;
   }
-  /* the points: dimmed behind the text beside the art in the strips, the whole window when tall */
-  .dots {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: min(100vh, 40vw);
-    right: 0;
-    background: #000;
-    pointer-events: none;
-  }
-  /* a white point at this strength still leaves white text 4.5:1 */
-  .dots :global(canvas),
-  .dots :global(img) {
-    opacity: 0.42;
-  }
   .visual {
     color-scheme: dark;
     color: var(--text);
-    --muted: #fff;
+    --muted: color-mix(in srgb, var(--text) 88%, var(--ground));
   }
   .problem {
     display: flex;
@@ -505,7 +482,7 @@
   }
   /* a thin line along the bottom edge that thickens under the pointer */
   .progress {
-    z-index: 1;
+    z-index: 2;
     position: absolute;
     left: min(100vh, 40vw);
     right: 0;
@@ -678,15 +655,19 @@
       position: absolute;
       inset: 0;
     }
+    /* tall visualizer: sharp cover floats over the dots with levels rising beneath it */
     .visual .cover {
-      display: none;
-    }
-    .dots {
-      left: 0;
-    }
-    .dots :global(canvas),
-    .dots :global(img) {
-      opacity: 1;
+      top: 38%;
+      left: 50%;
+      right: auto;
+      bottom: auto;
+      width: min(56vw, 48vh);
+      height: auto;
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%);
+      border: 1px solid rgb(255 255 255 / 0.12);
+      border-radius: var(--radius-row);
+      box-shadow: 0 12px 32px #000a;
     }
     .panel {
       position: relative;
@@ -698,7 +679,7 @@
     }
     /* points of a white cover are bright, so the fade is full by the title */
     .visual .panel {
-      background: linear-gradient(transparent, #0009 56px, #000b);
+      background: linear-gradient(transparent, #000b 48px, #000d);
     }
     .meta {
       padding-right: 0;
@@ -754,9 +735,6 @@
     }
     .corner .icon {
       background: #0006;
-    }
-    .corner .icon.on {
-      color: var(--accent);
     }
     .volume {
       display: flex;

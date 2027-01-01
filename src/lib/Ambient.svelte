@@ -4,8 +4,7 @@
   import { activeTheme, theme } from "$lib/theme.svelte";
   import { blur, cloud, coverColours, mix, parseCssColor, SATURATE, saturate, scrimStrength, tone, type Rgb } from "$lib/ambient";
 
-  // `bass` (0..1) swells the areas a little; the caller smooths it
-  let { src, enabled, bass = 0 }: { src: string | null; enabled: boolean; bass?: number } = $props();
+  let { src, enabled }: { src: string | null; enabled: boolean } = $props();
 
   // the picture is this small and soft, so scaling it up costs nothing and needs no CSS blur
   const SIZE = 64;
@@ -116,7 +115,7 @@
 </script>
 
 {#if shown}
-  <div class="ambient" class:moving bind:this={root} aria-hidden="true" style:--bass={bass}>
+  <div class="ambient" class:moving bind:this={root} aria-hidden="true">
     {#each art ? [art] : [] as a (a.url)}
       <div class="set" in:arrive={{ duration: 600 }} out:linger={{ duration: 600 }}>
         {#if a.base}
@@ -159,9 +158,6 @@
     height: 100%;
     object-fit: cover;
   }
-  .areas {
-    transform: scale(calc(1 + clamp(0, var(--bass), 1) * 0.04));
-  }
   /* each area drifts on its path and turns inside it, on times that do not line up */
   .path {
     position: absolute;
@@ -172,8 +168,7 @@
     display: block;
     width: 100%;
     height: 100%;
-    /* full strength only on the beat; the colours were toned to be readable at 1 */
-    opacity: calc(0.86 + clamp(0, var(--bass), 1) * 0.14);
+    opacity: 0.86;
     will-change: transform;
   }
   .p0 {
@@ -245,12 +240,6 @@
     .path,
     .area {
       animation: none !important;
-    }
-    .areas {
-      transform: none;
-    }
-    .area {
-      opacity: 0.86;
     }
   }
 </style>

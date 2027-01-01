@@ -1,4 +1,4 @@
-// Pure parts of the visualizer: smoothing, the beat, and the two switches.
+// Pure parts of the visualizer: smoothing and the single switch.
 
 export const BINS = 32;
 
@@ -24,45 +24,26 @@ export function band(levels: Float32Array, from: number, to: number): number {
   return sum / (to - from);
 }
 
-/** One value about every 26 ms, newest first; the shader reads it by distance from the middle, so a beat runs out as a ring. */
-const STEP_MS = 26;
-
-export class Pulse {
-  readonly ring = new Float32Array(32);
-  private usual = -1;
-  private kick = 0;
-  private waited = 0;
-
-  /** Takes the smoothed levels. A beat is the low bands rising over their own slow average, so a held bass is none.
-      Returns the strongest beat still on the way out. */
-  step(levels: Float32Array, dtMs: number): number {
-    const low = band(levels, 0, 6);
-    if (this.usual < 0) this.usual = low;
-    const hit = Math.min(1, Math.max(0, (low - this.usual - 0.05) * 3.5));
-    this.usual += (low - this.usual) * (1 - Math.exp(-dtMs / 350));
-    this.kick += (hit - this.kick) * (1 - Math.exp(-dtMs / (hit > this.kick ? 30 : 110)));
-    for (this.waited += dtMs; this.waited >= STEP_MS; this.waited -= STEP_MS) {
-      this.ring.copyWithin(1, 0, this.ring.length - 1);
-      this.ring[0] = this.kick;
+/** Three-pass [1, 2, 1]/4 spatial smoothing across bins so adjacent levels form continuous hills. */
+export function smooth(src: Float32Array, dst: Float32Array, scratch: Float32Array): void {
+  dst.set(src);
+  const n = dst.length;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < n; i++) {
+      const l = i > 0 ? dst[i - 1] : dst[i];
+      const r = i + 1 < n ? dst[i + 1] : dst[i];
+      scratch[i] = (dst[i] * 2 + l + r) * 0.25;
     }
-    return Math.max(this.kick, ...this.ring);
-  }
-
-  reset() {
-    this.ring.fill(0);
-    this.kick = this.waited = 0;
-    // silence is the average now, so the next sound is a beat
-    this.usual = 0;
+    dst.set(scratch);
   }
 }
 
-/** One switch for Now Playing and one for the mini player, both off until turned on. */
+/** Single switch in Settings for Now Playing and the mini player, off by default. */
 export const VISUALIZER_KEY = "visualizer";
-export const VISUALIZER_MINI_KEY = "visualizerMini";
 
 const storage = () => (typeof localStorage === "undefined" ? null : localStorage);
 
-export function visualizerEnabled(key: string, store: { getItem(k: string): string | null } | null = storage()): boolean {
+export function visualizerEnabled(key = VISUALIZER_KEY, store: { getItem(k: string): string | null } | null = storage()): boolean {
   return store?.getItem(key) === "on";
 }
 

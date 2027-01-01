@@ -1,5 +1,5 @@
-<!-- The cover as points of light that follow the music (dots.ts). Mounted means on: it asks Rust for the sound
-     while the window is visible and gives it back when hidden or removed. Imports no player: the mini player uses it. -->
+<!-- Background wall of light dots that follow the music (dots.ts). Mounted means on: it asks Rust for
+     the sound while the window is visible and gives it back when hidden or removed. Imports no player. -->
 <script module lang="ts">
   // one request at a time: a slow "on" must not land after the "off" that followed it
   let asking: Promise<unknown> = Promise.resolve();
@@ -12,22 +12,27 @@
   import X from "@lucide/svelte/icons/x";
   import { createDots, square } from "$lib/dots";
   import { calm } from "$lib/motion";
-  import { BINS, Pulse, band, follow, type VisualizerStatus } from "$lib/visualizer";
+  import { BINS, band, follow, smooth, type VisualizerStatus } from "$lib/visualizer";
 
   let {
     cover = null,
     playing = false,
+    mini = false,
+    dimFrom = 1,
     compact = false,
     problem = $bindable(null),
-    onbeat,
+    failed = $bindable(false),
   }: {
     cover?: string | null;
     playing?: boolean;
+    mini?: boolean;
+    /** Normalized X (0..1) where the dimmed text region begins; 0 dims all, 1 dims none. */
+    dimFrom?: number;
     /** The parent shows `problem` itself, where there is no room for the message. */
     compact?: boolean;
     problem?: "no-sound" | "unsupported" | null;
-    /** The beat, 0..1, on every drawn frame; 0 once settled or removed. */
-    onbeat?: (beat: number) => void;
+    /** True when WebGL2 is unavailable or lost, so the parent can fall back. */
+    failed?: boolean;
   } = $props();
 
   const UNSUPPORTED_SEEN = "visualizerUnsupportedSeen";
@@ -36,8 +41,6 @@
   let canvas: HTMLCanvasElement;
   let status = $state<VisualizerStatus>("idle");
   let dismissed = $state(false);
-  // no WebGL, or a lost context: the normal cover shows
-  let failed = $state(false);
   const seen = localStorage.getItem(UNSUPPORTED_SEEN) === "yes";
   $effect(() => {
     problem = status === "no-sound" ? "no-sound" : status === "unsupported" && !seen ? "unsupported" : null;
@@ -54,13 +57,15 @@
 
   let show = (_: HTMLImageElement | null) => {};
   let wake = () => {};
+  let redraw = () => {};
 
   onMount(() => {
     const still = calm();
     const shown = new Float32Array(BINS);
+    const smoothed = new Float32Array(BINS);
+    const scratch = new Float32Array(BINS);
     const silence = new Float32Array(BINS);
-    const pulse = new Pulse();
-    let dots = createDots(canvas);
+    let dots = createDots(canvas, mini);
     failed = !dots;
     let before = square(null);
     let after = before;
@@ -71,37 +76,33 @@
     let heard = -1e9;
     let frame = 0;
     let last = 0;
-    let t = 0;
+    let flow = 0;
+    let bass = 0;
     let visible = document.visibilityState === "visible";
     let asked = false;
     let listening = false;
     let gone = false;
 
-    const draw = () =>
-      dots?.draw({
-        t,
-        mid: Math.min(1, band(shown, 9, 22) * 1.9),
-        high: Math.min(1, band(shown, 22, BINS) * 2.4),
-        blend,
-        ring: pulse.ring,
-      });
+    const draw = () => {
+      smooth(shown, smoothed, scratch);
+      dots?.draw({ flow, bass, blend, dimFrom, band: smoothed });
+    };
 
     function tick(now: number) {
       frame = 0;
       const dt = last ? Math.min(64, now - last) : 16;
       last = now;
-      t += dt / 1000;
+      flow += dt / 1000;
       // a spectrum that stops coming counts as silence
       const fresh = playing && now - heard < 400;
       const level = follow(shown, fresh ? target : silence, dt);
-      const ringing = pulse.step(shown, dt);
-      onbeat?.(pulse.ring[0]);
+      const bassGoal = fresh ? band(shown, 0, 4) : 0;
+      bass += (bassGoal - bass) * (1 - Math.exp(-dt / (bassGoal > bass ? 30 : 200)));
       blend = Math.min(1, blend + dt / BLEND_MS);
-      if (!fresh && blend === 1 && level < 0.004 && ringing < 0.004) {
+      if (!fresh && blend === 1 && level < 0.004 && bass < 0.004) {
         // settled: one last calm picture, then no more frames
         shown.fill(0);
-        pulse.reset();
-        onbeat?.(0);
+        bass = 0;
         last = 0;
         draw();
         return;
@@ -112,6 +113,9 @@
 
     wake = () => {
       if (!frame && dots && visible && !still && !gone) frame = requestAnimationFrame(tick);
+    };
+    redraw = () => {
+      if (!frame && dots && !gone) draw();
     };
     const halt = () => {
       cancelAnimationFrame(frame);
@@ -136,6 +140,8 @@
     };
     const resize = new ResizeObserver(fit);
     resize.observe(canvas);
+    dots?.pictures(before, after);
+    fit();
 
     // reduced motion and no WebGL move nothing, so they need no sound
     const ask = (on: boolean) => {
@@ -154,7 +160,7 @@
       here.listen<number[]>("spectrum", (e) => {
         if (!visible || still) return;
         target = e.payload;
-        // zeros count as silence, so the points settle and the frames stop
+        // zeros count as silence, so the levels settle and the frames stop
         if (!e.payload.some((v) => v > 0)) return;
         heard = performance.now();
         wake();
@@ -180,13 +186,12 @@
       // without this the context never comes back
       e.preventDefault();
       halt();
-      onbeat?.(0);
       dots = null;
       failed = true;
       ask(false);
     };
     const onRestored = () => {
-      dots = createDots(canvas);
+      dots = createDots(canvas, mini);
       failed = !dots;
       dots?.pictures(before, after);
       fit();
@@ -201,7 +206,7 @@
     return () => {
       gone = true;
       halt();
-      onbeat?.(0);
+      failed = false;
       ask(false);
       resize.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -233,70 +238,67 @@
     playing;
     wake();
   });
+
+  $effect(() => {
+    dimFrom;
+    redraw();
+  });
 </script>
 
-<div class="visualizer">
-  <canvas bind:this={canvas} class:failed aria-hidden="true"></canvas>
-  {#if failed && cover}<img src={cover} alt="" />{/if}
-  {#if note}
-    <div class="note" role="status">
-      <p>{note}</p>
-      <button type="button" class="icon" aria-label="Close message" onclick={() => (dismissed = true)}><X size={14} /></button>
-    </div>
-  {/if}
-</div>
+<!-- sibling elements (no stacking-context wrapper), so the canvas sits behind content while the note sits above -->
+<canvas bind:this={canvas} class="viz-canvas" class:failed aria-hidden="true"></canvas>
+{#if note}
+  <div class="viz-note" role="status">
+    <p>{note}</p>
+    <button type="button" class="icon" aria-label="Close message" onclick={() => (dismissed = true)}><X size={14} /></button>
+  </div>
+{/if}
 
 <style>
-  .visualizer {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    container-type: size;
-    /* the canvas takes no pointer, so drags reach what is under it */
-    pointer-events: none;
-  }
-  canvas,
-  img {
+  .viz-canvas {
     position: absolute;
     inset: 0;
+    z-index: 0;
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    pointer-events: none;
   }
-  canvas.failed {
+  .viz-canvas.failed {
     visibility: hidden;
   }
-  .note {
+  .viz-note {
     position: absolute;
-    top: 34px;
+    top: var(--viz-note-top, 32px);
     left: 12px;
     right: 12px;
-    z-index: 2;
+    z-index: 10;
+    margin: 0 auto;
+    max-width: 440px;
     display: flex;
     align-items: flex-start;
     gap: 6px;
-    padding: 6px 6px 6px 10px;
+    padding: 8px 8px 8px 12px;
+    border: 1px solid var(--rule);
     border-radius: var(--radius-row);
     background: var(--overlay);
-    color: var(--muted);
+    color: var(--text);
+    box-shadow: 0 8px 24px #0006;
     font-size: var(--fs-small);
     line-height: 1.4;
     pointer-events: auto;
   }
-  /* a cover too small to carry the message stays clear */
-  @container (max-height: 180px) {
-    .note {
-      display: none;
-    }
-  }
-  .note p {
+  .viz-note p {
     flex: 1;
     margin: 0;
     align-self: center;
   }
-  .note .icon {
+  .viz-note .icon {
     width: 24px;
     height: 24px;
+    color: var(--muted);
+  }
+  .viz-note .icon:hover {
+    color: var(--text);
   }
 </style>
