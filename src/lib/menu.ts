@@ -1,5 +1,5 @@
 import { Menu } from "@tauri-apps/api/menu";
-import { playlists, FAVORITES, add, addTracks, removeTrack, toggleFavorite } from "$lib/playlists.svelte";
+import { playlists, FAVORITES, add, addTracks, removeTrack, isFavorite, toggleFavorite } from "$lib/playlists.svelte";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
@@ -12,17 +12,28 @@ type Opts = {
   onnew?: (id: string) => void;
 };
 
+export type CollectionMenuExtra = {
+  onrename?: () => void;
+  oneditrules?: () => void;
+  ondelete?: () => void;
+};
+
 // smart playlists fill themselves from their rules, Favorites is filled with the heart, and Apple's own are read-only
 const addsTracks = (p: { id: string; rules?: unknown }) => !p.rules && p.id !== FAVORITES && !isApplePlaylistId(p.id);
 
 // native menu: keyboard and screen-reader support come with it
 export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
   const targets = playlists.playlists.filter(addsTracks);
+  const fav = isFavorite(path);
   const menu = await Menu.new({
     items: [
       { text: "Play next", action: () => playNext([path]) },
       { text: "Add to queue", action: () => addToQueue([path]) },
       { item: "Separator" },
+      {
+        text: fav ? "Remove from Favorites" : "Add to Favorites",
+        action: () => toggleFavorite(path),
+      },
       {
         text: "Add to playlist",
         items: [
@@ -39,11 +50,9 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
           },
         ],
       },
-      ...(from?.id === FAVORITES
-        ? [{ text: "Remove from Favorites", action: () => toggleFavorite(path) }]
-        : from && !isApplePlaylistId(from.id)
-          ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }]
-          : []),
+      ...(from && from.id !== FAVORITES && !isApplePlaylistId(from.id)
+        ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }]
+        : []),
       ...(!isApplePath(path) ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(path) }] : []),
     ],
   });
@@ -51,8 +60,14 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
 }
 
 // an album, artist, genre or playlist: `paths` are its songs in play order. `move` is the sidebar's reorder
-export async function collectionMenu(pin: Pin, paths: string[], move?: { up?: () => void; down?: () => void }) {
+export async function collectionMenu(
+  pin: Pin,
+  paths: string[],
+  move?: { up?: () => void; down?: () => void },
+  extra?: CollectionMenuExtra,
+) {
   const none = !paths.length;
+  const hasEdit = !!(extra?.oneditrules || extra?.onrename);
   const menu = await Menu.new({
     items: [
       { text: "Play", enabled: !none, action: () => void play(paths[0], paths, 0) },
@@ -65,6 +80,16 @@ export async function collectionMenu(pin: Pin, paths: string[], move?: { up?: ()
             { text: "Move up", enabled: !!move.up, action: () => move.up?.() },
             { text: "Move down", enabled: !!move.down, action: () => move.down?.() },
           ]
+        : []),
+      ...(hasEdit
+        ? [
+            { item: "Separator" as const },
+            ...(extra?.oneditrules ? [{ text: "Edit rules…", action: () => extra.oneditrules?.() }] : []),
+            ...(extra?.onrename ? [{ text: "Rename", action: () => extra.onrename?.() }] : []),
+          ]
+        : []),
+      ...(extra?.ondelete
+        ? [{ item: "Separator" as const }, { text: "Delete", action: () => extra.ondelete?.() }]
         : []),
     ],
   });

@@ -92,6 +92,11 @@ export const drill = (kind: "artists" | "albums" | "genres", v: string) => visit
 // Favorites has a page of its own, also before its playlist exists
 export const openPlaylist = (id: string) =>
   id === FAVORITES ? visit("favorites") : visit("playlists", { kind: "playlist", v: id });
+// moves the selection inside the page on screen: no new history step, and back returns to what was selected
+export function reselect(sel: NonNullable<Place["sel"]>) {
+  trail = { at: trail.at, list: trail.list.with(trail.at, { ...trail.list[trail.at], sel }) };
+  nav.sel = sel;
+}
 // typing in the search field
 export const search = (query: string) => visit("tracks", null, query);
 

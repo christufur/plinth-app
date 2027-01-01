@@ -1,32 +1,54 @@
-<script lang="ts">
-  import { onMount, tick } from "svelte";
+<script lang="ts" generics="T = AlbumItem<Track>">
+  import { onMount, tick, type Snippet } from "svelte";
   import FileMusic from "@lucide/svelte/icons/file-music";
   import Play from "@lucide/svelte/icons/play";
   import { library, type Track } from "$lib/library.svelte";
   import { stepGrid, visibleRowRange, type AlbumItem, type GridKey } from "$lib/albums";
-  import { COVER_COL_GAP, coverGridColumns, hasBothSources, hasLocalTrack } from "$lib/sourceMark";
+  import { COVER_COL_GAP, MIN_COVER_TILE, coverGridColumns, hasBothSources, hasLocalTrack } from "$lib/sourceMark";
   import Cover from "$lib/Cover.svelte";
   import { collectionMenu } from "$lib/menu";
 
   let {
-    albums,
+    albums = [],
+    items,
+    key,
+    tile,
+    label = "Albums",
+    minTile = MIN_COVER_TILE,
+    colGap = COVER_COL_GAP,
+    rowGap = 24,
+    estRowHeight,
     onopen,
     onplay,
+    onmenu,
     empty = "No albums found. Songs without an album tag only show under Songs.",
+    emptyTitle,
+    emptyHint,
+    emptyAction,
     showArtist = true,
     mixedSources,
   }: {
-    albums: AlbumItem<Track>[];
-    onopen: (album: AlbumItem<Track>) => void;
-    onplay: (album: AlbumItem<Track>) => void;
+    albums?: AlbumItem<Track>[];
+    items?: T[];
+    key?: (item: T, index: number) => string;
+    tile?: Snippet<[T, number, (e: KeyboardEvent) => void]>;
+    label?: string;
+    minTile?: number;
+    colGap?: number;
+    rowGap?: number;
+    estRowHeight?: number;
+    onopen?: (album: AlbumItem<Track>) => void;
+    onplay?: (album: AlbumItem<Track>) => void;
+    onmenu?: (item: T, index: number) => void;
     empty?: string;
+    emptyTitle?: string;
+    emptyHint?: string;
+    emptyAction?: { label: string; onclick: () => void };
     showArtist?: boolean;
     mixedSources?: boolean;
   } = $props();
 
-  const ROW_GAP = 24;
-  const COL_GAP = COVER_COL_GAP;
-  // Virtualize once there are more than 6 rows so huge libraries (4,000+ albums) stay fast.
+  // Virtualize once there are more than 6 rows so huge libraries (4,000+ albums/artists) stay fast.
   const ROW_WINDOW = 6;
   const OVERSCAN = 2;
 
@@ -38,12 +60,14 @@
   let offsetTop = $state(0);
   let measuredRow = $state(0);
 
+  let custom = $derived(items !== undefined && tile !== undefined);
+  let list = $derived((items ?? albums) as T[]);
   let showFileMark = $derived(mixedSources ?? hasBothSources(library.tracks));
-  let cols = $derived(coverGridColumns(gridWidth));
-  let totalRows = $derived(Math.ceil(albums.length / cols));
+  let cols = $derived(coverGridColumns(gridWidth, minTile, colGap));
+  let totalRows = $derived(Math.ceil(list.length / cols));
   // Estimate before first row measurement so initial scroll height is already close.
-  let estTile = $derived(Math.max(158, (gridWidth - (cols - 1) * COL_GAP) / cols));
-  let rowHeight = $derived(measuredRow > 0 ? measuredRow : Math.round(estTile + 48 + ROW_GAP));
+  let estTile = $derived(Math.max(minTile, (gridWidth - (cols - 1) * colGap) / cols));
+  let rowHeight = $derived(measuredRow > 0 ? measuredRow : Math.round((estRowHeight ?? estTile + 48) + rowGap));
 
   let virtual = $derived(totalRows > ROW_WINDOW);
   let range = $derived(
@@ -52,14 +76,17 @@
       : { firstRow: 0, lastRow: totalRows },
   );
   let visibleRows = $derived.by(() => {
-    const out: { rowIndex: number; items: { album: AlbumItem<Track>; index: number }[] }[] = [];
+    const out: { rowIndex: number; items: { item: T; index: number; key: string }[] }[] = [];
     for (let r = range.firstRow; r < range.lastRow; r++) {
       const start = r * cols;
-      const items: { album: AlbumItem<Track>; index: number }[] = [];
-      for (let c = 0; c < cols && start + c < albums.length; c++) {
-        items.push({ album: albums[start + c], index: start + c });
+      const rowItems: { item: T; index: number; key: string }[] = [];
+      for (let c = 0; c < cols && start + c < list.length; c++) {
+        const index = start + c;
+        const item = list[index];
+        const k = key ? key(item, index) : ((item as unknown as AlbumItem<Track>).key ?? String(index));
+        rowItems.push({ item, index, key: k });
       }
-      if (items.length) out.push({ rowIndex: r, items });
+      if (rowItems.length) out.push({ rowIndex: r, items: rowItems });
     }
     return out;
   });
@@ -78,12 +105,12 @@
     const sample = container.querySelector<HTMLElement>(".album-row");
     if (sample) {
       const h = sample.offsetHeight;
-      if (h > 0) measuredRow = h + ROW_GAP;
+      if (h > 0) measuredRow = h + rowGap;
     }
   }
 
   onMount(() => {
-    scroller = container?.closest("main") ?? null;
+    scroller = container?.closest<HTMLElement>("[data-scroller], main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
     const ro = new ResizeObserver(measure);
@@ -95,10 +122,13 @@
     };
   });
 
-  // Re-measure when the column count or list size changes so row height matches the resized sleeves.
+  // Re-measure when the column count, sizing, or list size changes so row height matches the resized tiles.
   $effect(() => {
     void cols;
-    void albums.length;
+    void list.length;
+    void minTile;
+    void rowGap;
+    measuredRow = 0;
     tick().then(measure);
   });
 
@@ -112,25 +142,25 @@
   };
 
   async function focusIndex(index: number) {
-    if (index < 0 || index >= albums.length || !container) return;
+    if (index < 0 || index >= list.length || !container) return;
     const targetRow = Math.floor(index / cols);
     if (virtual && scroller && (targetRow < range.firstRow || targetRow >= range.lastRow)) {
       scroller.scrollTop = Math.max(0, offsetTop + targetRow * rowHeight - viewHeight / 3);
       measure();
       await tick();
     }
-    const btn = container.querySelector<HTMLElement>(`[data-album-idx="${index}"] .tile-open`);
+    const btn = container.querySelector<HTMLElement>(`[data-grid-idx="${index}"] .tile-open`);
     btn?.scrollIntoView({ block: "nearest" });
     btn?.focus({ preventScroll: true });
   }
 
   function onTileKey(e: KeyboardEvent, index: number) {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    const key = GRID_KEYS[e.key];
-    if (!key) return;
+    const k = GRID_KEYS[e.key];
+    if (!k) return;
     e.preventDefault();
     e.stopPropagation();
-    const next = stepGrid(index, albums.length, cols, key);
+    const next = stepGrid(index, list.length, cols, k);
     if (next !== index) focusIndex(next);
   }
 </script>
@@ -138,74 +168,105 @@
 <div
   class="album-grid"
   role="grid"
-  aria-label="Albums"
+  aria-label={label}
   bind:this={container}
   style:--grid-cols={cols}
+  style:--grid-col-gap="{colGap}px"
+  style:--grid-row-gap="{rowGap}px"
   style:padding-top="{range.firstRow * rowHeight}px"
   style:padding-bottom="{Math.max(0, totalRows - range.lastRow) * rowHeight}px"
 >
   {#each visibleRows as row (row.rowIndex)}
     <div class="album-row" role="row">
-      {#each row.items as { album, index } (album.key)}
-        {@const localFile = showFileMark && hasLocalTrack(album.tracks)}
-        <div
-          class="tile"
-          role="gridcell"
-          tabindex="-1"
-          data-album-idx={index}
-          oncontextmenu={(e) => {
-            e.preventDefault();
-            collectionMenu({ kind: "album", id: album.key }, album.tracks.map((t) => t.path));
-          }}
-        >
-          <div class="cover-frame">
-            <Cover path={album.coverPath} />
+      {#each row.items as entry (entry.key)}
+        {#if custom && tile}
+          <div
+            class="tile"
+            role="gridcell"
+            tabindex="-1"
+            data-grid-idx={entry.index}
+            oncontextmenu={(e) => {
+              if (!onmenu) return;
+              e.preventDefault();
+              onmenu(entry.item, entry.index);
+            }}
+          >
+            {@render tile(entry.item, entry.index, (e) => onTileKey(e, entry.index))}
+          </div>
+        {:else}
+          {@const album = entry.item as unknown as AlbumItem<Track>}
+          {@const localFile = showFileMark && hasLocalTrack(album.tracks)}
+          <div
+            class="tile"
+            role="gridcell"
+            tabindex="-1"
+            data-grid-idx={entry.index}
+            data-album-idx={entry.index}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              if (onmenu) onmenu(entry.item, entry.index);
+              else collectionMenu({ kind: "album", id: album.key }, album.tracks.map((t) => t.path));
+            }}
+          >
+            <div class="cover-frame">
+              <Cover path={album.coverPath} />
+              <button
+                type="button"
+                class="tile-play"
+                aria-label={`Play ${album.title}`}
+                onclick={() => onplay?.(album)}
+                onkeydown={(e) => onTileKey(e, entry.index)}
+              >
+                <Play size={15} fill="currentColor" aria-hidden="true" />
+              </button>
+            </div>
             <button
               type="button"
-              class="tile-play"
-              aria-label={`Play ${album.title}`}
-              onclick={() => onplay(album)}
-              onkeydown={(e) => onTileKey(e, index)}
+              class="tile-open"
+              aria-label={showArtist
+                ? `${album.title}, ${album.artist}${album.year ? `, ${album.year}` : ""}`
+                : `${album.title}${album.year ? `, ${album.year}` : ""}`}
+              onclick={() => onopen?.(album)}
+              onkeydown={(e) => onTileKey(e, entry.index)}
             >
-              <Play size={15} fill="currentColor" aria-hidden="true" />
+              <span class="album-title">{album.title}</span>
+              <span class="album-meta">
+                <span class="album-artist">
+                  {#if localFile}
+                    <span class="file-mark" title="From your files">
+                      <FileMusic size={12} aria-hidden="true" />
+                    </span>
+                  {/if}
+                  <span class="artist-text">
+                    {#if showArtist}
+                      {album.artist}
+                    {:else}
+                      <span class="stat">{album.trackCount}</span>
+                      {album.trackCount === 1 ? "song" : "songs"}
+                    {/if}
+                  </span>
+                </span>
+                {#if album.year}
+                  <span class="album-year">{album.year}</span>
+                {/if}
+              </span>
             </button>
           </div>
-          <button
-            type="button"
-            class="tile-open"
-            aria-label={showArtist
-              ? `${album.title}, ${album.artist}${album.year ? `, ${album.year}` : ""}`
-              : `${album.title}${album.year ? `, ${album.year}` : ""}`}
-            onclick={() => onopen(album)}
-            onkeydown={(e) => onTileKey(e, index)}
-          >
-            <span class="album-title">{album.title}</span>
-            <span class="album-meta">
-              <span class="album-artist">
-                {#if localFile}
-                  <span class="file-mark" title="From your files">
-                    <FileMusic size={12} aria-hidden="true" />
-                  </span>
-                {/if}
-                <span class="artist-text">
-                  {#if showArtist}
-                    {album.artist}
-                  {:else}
-                    <span class="num">{album.trackCount}</span>
-                    {album.trackCount === 1 ? "song" : "songs"}
-                  {/if}
-                </span>
-              </span>
-              {#if album.year}
-                <span class="album-year">{album.year}</span>
-              {/if}
-            </span>
-          </button>
-        </div>
+        {/if}
       {/each}
     </div>
   {:else}
-    <p class="empty">{empty}</p>
+    {#if emptyTitle}
+      <div class="empty-state">
+        <p class="empty-title">{emptyTitle}</p>
+        {#if emptyHint}<p class="empty-hint">{emptyHint}</p>{/if}
+        {#if emptyAction}
+          <button type="button" class="btn empty-cta" onclick={emptyAction.onclick}>{emptyAction.label}</button>
+        {/if}
+      </div>
+    {:else}
+      <p class="empty">{empty}</p>
+    {/if}
   {/each}
 </div>
 
@@ -213,13 +274,13 @@
   .album-grid {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: var(--grid-row-gap, 24px);
     min-width: 0;
   }
   .album-row {
     display: grid;
     grid-template-columns: repeat(var(--grid-cols, 5), minmax(0, 1fr));
-    column-gap: 18px;
+    column-gap: var(--grid-col-gap, 18px);
     min-width: 0;
   }
   .tile {
@@ -228,6 +289,11 @@
     flex-direction: column;
     min-width: 0;
     border-radius: calc(var(--radius-row) * 1.125);
+    transition: transform 160ms ease-out;
+  }
+  /* genre tiles have their own hover; cover tiles lift */
+  .tile:has(.cover-frame):hover {
+    transform: translateY(-3px);
   }
   .cover-frame {
     position: relative;
@@ -254,12 +320,12 @@
   .tile-open:focus-visible {
     outline: none;
   }
-  .tile:has(.tile-open:focus-visible) {
+  .tile:has(:global(.tile-open:focus-visible)) {
     outline: 2px solid var(--accent);
     outline-offset: 4px;
   }
   .album-title {
-    margin-top: 9px;
+    margin-top: 8px;
     font-size: 13.5px;
     font-weight: 600;
     line-height: 1.3;
@@ -282,7 +348,7 @@
   .album-artist {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
     overflow: hidden;
   }
@@ -298,17 +364,21 @@
     flex: none;
     color: var(--faint);
   }
+  .album-year,
+  .stat {
+    font-family: var(--font);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+  }
   .album-year {
     flex: none;
-    font-family: var(--font-num);
-    font-variant-numeric: tabular-nums;
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--faint);
   }
   .tile-play {
     position: absolute;
-    right: 10px;
-    bottom: 10px;
+    right: 8px;
+    bottom: 8px;
     z-index: 2;
     display: grid;
     place-items: center;
@@ -324,7 +394,7 @@
     cursor: pointer;
     opacity: 0;
     transform: translateY(4px);
-    transition: opacity 160ms ease, transform 160ms ease;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
   }
   .tile-play :global(svg) {
     /* optical centering for play triangle */
@@ -339,18 +409,54 @@
     opacity: 0.92;
   }
   .tile-play:active {
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
   .tile-play:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  @media (prefers-reduced-motion: reduce) {
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 24px 0;
+  }
+  .empty-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .empty-hint {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .empty-cta {
+    margin-top: 4px;
+    height: 36px;
+    transition: transform 150ms ease-out, opacity 150ms ease-out;
+  }
+  .empty-cta:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  @media (hover: none) {
     .tile-play {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tile,
+    .tile:has(.cover-frame):hover,
+    .tile-play,
+    .empty-cta {
       transition: none;
       transform: none;
     }
-    .tile-play:active {
+    .tile-play:active,
+    .empty-cta:active:not(:disabled) {
       transform: none;
     }
   }
