@@ -12,6 +12,8 @@ export type Track = {
   track_no: number | null;
   disc: number | null;
   year: number | null;
+  isrc: string | null;
+  genre: string | null;
   secs: number;
   // unix seconds the file was added to disk; 0 = unknown
   added: number;

@@ -71,6 +71,8 @@
     track_no: null,
     disc: null,
     year: null,
+    isrc: null,
+    genre: null,
     secs: 0,
     added: 0,
   });

@@ -1,0 +1,35 @@
+{
+  "playlists": [
+    {
+      "name": "Road",
+      "lastModifiedDate": "2026-11-06",
+      "collaborators": [],
+      "items": [
+        {
+          "track": {
+            "trackName": "Once in a Lifetime - 2005 Remaster",
+            "artistName": "Talking Heads",
+            "albumName": "Remain in Light (Deluxe Version)",
+            "trackUri": "spotify:track:6E1Hf1TZhYFbIXuKwUCAEa"
+          },
+          "episode": null,
+          "audiobook": null,
+          "localTrack": null,
+          "addedDate": "2026-09-04"
+        },
+        {
+          "track": null,
+          "episode": {
+            "episodeName": "Ep 1",
+            "showName": "Show"
+          },
+          "audiobook": null,
+          "localTrack": null,
+          "addedDate": "2026-09-05"
+        }
+      ],
+      "description": null,
+      "numberOfFollowers": 0
+    }
+  ]
+}
