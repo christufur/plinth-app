@@ -1,5 +1,4 @@
-// Pure parts of the visualizer: smoothing, the bass level, colours from the cover, and the two switches.
-import type { Rgb } from "$lib/ambient";
+// Pure parts of the visualizer: smoothing, the beat, and the two switches.
 
 export const BINS = 32;
 
@@ -25,59 +24,36 @@ export function band(levels: Float32Array, from: number, to: number): number {
   return sum / (to - from);
 }
 
-export const bass = (levels: Float32Array): number => band(levels, 0, 6);
+/** One value about every 26 ms, newest first; the shader reads it by distance from the middle, so a beat runs out as a ring. */
+const STEP_MS = 26;
 
-function hsl(h: number, s: number, l: number): Rgb {
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number) => {
-    const k = (n + h / 30) % 12;
-    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
-  };
-  return [f(0), f(8), f(4)];
-}
+export class Pulse {
+  readonly ring = new Float32Array(32);
+  private usual = -1;
+  private kick = 0;
+  private waited = 0;
 
-const apart = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
+  /** Takes the smoothed levels. A beat is the low bands rising over their own slow average, so a held bass is none.
+      Returns the strongest beat still on the way out. */
+  step(levels: Float32Array, dtMs: number): number {
+    const low = band(levels, 0, 6);
+    if (this.usual < 0) this.usual = low;
+    const hit = Math.min(1, Math.max(0, (low - this.usual - 0.05) * 3.5));
+    this.usual += (low - this.usual) * (1 - Math.exp(-dtMs / 350));
+    this.kick += (hit - this.kick) * (1 - Math.exp(-dtMs / (hit > this.kick ? 30 : 110)));
+    for (this.waited += dtMs; this.waited >= STEP_MS; this.waited -= STEP_MS) {
+      this.ring.copyWithin(1, 0, this.ring.length - 1);
+      this.ring[0] = this.kick;
+    }
+    return Math.max(this.kick, ...this.ring);
+  }
 
-/**
- * Three clear colours for the waves, back to front, from a small sample of the cover.
- * Lightness is fixed per theme, so a black or a white cover reads the same. A grey cover gives slate tones.
- */
-export function pickColours(samples: Rgb[], light = false): [Rgb, Rgb, Rgb] {
-  // twelve hue buckets, weighted by how colourful each pixel is
-  const buckets = Array.from({ length: 12 }, () => ({ weight: 0, x: 0, y: 0, sat: 0 }));
-  for (const [r, g, b] of samples) {
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    const chroma = (max - min) / 255;
-    if (chroma < 0.12) continue;
-    const d = max - min;
-    const hue = 60 * (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4);
-    const bucket = buckets[Math.floor(hue / 30) % 12];
-    bucket.weight += chroma;
-    bucket.x += chroma * Math.cos((hue * Math.PI) / 180);
-    bucket.y += chroma * Math.sin((hue * Math.PI) / 180);
-    bucket.sat += chroma * (d / (255 - Math.abs(max + min - 255)));
+  reset() {
+    this.ring.fill(0);
+    this.kick = this.waited = 0;
+    // silence is the average now, so the next sound is a beat
+    this.usual = 0;
   }
-  const ranked = buckets.filter((b) => b.weight > 0).sort((a, b) => b.weight - a.weight);
-  const total = ranked.reduce((sum, b) => sum + b.weight, 0);
-  const lightness = light ? [0.4, 0.48, 0.34] : [0.5, 0.6, 0.78];
-  // under about one colourful pixel in fifty, the cover counts as grey
-  if (total < samples.length * 0.02 || !ranked.length) {
-    return [hsl(218, 0.24, lightness[0]), hsl(205, 0.18, lightness[1]), hsl(38, 0.16, lightness[2])];
-  }
-  const picked: { hue: number; sat: number }[] = [];
-  for (const b of ranked) {
-    const hue = ((Math.atan2(b.y, b.x) * 180) / Math.PI + 360) % 360;
-    // a stray pixel is not a colour of the cover
-    if (b.weight < total * 0.08 || picked.some((p) => apart(p.hue, hue) < 35)) continue;
-    picked.push({ hue, sat: Math.min(0.78, Math.max(0.5, b.sat / b.weight)) });
-    if (picked.length === 3) break;
-  }
-  // a one-colour cover gets its neighbours, not a rainbow
-  for (const turn of [35, -35]) {
-    if (picked.length < 3) picked.push({ hue: (picked[0].hue + turn + 360) % 360, sat: picked[0].sat });
-  }
-  return picked.map((p, i) => hsl(p.hue, p.sat, lightness[i])) as [Rgb, Rgb, Rgb];
 }
 
 /** One switch for Now Playing and one for the mini player, both off until turned on. */

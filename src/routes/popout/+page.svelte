@@ -46,6 +46,11 @@
     visual = !visual;
     setVisualizerEnabled(VISUALIZER_MINI_KEY, visual);
   }
+  // the strips have no room for the visualizer's message, so they show a short one of their own
+  let height = $state(0);
+  let strip = $derived(height <= 180);
+  let problem = $state<"no-sound" | "unsupported" | null>(null);
+  let helpOpen = $state(false);
   // main comes back when this window goes
   const close = () => {
     // the page dies with the window, maybe before it can say so
@@ -84,6 +89,8 @@
   });
 </script>
 
+<svelte:window bind:innerHeight={height} />
+
 <!-- no title bar: the cover and empty areas drag the window, its edges and the grip resize it -->
 <main class:tinted={cover} class:visual data-tauri-drag-region>
   <!-- the blank part of the window takes the song's colour; dark, so the text reads on any art -->
@@ -95,12 +102,11 @@
   </div>
 
   {#if visual}
-    <div class="waves"><Visualizer {cover} playing={playState === "playing"} /></div>
+    <div class="dots"><Visualizer {cover} playing={playState === "playing"} compact={strip} bind:problem /></div>
   {/if}
 
   <div class="panel" data-tauri-drag-region>
     <div class="info" data-tauri-drag-region>
-      {#if visual && cover}<img class="thumb" src={cover} alt="" />{/if}
       <div class="meta">
         <button class="title" class:idle={!song.path} class:fade={overflow} title={song.title} onclick={close} bind:clientWidth={titleW}>
           <span class="marquee" class:scrolling={overflow}>
@@ -109,7 +115,14 @@
           </span>
         </button>
         <!-- idle keeps the line's height with a blank, but names no artist -->
-        <button class="artist" onclick={close}>{song.artist || "\u00a0"}</button>
+        {#if visual && strip && problem}
+          <div class="problem">
+            <span>{problem === "no-sound" ? "No sound from Music" : "Cannot read Music's sound"}</span>
+            {#if problem === "no-sound"}<button onclick={() => (helpOpen = true)}>How to fix</button>{/if}
+          </div>
+        {:else}
+          <button class="artist" onclick={close}>{song.artist || "\u00a0"}</button>
+        {/if}
       </div>
     </div>
 
@@ -217,6 +230,12 @@
     <button class="icon small" aria-label="Open main window" onclick={close}><Maximize2 size={14} /></button>
     <button class="icon small" aria-label="Close mini player" onclick={close}><X size={14} /></button>
   </div>
+  {#if visual && strip && helpOpen}
+    <div class="help" role="dialog" aria-label="No sound from Music">
+      <p>No sound from Music. Allow Plinth under System Settings, Privacy &amp; Security, Screen &amp; System Audio Recording.</p>
+      <button class="icon small" aria-label="Close message" onclick={() => (helpOpen = false)}><X size={14} /></button>
+    </div>
+  {/if}
   <button class="icon grip" aria-label="Resize mini player" onpointerdown={() => getCurrentWindow().startResizeDragging("SouthEast")}><Grip size={12} /></button>
 </main>
 
@@ -406,49 +425,72 @@
     opacity: 0.35;
     cursor: default;
   }
-  .thumb {
-    display: none;
-  }
-  /* the visualizer: a backdrop beside the art in the strips, the whole window when tall */
-  .waves {
+  /* the points: dimmed behind the text beside the art in the strips, the whole window when tall */
+  .dots {
     position: absolute;
     top: 0;
     bottom: 0;
     left: min(100vh, 40vw);
     right: 0;
-    opacity: 0.5;
+    background: #000;
     pointer-events: none;
   }
-  .waves :global(.visualizer) {
-    height: 100%;
-  }
-  /* the message stays at full strength and may use the whole strip */
-  .waves:has(:global(.note)) {
-    z-index: 3;
-    opacity: 1;
-  }
-  .waves:has(:global(.note)) :global(canvas) {
-    opacity: 0.5;
+  /* a white point at this strength still leaves white text 4.5:1 */
+  .dots :global(canvas),
+  .dots :global(img) {
+    opacity: 0.42;
   }
   .visual {
     color-scheme: dark;
     color: var(--text);
-  }
-  /* the waves pass behind the small text, so in the strips it needs its brightest ink for 4.5:1 */
-  .visual .meta {
     --muted: #fff;
-    text-shadow: 0 0 4px #000c;
   }
-  @media (max-height: 180px) {
-    .waves :global(.note) {
-      top: 0;
-      bottom: 0;
-      left: 0;
-      right: 0;
-      align-items: center;
-      border-radius: 0;
+  .problem {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--fs-small);
+    white-space: nowrap;
+  }
+  .problem span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .problem button {
+    all: unset;
+    flex: none;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .problem button:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  .help {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 6px 0 10px;
+    background: var(--overlay);
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .help p {
+    flex: 1;
+    margin: 0;
+  }
+  @media (max-height: 103px) {
+    .meta .problem {
       font-size: 11px;
-      line-height: 1.3;
+      line-height: 1.2;
+    }
+  }
+  @media (max-height: 71px) and (max-width: 340px) {
+    .problem span {
+      display: none;
     }
   }
   /* a thin line along the bottom edge that thickens under the pointer */
@@ -629,26 +671,12 @@
     .visual .cover {
       display: none;
     }
-    .waves {
+    .dots {
       left: 0;
+    }
+    .dots :global(canvas),
+    .dots :global(img) {
       opacity: 1;
-    }
-    /* here the message has its own room above, and the title stays on top of the waves */
-    .waves:has(:global(.note)) {
-      z-index: auto;
-    }
-    .waves:has(:global(.note)) :global(canvas) {
-      opacity: 1;
-    }
-    .thumb {
-      display: block;
-      flex: none;
-      width: 40px;
-      height: 40px;
-      margin-right: 6px;
-      border-radius: var(--radius-control);
-      object-fit: cover;
-      pointer-events: none;
     }
     .panel {
       position: relative;
@@ -657,6 +685,10 @@
       padding: 56px 14px 36px;
       background: linear-gradient(transparent, #000c);
       color: #fff;
+    }
+    /* points of a white cover are bright, so the fade is full by the title */
+    .visual .panel {
+      background: linear-gradient(transparent, #0009 56px, #000b);
     }
     .meta {
       padding-right: 0;
