@@ -1,46 +1,41 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import ChevronLeft from "@lucide/svelte/icons/chevron-left";
-  import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import { Menu } from "@tauri-apps/api/menu";
   import { ask } from "@tauri-apps/plugin-dialog";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import Plus from "@lucide/svelte/icons/plus";
   import Play from "@lucide/svelte/icons/play";
   import Shuffle from "@lucide/svelte/icons/shuffle";
-  import Search from "@lucide/svelte/icons/search";
   import Folder from "@lucide/svelte/icons/folder";
-  import Sun from "@lucide/svelte/icons/sun";
-  import Moon from "@lucide/svelte/icons/moon";
-  import Globe from "@lucide/svelte/icons/globe";
-  import GlobeLock from "@lucide/svelte/icons/globe-lock";
   import { player, play, toggle, seek, setVolume, next, prev, toggleMute, toggleShuffle, cycleRepeat, fmt } from "$lib/player.svelte";
   import { library, pick, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
-  import { playlists, add, addSmart, setRules, rename, remove, moveTrack, favorites, type Playlist } from "$lib/playlists.svelte";
+  import { playlists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { history } from "$lib/history.svelte";
   import { ALBUM_SORTS, buildAlbums, parseAlbumSort, sortAlbums, type AlbumSort } from "$lib/albums";
   import { syncPopout } from "$lib/popout.svelte";
-  import { online, toggleOnline } from "$lib/online.svelte";
-  import { theme, toggleTheme, resetTheme } from "$lib/theme.svelte";
+  import { resetTheme } from "$lib/theme.svelte";
   import { collectionMenu, trackMenu } from "$lib/menu";
   import {
     nav,
     go,
     drill,
     openPlaylist,
-    search,
     showNowPlaying,
     back,
     forward,
-    canBack,
-    canForward,
     scroll,
+    shell,
     type NavView,
   } from "$lib/nav.svelte";
   import { pins, togglePin, movePin, type Pin } from "$lib/pins.svelte";
   import QuickSearch, { quick } from "$lib/QuickSearch.svelte";
   import type { SettingsSection } from "$lib/settings";
   import { tagEditor } from "$lib/tagEdit.svelte";
+  import { inSource, isApple } from "$lib/source";
+  import TopStrip from "$lib/TopStrip.svelte";
+  import SidePanel from "$lib/SidePanel.svelte";
+  import Discover from "$lib/Discover.svelte";
   import Sidebar, { type PinItem } from "$lib/Sidebar.svelte";
   import AlbumGrid from "$lib/AlbumGrid.svelte";
   import AlbumPage from "$lib/AlbumPage.svelte";
@@ -61,7 +56,9 @@
 
   syncPopout();
 
-  let searchEl = $state<HTMLInputElement>();
+  let strip = $state<TopStrip>();
+  let addingLink = $state(false);
+  const mac = /Mac/.test(navigator.userAgent);
 
   let view = $derived(nav.view);
   let sel = $derived(nav.sel);
@@ -80,31 +77,25 @@
     }
   }
 
-  let artists = $derived(group(library.tracks, artistOf));
-  let albumGroups = $derived(group(library.tracks, albumKey));
+  // the switch shows only with songs of both kinds; without it a saved choice must not hide anything
+  let sources = $derived(library.tracks.some((t) => isApple(t.path)) && library.tracks.some((t) => !isApple(t.path)));
+  let source = $derived(sources ? shell.source : "all");
+  let tracks = $derived(inSource(library.tracks, source));
+
+  let artists = $derived(group(tracks, artistOf));
+  let albumGroups = $derived(group(tracks, albumKey));
   let libraryAlbums = $derived(buildAlbums(albumGroups));
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
-  let visible = $derived(
-    query
-      ? matches(library.tracks, query)
-      : sel && sel.kind !== "playlist"
-        ? library.tracks.filter((t) => (sel!.kind === "artists" ? artistOf(t) : albumKey(t)) === sel!.v)
-        : library.tracks,
-  );
+  const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : albumKey(t)) === sel!.v);
+  // a pin or the player can open what the chosen source hides: then the whole of it shows
+  function selected() {
+    const own = inSel(tracks);
+    return own.length ? own : inSel(library.tracks);
+  }
+  let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? selected() : tracks);
   let artistAlbums = $derived(
     sel?.kind === "artists" && !query ? sortAlbums(buildAlbums(group(visible, albumKey)), "year") : [],
   );
-
-  const VIEW_LABELS: Record<NavView, string> = {
-    home: "Home",
-    albums: "Albums",
-    artists: "Artists",
-    tracks: "Tracks",
-    recents: "Recents",
-    playlists: "Playlists",
-    settings: "Settings",
-  };
-  let viewLabel = $derived(VIEW_LABELS[view]);
 
   // playlists store paths; a file that left the library still shows, so row indexes stay right
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
@@ -134,12 +125,16 @@
     return m ? `${h} h ${m} min` : `${h} h`;
   };
   const albumCount = (ts: Track[]) => new Set(ts.map(albumKey).filter(Boolean)).size;
+  // Favorites has its own row and page, so it is not among the playlists
+  let lists = $derived(playlists.playlists.filter((p) => p.id !== FAVORITES));
+  let fav = $derived(playlists.playlists.find((p) => p.id === FAVORITES));
+  let favTracks = $derived(view === "favorites" && fav ? tracksOf(fav) : []);
   let pl = $derived(sel?.kind === "playlist" ? playlists.playlists.find((p) => p.id === sel!.v) : undefined);
   let plTracks = $derived(pl ? tracksOf(pl) : []);
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
-    !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents"),
+    !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents" || view === "favorites"),
   );
 
   function openList(id: string, renameNow = false) {
@@ -161,10 +156,14 @@
     if (view !== "settings") settings.section = "appearance";
   });
 
+  const coverPathOf = (p: Playlist) => (p.rules ? tracksOf(p)[0]?.path : p.tracks[0]);
+
   // pins whose target is in the library now; the others stay saved
   let pinned = $derived.by(() => {
-    const albums = new Map(libraryAlbums.map((a) => [a.key, a]));
-    const byArtist = new Map(artists);
+    // pins are not filtered by source
+    const all = tracks === library.tracks;
+    const albums = new Map((all ? libraryAlbums : buildAlbums(group(library.tracks, albumKey))).map((a) => [a.key, a]));
+    const byArtist = new Map(all ? artists : group(library.tracks, artistOf));
     const items: (PinItem & { pin: Pin; paths: () => string[] })[] = [];
     for (const pin of pins.list) {
       const paths = (ts: Track[]) => () => ts.map((t) => t.path);
@@ -177,7 +176,7 @@
         if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
       } else {
         const p = playlists.playlists.find((x) => x.id === pin.id);
-        if (p) items.push({ key, pin, kind: pin.kind, label: p.name, paths: () => tracksOf(p).map((t) => t.path) });
+        if (p) items.push({ key, pin, kind: pin.kind, label: p.name, cover: coverPathOf(p), paths: () => tracksOf(p).map((t) => t.path) });
       }
     }
     return items;
@@ -214,6 +213,20 @@
     play(ts[start].path, ts.map((t) => t.path), start);
   }
   const menuFor = (t: Track) => trackMenu(t.path, { onnew: (id) => openList(id, true) });
+
+  async function addMenu() {
+    const menu = await Menu.new({
+      items: [
+        { text: "New playlist", action: newPlaylist },
+        { text: "New smart playlist…", action: () => (smartOpen = {}) },
+        { item: "Separator" },
+        { text: "Import playlists…", action: () => (importing = true) },
+        { text: "Add from a link…", action: () => (addingLink = true) },
+        { text: "Choose music folder…", action: () => void pick() },
+      ],
+    });
+    await menu.popup();
+  }
 
   async function deletePlaylist() {
     if (!pl) return;
@@ -296,7 +309,7 @@
       e.preventDefault();
       showNowPlaying(false);
       // Now Playing has no search box until it closes
-      tick().then(() => searchEl?.focus());
+      tick().then(() => strip?.focusSearch());
       return;
     }
     // ⌘/Ctrl+1..5 open a view; still typing into a field means the number is text, not a shortcut
@@ -331,96 +344,26 @@
 
 <div class="app" class:full={nowPlaying}>
   {#if !nowPlaying}
-    <header class="top">
-      <div class="history">
-        <button
-          type="button"
-          class="icon"
-          onclick={back}
-          disabled={!canBack()}
-          aria-label="Back"
-          data-tip="Back (⌘[)"
-          data-tip-below
-        >
-          <ChevronLeft size={16} />
-        </button>
-        <button
-          type="button"
-          class="icon"
-          onclick={forward}
-          disabled={!canForward()}
-          aria-label="Forward"
-          data-tip="Forward (⌘])"
-          data-tip-below
-        >
-          <ChevronRight size={16} />
-        </button>
-      </div>
-      <label class="search">
-        <Search size={15} aria-hidden="true" />
-        <input
-          type="search"
-          placeholder="Search library"
-          aria-label="Search the library (⌘F)"
-          bind:this={searchEl}
-          value={query}
-          oninput={(e) => search(e.currentTarget.value)}
-          onkeydown={(e) => e.key === "Escape" && (query && search(""), searchEl?.blur())}
-        />
-        <kbd>⌘F</kbd>
-      </label>
-      <Download />
-      <div class="top-actions">
-        <button
-          type="button"
-          class="icon"
-          onclick={toggleOnline}
-          aria-pressed={online.enabled}
-          aria-label="Online lookups"
-          data-tip={online.enabled ? "Online lookups on" : "Online lookups off"}
-          data-tip-below
-          data-tip-end
-        >
-          {#if online.enabled}<Globe size={16} />{:else}<GlobeLock size={16} />{/if}
-        </button>
-        <button
-          type="button"
-          class="icon"
-          onclick={toggleTheme}
-          aria-label={theme.resolved === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-          data-tip="Switch theme"
-          data-tip-below
-          data-tip-end
-        >
-          {#if theme.resolved === "dark"}<Sun size={16} />{:else}<Moon size={16} />{/if}
-        </button>
-      </div>
-    </header>
+    <Sidebar
+      {view}
+      activePlaylistId={pl?.id}
+      {nowPlaying}
+      playlists={lists}
+      playlistsError={playlists.error}
+      {coverPathOf}
+      folder={library.folder}
+      onnavigate={go}
+      pins={pinned}
+      onopenpin={openPin}
+      onpinmenu={pinMenu}
+      onmovepin={movePinned}
+      onplaylistmenu={(p) => collectionMenu({ kind: "playlist", id: p.id }, tracksOf(p).map((t) => t.path))}
+      onopenplaylist={(id) => openList(id)}
+      onadd={addMenu}
+      onsettings={() => openSettings("library")}
+    />
+    <TopStrip bind:this={strip} {source} {sources} />
   {/if}
-
-  <Sidebar
-    {view}
-    activePlaylistId={pl?.id}
-    {nowPlaying}
-    counts={{
-      albums: albumGroups.length,
-      artists: artists.length,
-      tracks: library.tracks.length,
-      playlists: playlists.playlists.length,
-    }}
-    playlists={playlists.playlists}
-    playlistsError={playlists.error}
-    folder={library.folder}
-    onnavigate={go}
-    pins={pinned}
-    onopenpin={openPin}
-    onpinmenu={pinMenu}
-    onmovepin={movePinned}
-    onplaylistmenu={(p) => collectionMenu({ kind: "playlist", id: p.id }, tracksOf(p).map((t) => t.path))}
-    onopenplaylist={(id) => openList(id)}
-    onnewplaylist={newPlaylist}
-    onpickfolder={pick}
-  />
 
   <main {@attach scroll}>
     {#if nowPlaying}
@@ -432,35 +375,18 @@
         {#key settings.n}
           <Settings section={settings.section} onimport={() => (importing = true)} />
         {/key}
+      {:else if view === "discover" && !query}
+        <Discover
+          tracks={library.tracks}
+          onplay={(t) => playAll([t])}
+          onopen={(kind, t) => openFromPlayer(t, kind === "album" ? "albums" : "artists")}
+        />
       {:else if !library.folder}
-        <div class="page-head">
-          <div>
-            <h1 class="page-title">{viewLabel}</h1>
-            <p class="page-sub">No library yet</p>
-          </div>
-        </div>
-        <div class="row head">
-          <span class="num">#</span><span>Title</span><span>Artist</span><span>Album</span><span class="num">Year</span><span
-            class="num">Time</span
-          >
-        </div>
         <section class="first-run">
-          <ol class="steps">
-            <li>
-              <span class="step-num num" aria-hidden="true">1</span>
-              <span class="step-text">Choose your music folder</span>
-              <button type="button" class="btn primary" onclick={pick}><Folder size={16} /> Open folder</button>
-            </li>
-            <li>
-              <span class="step-num num" aria-hidden="true">2</span>
-              <span class="step-text">Browse by Albums, Artists, or Tracks in the sidebar</span>
-            </li>
-            <li>
-              <span class="step-num num" aria-hidden="true">3</span>
-              <span class="step-text">Click Add from URL at the top to add more songs</span>
-            </li>
-          </ol>
-          <p class="reassure">Plinth reads that folder and never moves your files.</p>
+          <h1 class="page-title">Add your music</h1>
+          <p>Choose the folder that holds your songs. Plinth reads it and never moves your files.</p>
+          <button type="button" class="btn primary" onclick={pick}><Folder size={16} aria-hidden="true" /> Choose music folder</button>
+          {#if mac}<p class="hint">Apple Music connects in Sources and settings.</p>{/if}
         </section>
       {:else if sel?.kind === "albums" && !query}
         {@const sep = sel.v.indexOf("\0")}
@@ -508,27 +434,70 @@
         />
       {:else if view === "home"}
         <Home
-          tracks={library.tracks}
+          {tracks}
           albums={libraryAlbums}
           {byPath}
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
         />
+      {:else if view === "favorites"}
+        <!-- its own page: a playlist page offers rename and delete, and this list has neither -->
+        <div
+          class="page-head"
+          role="group"
+          aria-label="Favorites"
+          oncontextmenu={(e) => {
+            if (!fav) return;
+            e.preventDefault();
+            collectionMenu({ kind: "playlist", id: FAVORITES }, fav.tracks);
+          }}
+        >
+          <div>
+            <h1 class="page-title">Favorites</h1>
+            {#if favTracks.length}
+              <p class="page-sub">
+                <span class="num">{favTracks.length}</span> {favTracks.length === 1 ? "song" : "songs"} ·
+                <span class="num">{long(totalSecs(favTracks))}</span>
+              </p>
+            {/if}
+          </div>
+          {#if favTracks.length}
+            <div class="actions">
+              <button type="button" class="btn primary" onclick={() => playAll(favTracks)}>
+                <Play size={14} fill="currentColor" aria-hidden="true" /> Play
+              </button>
+              <button type="button" class="btn" onclick={() => shuffleAll(favTracks)}>
+                <Shuffle size={14} aria-hidden="true" /> Shuffle
+              </button>
+            </div>
+          {/if}
+        </div>
+        {#if favTracks.length}
+          <TrackTable
+            tracks={favTracks}
+            onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
+            onmove={(from, to) => moveTrack(FAVORITES, from, to)}
+            empty=""
+            listKey="playlist:{FAVORITES}"
+          />
+        {:else}
+          <p class="empty">Songs you mark with the heart appear here.</p>
+        {/if}
       {:else if view === "recents"}
         <Recents {byPath} onmenu={menuFor} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
-            <h1 class="page-title">{query ? "Search" : "Tracks"}</h1>
+            <h1 class="page-title">{query ? "Search" : "Songs"}</h1>
             <p class="page-sub">
               {#if query}
-                <span class="num">{visible.length}</span> of <span class="num">{library.tracks.length}</span>
-                {library.tracks.length === 1 ? "track" : "tracks"} match “{query}”
+                <span class="num">{visible.length}</span> of <span class="num">{tracks.length}</span>
+                {tracks.length === 1 ? "song" : "songs"} match “{query}”
               {:else}
                 <span class="num">{albumGroups.length}</span> {albumGroups.length === 1 ? "album" : "albums"} ·
-                <span class="num">{library.tracks.length}</span> {library.tracks.length === 1 ? "track" : "tracks"} ·
-                <span class="num">{long(totalSecs(library.tracks))}</span>
+                <span class="num">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"} ·
+                <span class="num">{long(totalSecs(tracks))}</span>
               {/if}
             </p>
           </div>
@@ -543,9 +512,23 @@
         </div>
         <TrackTable
           tracks={visible}
-          empty={query ? "No tracks match. Esc clears the search." : "No audio files found in this folder."}
+          empty={query ? "No songs match. Esc clears the search." : "No audio files found in this folder."}
           onmenu={menuFor}
           listKey="tracks"
+        />
+      {:else if view === "added"}
+        <div class="page-head">
+          <div>
+            <h1 class="page-title">Recently added</h1>
+            <p class="page-sub">
+              <span class="num">{allAlbums.length}</span> {allAlbums.length === 1 ? "album" : "albums"}
+            </p>
+          </div>
+        </div>
+        <AlbumGrid
+          albums={sortAlbums(libraryAlbums, "added")}
+          onopen={(a) => drill("albums", a.key)}
+          onplay={(a) => playAll(a.tracks)}
         />
       {:else if view === "albums"}
         <div class="page-head">
@@ -553,8 +536,8 @@
             <h1 class="page-title">Albums</h1>
             <p class="page-sub">
               <span class="num">{allAlbums.length}</span> {allAlbums.length === 1 ? "album" : "albums"} ·
-              <span class="num">{library.tracks.length}</span> {library.tracks.length === 1 ? "track" : "tracks"} ·
-              <span class="num">{long(totalSecs(library.tracks))}</span>
+              <span class="num">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"} ·
+              <span class="num">{long(totalSecs(tracks))}</span>
             </p>
           </div>
           <div class="seg-group" role="group" aria-label="Sort albums">
@@ -586,12 +569,12 @@
           </div>
         </div>
         <div class="row head" style:--cols="1fr 5rem 5rem">
-          <span>Artist</span><span class="num">Albums</span><span class="num">Tracks</span>
+          <span>Artist</span><span class="num">Albums</span><span class="num">Songs</span>
         </div>
         <VirtualRows
           items={artists}
           key={([name]) => name}
-          empty="No artists found. Songs need an artist tag to show here; the rest are under Tracks."
+          empty="No artists found. Songs need an artist tag to show here; the rest are under Songs."
         >
           {#snippet row([name, ts])}
             <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill("artists", name)}
@@ -611,7 +594,7 @@
           <div>
             <h1 class="page-title">Playlists</h1>
             <p class="page-sub">
-              <span class="num">{playlists.playlists.length}</span> {playlists.playlists.length === 1 ? "playlist" : "playlists"}
+              <span class="num">{lists.length}</span> {lists.length === 1 ? "playlist" : "playlists"}
             </p>
           </div>
           <div class="actions">
@@ -621,12 +604,12 @@
           </div>
         </div>
         <div class="row head" style:--cols="1fr 5rem 7.5rem">
-          <span>Name</span><span class="num">Tracks</span><span class="num">Time</span>
+          <span>Name</span><span class="num">Songs</span><span class="num">Time</span>
         </div>
         <VirtualRows
-          items={playlists.playlists}
+          items={lists}
           key={(p) => p.id}
-          empty="No playlists yet. Make one with New playlist, or right-click a track."
+          empty="No playlists yet. Make one with New playlist, or right-click a song."
         >
           {#snippet row(p)}
             {@const ts = tracksOf(p)}
@@ -647,20 +630,23 @@
       {/if}
     {/if}
   </main>
-</div>
 
-{#if !nowPlaying}
-  <PlayerBar onopen={openFromPlayer} onnowplaying={() => showNowPlaying(true)} />
-{/if}
+  {#if !nowPlaying}
+    {#if shell.panel}<SidePanel tab={shell.panel} />{/if}
+    <PlayerBar onopen={openFromPlayer} onnowplaying={() => showNowPlaying(true)} />
+  {/if}
+</div>
 
 <!-- right-click a track → Edit tags: the menu sets the track, this renders until Save or Cancel -->
 {#if tagEditor.track}
   <TagEditor track={tagEditor.track} onclose={() => (tagEditor.track = null)} />
 {/if}
 
-<!-- a smart playlist's rules: new, or the open one's -->
 {#if quick.open}
   <QuickSearch
+    {tracks}
+    onaddlink={() => (addingLink = true)}
+    onpickfolder={pick}
     onnewplaylist={newPlaylist}
     onsmartplaylist={() => (smartOpen = {})}
     onimport={() => (importing = true)}
@@ -668,6 +654,11 @@
   />
 {/if}
 
+{#if addingLink}
+  <Download onclose={() => (addingLink = false)} />
+{/if}
+
+<!-- a smart playlist's rules: new, or the open one's -->
 {#if smartOpen}
   <SmartEditor name={smartOpen.name} rules={smartOpen.rules} onsave={saveSmart} onclose={() => (smartOpen = null)} />
 {/if}
@@ -683,83 +674,39 @@
 {/if}
 
 <style>
-  /* sidebar runs the full height; the toolbar and list share the column beside it */
+  /* sidebar | page | panel, the strip over the last two, the player over all */
   .app {
     display: grid;
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-    grid-template-rows: var(--top-h) minmax(0, 1fr);
-    height: calc(100vh - var(--bar-h));
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: var(--top-h) minmax(0, 1fr) var(--bar-h);
+    height: 100vh;
   }
-  /* Now Playing has its own controls, so it takes the top bar's and player bar's room */
+  .app > :global(.sidebar) {
+    grid-column: 1;
+    grid-row: 1 / 3;
+  }
+  .app > :global(.strip) {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+  .app > :global(.side-panel) {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .app > :global(.player-bar) {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  /* Now Playing has its own controls, so it takes the whole window */
   .app.full {
     grid-template-rows: minmax(0, 1fr);
-    height: 100vh;
   }
   /* it draws edge to edge and scrolls inside itself */
   .app.full main {
+    grid-column: 1 / -1;
     grid-row: 1;
     padding: 0;
     overflow: hidden;
-  }
-  .top {
-    grid-column: 2;
-    grid-row: 1;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 0 var(--pad);
-    background: var(--ground);
-    border-bottom: 1px solid var(--rule);
-    min-width: 0;
-  }
-  .history {
-    display: flex;
-    flex: none;
-    margin-right: -4px;
-  }
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 1 20rem;
-    min-width: 7rem;
-    height: 36px;
-    padding: 0 10px 0 12px;
-    box-sizing: border-box;
-    border-radius: var(--radius-pill);
-    background: var(--surface);
-    color: var(--muted);
-  }
-  .search input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    outline: none;
-    background: none;
-    color: var(--text);
-  }
-  .search input::placeholder {
-    color: var(--faint);
-  }
-  .search:focus-within {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  kbd {
-    flex: none;
-    padding: 2px 6px;
-    border-radius: var(--radius-small);
-    background: var(--raised);
-    font-family: var(--font-num);
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .top-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-    flex: none;
   }
   /* the smart marker is a marker, not a button: it keeps the faint tone of a hint */
   :global(svg.smart) {
@@ -772,7 +719,8 @@
   main {
     grid-column: 2;
     grid-row: 2;
-    padding: 20px var(--pad) 40px;
+    min-height: 0;
+    padding: 14px var(--pad) 40px;
     overflow-y: auto;
     overflow-x: hidden;
     min-width: 0;
@@ -790,7 +738,7 @@
   }
   .page-title {
     font-size: var(--fs-title);
-    font-weight: 650;
+    font-weight: 700;
     letter-spacing: -0.025em;
     line-height: 1.15;
     color: var(--text);
@@ -836,58 +784,35 @@
     font-weight: 600;
   }
 
-  /* first run: the table keeps its frame, and the steps sit where the tracks will appear */
   .first-run {
-    margin-top: 8px;
-    padding: 24px;
-    border: 1px dashed var(--control);
-    border-radius: var(--radius-row);
-  }
-  .steps {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    align-items: flex-start;
+    gap: 14px;
+    max-width: 30rem;
+    padding-top: 8px;
+  }
+  .first-run p {
     margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .steps li {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .steps .btn {
-    margin-left: auto;
-  }
-  .step-num {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: var(--raised);
-    font-size: var(--fs-small);
     color: var(--muted);
   }
-  .step-text {
-    color: var(--muted);
-  }
-  .reassure {
-    /* lines up with the step text */
-    margin: 16px 0 0 34px;
+  .first-run .hint {
     font-size: var(--fs-small);
     color: var(--faint);
   }
 
-  /* narrow windows (e.g. 720x480): keep sidebar and top bar comfortable without horizontal scroll */
+  /* a narrow window: the panel lies over the page instead of squeezing it */
+  @media (max-width: 1099px) {
+    .app > :global(.side-panel) {
+      grid-column: 2 / -1;
+      justify-self: end;
+      z-index: 15;
+      box-shadow: -8px 0 24px light-dark(#0001, #0006);
+    }
+  }
   @media (max-width: 820px) {
     .app {
-      --sidebar-w: 192px;
       --pad: 18px;
-    }
-    kbd {
-      display: none;
     }
   }
 </style>

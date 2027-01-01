@@ -40,7 +40,7 @@
   import Dialog from "$lib/Dialog.svelte";
   import Cover from "$lib/Cover.svelte";
   import { addToQueue, clearQueue, cycleRepeat, next, play, player, prev, toggle, toggleMute, toggleShuffle } from "$lib/player.svelte";
-  import { playlists, favorites, type Playlist } from "$lib/playlists.svelte";
+  import { playlists, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks } from "$lib/smart";
   import { history } from "$lib/history.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
@@ -51,11 +51,18 @@
   import { SLEEP_MINUTES } from "$lib/sleep";
 
   let {
+    tracks,
+    onaddlink,
+    onpickfolder,
     onnewplaylist,
     onsmartplaylist,
     onimport,
     onsettings,
   }: {
+    // the songs of the chosen source
+    tracks: Track[];
+    onaddlink: () => void;
+    onpickfolder: () => void;
     onnewplaylist: () => void;
     onsmartplaylist: () => void;
     onimport: () => void;
@@ -70,22 +77,27 @@
     | { kind: "playlist"; id: string; list: Playlist }
     | { kind: "command"; id: string; command: Command };
 
-  const index = $derived(indexOf(library.tracks));
+  const index = $derived(indexOf(tracks));
+  // playlists and the play history are not filtered by source
+  const byPath = $derived(tracks === library.tracks ? index.byPath : new Map(library.tracks.map((t) => [t.path, t])));
 
   const commands = $derived.by(() => {
     const c = (id: string, label: string, run: () => void, key?: string, words?: string): Command => ({ id, label, run, key, words });
     return [
       c("toggle", player.state === "playing" ? "Pause" : "Play", toggle, "Space", "play or pause resume"),
-      c("next", "Next track", () => next(), "N", "skip"),
-      c("prev", "Previous track", prev, "P", "back"),
+      c("next", "Next song", () => next(), "N", "skip"),
+      c("prev", "Previous song", prev, "P", "back"),
       c("shuffle", player.shuffle ? "Turn shuffle off" : "Turn shuffle on", toggleShuffle, "S"),
       c("repeat", `Change repeat mode (now ${player.repeat})`, cycleRepeat, "R", "repeat all one off"),
       c("mute", player.volume > 0 ? "Mute" : "Unmute", toggleMute, "M", "volume sound"),
       ...(player.queue.length ? [c("clear", "Clear queue", clearQueue)] : []),
       c("home", "Go to Home", () => go("home"), "⌘⇧H"),
-      c("tracks", "Go to Tracks", () => go("tracks"), "⌘1", "songs"),
+      c("tracks", "Go to Songs", () => go("tracks"), "⌘1", "tracks"),
+      c("discover", "Go to Discover", () => go("discover"), undefined, "charts new apple"),
+      c("added", "Go to Recently added", () => go("added"), undefined, "new albums"),
       c("albums", "Go to Albums", () => go("albums"), "⌘2"),
       c("artists", "Go to Artists", () => go("artists"), "⌘3"),
+      c("favorites", "Go to Favorites", () => go("favorites"), undefined, "heart liked"),
       c("playlists", "Go to Playlists", () => go("playlists"), "⌘4"),
       c("now", "Go to Now Playing", () => showNowPlaying(true), "⌘5", "lyrics queue"),
       c("recents", "Go to Recents", () => go("recents"), undefined, "history"),
@@ -94,9 +106,11 @@
       c("new", "New playlist", onnewplaylist, undefined, "create"),
       c("smart", "New smart playlist…", onsmartplaylist, undefined, "create rules"),
       c("import", "Import playlists…", onimport, undefined, "apple music spotify m3u"),
+      c("link", "Add from a link…", onaddlink, undefined, "url youtube download video"),
+      c("folder", "Choose music folder…", onpickfolder, undefined, "open library source"),
       ...(["system", "light", "dark"] as const)
         .filter((m) => m !== theme.mode)
-        .map((m) => c(`theme-${m}`, `Use ${m} theme mode`, () => setMode(m), undefined, "appearance colour switch")),
+        .map((m) => c(`theme-${m}`, `Use ${m} theme mode`, () => setMode(m), undefined, "appearance colour switch theme")),
       c("online", online.enabled ? "Turn online lookups off" : "Turn online lookups on", toggleOnline, undefined, "offline covers lyrics"),
       ...(sleep.on ? [c("sleep-off", "Cancel sleep timer", cancelSleep, undefined, "stop")] : []),
       ...SLEEP_MINUTES.map((m) => c(`sleep-${m}`, `Sleep timer: ${m} minutes`, () => sleepIn(m))),
@@ -121,7 +135,7 @@
     const recent: Row[] = [];
     for (let i = history.plays.length - 1; i >= 0 && recent.length < 5; i--) {
       const path = history.plays[i].path;
-      const t = index.byPath.get(path);
+      const t = byPath.get(path);
       if (t && !seen.has(path)) {
         seen.add(path);
         recent.push(songRow(t));
@@ -139,7 +153,7 @@
     const songs = rank(index.songs, query, 7, playsOf);
     const albums = rank(index.albums, query, 5, (a) => totalPlays(a.tracks));
     const artists = rank(index.artists, query, 4, (a) => totalPlays(a[1]));
-    const lists = rank(playlists.playlists.map((p) => entry(p, p.name)), query, 4);
+    const lists = rank(playlists.playlists.filter((p) => p.id !== FAVORITES).map((p) => entry(p, p.name)), query, 4);
     const cmds = rank(commands.map((c) => entry(c, c.label, c.words)), query, 6);
     const groups: [string, { score: number; row: Row }[], number][] = [
       ["Songs", songs.map((h) => ({ score: h.score, row: songRow(h.item) })), 6],
@@ -182,7 +196,7 @@
     const p = row.list;
     return p.rules
       ? smartTracks(p.rules, library.tracks, favorites(), undefined, history.stats)
-      : p.tracks.flatMap((path) => index.byPath.get(path) ?? []);
+      : p.tracks.flatMap((path) => byPath.get(path) ?? []);
   }
 
   // close first: focus goes back to where it was, and the action may then move it
@@ -200,7 +214,7 @@
     else {
       // the song plays in its album, so the music goes on after it
       const key = albumKey(row.track);
-      const paths = (key ? index.albumByKey.get(key)!.tracks : [row.track]).map((t) => t.path);
+      const paths = (index.albumByKey.get(key ?? "")?.tracks ?? [row.track]).map((t) => t.path);
       close(() => void play(row.track.path, paths));
     }
   }
@@ -233,7 +247,7 @@
   const detail = (row: Row) => {
     if (row.kind === "song") return [artistOf(row.track), row.track.album].filter(Boolean).join(" · ");
     if (row.kind === "album") return `Album · ${row.album.artist}`;
-    if (row.kind === "artist") return `Artist · ${row.tracks.length} ${row.tracks.length === 1 ? "track" : "tracks"}`;
+    if (row.kind === "artist") return `Artist · ${row.tracks.length} ${row.tracks.length === 1 ? "song" : "songs"}`;
     if (row.kind === "playlist") return row.list.rules ? "Smart playlist" : "Playlist";
     return "";
   };

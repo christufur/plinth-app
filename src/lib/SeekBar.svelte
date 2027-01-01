@@ -291,6 +291,27 @@
     transform: translate(-50%, -50%) scale(1.25);
   }
 
+  /* the bar's seek line: a tall target, and the dot only when it is in use */
+  .progress .rail {
+    height: 22px;
+  }
+  .progress .track {
+    height: 5px;
+  }
+  .progress .thumb {
+    opacity: 0;
+  }
+  .progress .rail:not(.disabled):hover .thumb,
+  .progress .rail.dragging .thumb,
+  .progress .rail:focus-visible .thumb {
+    opacity: 1;
+  }
+  .progress .time,
+  .progress .total {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
   /* Top-edge full-width seek rail used on the Now Playing control bar */
   .rail.edge {
     position: absolute;
