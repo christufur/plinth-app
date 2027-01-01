@@ -14,12 +14,15 @@
     playing = false,
     compact = false,
     problem = $bindable(null),
+    onbeat,
   }: {
     cover?: string | null;
     playing?: boolean;
     /** The parent shows `problem` itself, where there is no room for the message. */
     compact?: boolean;
     problem?: "no-sound" | "unsupported" | null;
+    /** The beat, 0..1, on every drawn frame; 0 once settled or removed. */
+    onbeat?: (beat: number) => void;
   } = $props();
 
   const UNSUPPORTED_SEEN = "visualizerUnsupportedSeen";
@@ -86,11 +89,13 @@
       const fresh = playing && now - heard < 400;
       const level = follow(shown, fresh ? target : silence, dt);
       const ringing = pulse.step(shown, dt);
+      onbeat?.(pulse.ring[0]);
       blend = Math.min(1, blend + dt / BLEND_MS);
       if (!fresh && blend === 1 && level < 0.004 && ringing < 0.004) {
         // settled: one last calm picture, then no more frames
         shown.fill(0);
         pulse.reset();
+        onbeat?.(0);
         last = 0;
         draw();
         return;
@@ -162,6 +167,7 @@
       // without this the context never comes back
       e.preventDefault();
       halt();
+      onbeat?.(0);
       dots = null;
       failed = true;
     };
@@ -180,6 +186,7 @@
     return () => {
       gone = true;
       halt();
+      onbeat?.(0);
       ask(false);
       resize.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);

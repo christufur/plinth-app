@@ -62,6 +62,8 @@
   }
 
   let colours = $state(ambientEnabled());
+  // the visualizer's beat also swells the moving background
+  let beat = $state(0);
   let full = $state(false);
   // macOS draws its window buttons over the top left corner, except in full screen
   const mac = navigator.userAgent.includes("Mac");
@@ -183,7 +185,7 @@
   tabindex="-1"
   {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
 >
-  <Ambient src={shown} enabled={colours} />
+  <Ambient src={shown} enabled={colours} bass={beat} />
   <header class="np-top" class:lights={mac && !full && !winFull} data-tauri-drag-region>
     <button
       type="button"
@@ -281,7 +283,7 @@
           <ImageIcon size={56} strokeWidth={1.1} />
         {/each}
         {#if nowVisualizer.on && player.track}
-          <div class="np-dots"><Visualizer cover={shown} playing={player.state === "playing"} /></div>
+          <div class="np-dots"><Visualizer cover={shown} playing={player.state === "playing"} onbeat={(b) => (beat = b)} /></div>
         {/if}
       </div>
 
