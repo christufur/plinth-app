@@ -1,5 +1,6 @@
 import { Menu } from "@tauri-apps/api/menu";
-import { playlists, FAVORITES, add, addTracks, removeTrack, isFavorite, toggleFavorite } from "$lib/playlists.svelte";
+import { playlists, allPlaylists, FAVORITES, add, addTracks, removeTracks, favorites, setFavorites } from "$lib/playlists.svelte";
+import { exportPlaylist } from "$lib/exportPlaylist";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
@@ -7,7 +8,7 @@ import { isApplePath, isApplePlaylistId } from "$lib/apple.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
-  from?: { id: string; index: number };
+  from?: { id: string; indexes: number[] };
   // open the playlist "+ New playlist…" just made
   onnew?: (id: string) => void;
 };
@@ -22,38 +23,43 @@ export type CollectionMenuExtra = {
 const addsTracks = (p: { id: string; rules?: unknown }) => !p.rules && p.id !== FAVORITES && !isApplePlaylistId(p.id);
 
 // native menu: keyboard and screen-reader support come with it
-export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
+export async function trackMenu(path: string | string[], { from, onnew }: Opts = {}) {
+  const paths = [path].flat();
   const targets = playlists.playlists.filter(addsTracks);
-  const fav = isFavorite(path);
+  const hearts = favorites();
+  const fav = paths.every((p) => hearts.has(p));
   const menu = await Menu.new({
     items: [
-      { text: "Play next", action: () => playNext([path]) },
-      { text: "Add to queue", action: () => addToQueue([path]) },
+      ...(paths.length > 1 ? [{ text: `${paths.length} songs`, enabled: false }, { item: "Separator" as const }] : []),
+      { text: "Play next", action: () => playNext(paths) },
+      { text: "Add to queue", action: () => addToQueue(paths) },
       { item: "Separator" },
       {
         text: fav ? "Remove from Favorites" : "Add to Favorites",
-        action: () => toggleFavorite(path),
+        action: () => setFavorites(paths, !fav),
       },
       {
         text: "Add to playlist",
         items: [
-          ...targets.map((p) => ({ text: p.name, action: () => addTracks(p.id, [path]) })),
+          ...targets.map((p) => ({ text: p.name, action: () => addTracks(p.id, paths) })),
           ...(targets.length ? [{ item: "Separator" as const }] : []),
           {
             text: "+ New playlist…",
             action: () => {
               const id = add();
               if (!id) return;
-              addTracks(id, [path]);
+              addTracks(id, paths);
               onnew?.(id);
             },
           },
         ],
       },
       ...(from && from.id !== FAVORITES && !isApplePlaylistId(from.id)
-        ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }]
+        ? [{ text: "Remove from playlist", action: () => removeTracks(from.id, from.indexes) }]
         : []),
-      ...(!isApplePath(path) ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(path) }] : []),
+      ...(paths.length === 1 && !isApplePath(paths[0])
+        ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(paths[0]) }]
+        : []),
     ],
   });
   await menu.popup();
@@ -75,6 +81,19 @@ export async function collectionMenu(
       { text: "Add to queue", enabled: !none, action: () => addToQueue(paths) },
       { item: "Separator" },
       { text: isPinned(pin) ? "Unpin" : "Pin to sidebar", action: () => togglePin(pin) },
+      ...(pin.kind === "playlist"
+        ? [
+            {
+              text: "Export as M3U…",
+              enabled: !none,
+              action: () => {
+                const p = allPlaylists().find((x) => x.id === pin.id);
+                // the whole playlist, whatever the source switch hides; a smart one has only what shows
+                if (p) void exportPlaylist(p.name, p.rules ? paths : p.tracks);
+              },
+            },
+          ]
+        : []),
       ...(move
         ? [
             { text: "Move up", enabled: !!move.up, action: () => move.up?.() },

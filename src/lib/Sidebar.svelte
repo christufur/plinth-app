@@ -29,6 +29,7 @@
   import { sourceLine } from "$lib/sourceLine";
   import { sourceNow, type NavView } from "$lib/nav.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
+  import { dropFor } from "$lib/drag";
 
   let {
     pins,
@@ -214,7 +215,8 @@
       <div class="section"><span class="label">Pinned</span></div>
       <div class="list">
       {#each pins as p, i (p.key)}
-        <div class="pin" data-item={i}>
+        {@const dropList = p.kind === "playlist" ? p.key.slice("playlist:".length) : null}
+        <div class="pin" data-item={i} data-drop={dropList === null ? undefined : dropFor(playlists.find((x) => x.id === dropList) ?? { id: dropList })}>
           <!-- the handle is the whole row: drag it, or Alt+↑/↓ -->
           <button
             type="button"
@@ -261,7 +263,7 @@
         {@const it = LIB[id]}
         {@const Icon = it.Icon}
         {@const active = id === "playlists" ? playlistsOn : on(id)}
-        <div class="parent" data-item={i}>
+        <div class="parent" data-item={i} data-drop={id === "playlists" ? "open:playlists" : undefined}>
           <button
             type="button"
             class="nav handle"
@@ -298,6 +300,7 @@
               <button
                 type="button"
                 class="nav child"
+                data-drop={dropFor(p)}
                 class:active={here}
                 aria-current={here ? "page" : undefined}
                 title={p.name}

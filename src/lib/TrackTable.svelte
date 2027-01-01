@@ -1,11 +1,12 @@
 <script module lang="ts">
   import { SvelteMap } from "svelte/reactivity";
-  // the selected row of each list, kept across view changes; the path finds it again after a re-sort or rescan
-  const picked = new SvelteMap<string, { i: number; path: string }>();
+  // the selected rows of each list, kept across view changes. `path` is the lead row's; `of` is the list
+  // they were picked in, set only where row keys are row numbers and so go stale when the list changes
+  const picked = new SvelteMap<string, Sel & { path: string; of: string[] | null }>();
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { player, play, toggle, fmt } from "$lib/player.svelte";
   import { artistOf, library, sortBy, type Track } from "$lib/library.svelte";
   import { buildTrackEntries } from "$lib/albums";
@@ -15,7 +16,8 @@
   import { isApple } from "$lib/source";
   import { hasBothSources } from "$lib/sourceMark";
   import { reorder } from "$lib/reorder";
-  import { stepSel, type StepKey } from "$lib/selection";
+  import { allSel, clickSel, noSel, oneSel, selectedRows, stepSel, type Sel, type StepKey } from "$lib/selection";
+  import { dragSongs } from "$lib/drag";
   import Cover from "$lib/Cover.svelte";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
@@ -47,7 +49,8 @@
     emptyTitle?: string;
     emptyHint?: string;
     emptyAction?: { label: string; onclick: () => void };
-    onmenu?: (t: Track, index: number) => void;
+    // `selected` and `rows` are the songs the menu acts on: the whole selection when `t` is part of it
+    onmenu?: (t: Track, index: number, selected: Track[], rows: number[]) => void;
     // set = playlist: ≡ handles, row numbers
     onmove?: (from: number, to: number) => void;
     // set = single album: tag track numbers, no covers, no artist/album columns (both are in the title)
@@ -134,6 +137,18 @@
   const favRight = $derived(`calc(12px + ${trailingWidths.join(" + ")} + ${trailingWidths.length * 8}px)`);
 
   let sort = $state<{ col: string; dir: "asc" | "desc" } | null>(null);
+  // one table is reused from album to album and playlist to playlist; neither sort nor selection follows
+  let shownKey = untrack(() => listKey);
+  $effect.pre(() => {
+    const key = listKey;
+    untrack(() => {
+      if (key === shownKey) return;
+      sort = null;
+      picked.delete(shownKey);
+      picked.delete(key);
+      shownKey = key;
+    });
+  });
   // first click ascending, second descending, third back to the list's own order.
   // keyed by label, not index: the album view drops columns, so an index would point at a different
   // column after a drill-in changes the list
@@ -141,11 +156,12 @@
     if (sort?.col !== col) sort = { col, dir: "asc" };
     else sort = sort.dir === "asc" ? { col, dir: "desc" } : null;
   }
-  // a playlist's order is its drag order, so it never sorts
+  // a playlist's order is its drag order and an album's is the record's, so neither sorts
+  let fixed = $derived(albumView || !!onmove);
   let sortCol = $derived(columns.find((c) => c.label === sort?.col));
-  let shown = $derived(sortCol && !onmove ? sortBy(tracks, sortCol.sort, sort!.dir) : tracks);
+  let shown = $derived(sortCol && !fixed ? sortBy(tracks, sortCol.sort, sort!.dir) : tracks);
   let paths = $derived(shown.map((t) => t.path));
-  let entries = $derived(buildTrackEntries(shown, albumView && !sort && !onmove, !!onmove));
+  let entries = $derived(buildTrackEntries(shown, albumView && !onmove, !!onmove));
   let trackToEntry = $derived.by(() => {
     const map = new Map<number, number>();
     for (let idx = 0; idx < entries.length; idx++) {
@@ -158,11 +174,37 @@
   // skip clicks until the next real pointer press or key press
   let menued = false;
 
-  // the row the keyboard and the pointer last picked; -1 until one is picked or once its track is gone.
-  // index first: a playlist can hold the same path twice
+  let order = $derived(entries.flatMap((e) => (e.kind === "track" ? [e.key] : [])));
   let saved = $derived(picked.get(listKey));
-  let selIdx = $derived(!saved ? -1 : shown[saved.i]?.path === saved.path ? saved.i : shown.findIndex((t) => t.path === saved.path));
-  const pick = (i: number) => picked.set(listKey, { i, path: shown[i].path });
+  // a playlist changed under a selection made by row number: only the lead song is still known
+  let sel = $derived.by((): Sel => {
+    if (!saved) return noSel();
+    if (!saved.of || (saved.of.length === paths.length && saved.of.every((p, i) => p === paths[i]))) return saved;
+    const at = paths.indexOf(saved.path);
+    return at < 0 ? noSel() : oneSel(order[at]);
+  });
+  // the row the keys move; -1 until one is picked or once its track is gone
+  let selIdx = $derived(sel.lead === null ? -1 : order.indexOf(sel.lead));
+  function choose(next: Sel) {
+    const at = next.lead === null ? -1 : order.indexOf(next.lead);
+    picked.set(listKey, { ...next, path: shown[at]?.path ?? "", of: onmove ? paths : null });
+  }
+  const pick = (i: number) => choose(oneSel(order[i]));
+  function playRow(i: number) {
+    const path = shown[i].path;
+    if (path === player.track && (player.state === "playing" || player.state === "paused")) toggle();
+    else play(path, paths, i);
+  }
+  // a right-click or the ⋯ button on a selected row acts on the whole selection, else on that row only
+  function openMenu(t: Track, i: number) {
+    if (!sel.keys.has(order[i])) pick(i);
+    const rows = selectedRows(sel.keys, order);
+    onmenu?.(t, i, rows.map((k) => shown[k]), rows);
+  }
+  // an unselected row is dragged by itself
+  const dragged = (i: number) => (sel.keys.has(order[i]) ? selectedRows(sel.keys, order) : [i]).map((k) => shown[k].path);
+  // the table had the last press: WebKit does not focus a clicked button, and a long list drops rows
+  let active = false;
   let wrap = $state<HTMLElement>();
   let rows = $state<HTMLElement>();
   let probe = $state<HTMLElement>();
@@ -243,6 +285,24 @@
     // when the keyboard is already in the table, focus follows the selection so Enter and the ring stay on it
     reveal(at, !!rows?.contains(document.activeElement));
   }
+  // ⌘/Ctrl+A, Shift+↑/↓ and Esc act on the selection. Capture phase, so they win over volume and Back
+  function onselkey(e: KeyboardEvent) {
+    const el = e.target as HTMLElement;
+    // during a drag Esc only cancels the drag (drag.ts)
+    if (document.documentElement.classList.contains("dragging")) return;
+    if (e.altKey || el.tagName === "INPUT" || el.isContentEditable || el.closest("dialog")) return;
+    const here = !!wrap?.contains(el) || (el === document.body && active);
+    const mod = e.metaKey || e.ctrlKey;
+    if (here && mod && !e.shiftKey && e.key.toLowerCase() === "a") choose(allSel(order, sel.lead));
+    else if (here && !mod && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && selIdx >= 0) {
+      const at = stepSel(selIdx, order.length, steps[e.key]);
+      choose(clickSel(sel, order, order[at], true, false));
+      reveal(at, true);
+    } else if (e.key === "Escape" && sel.keys.size && (here || el === document.body)) choose(noSel());
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
   // window-level like the player's own keys: ←/→ seek and Shift+↑/↓ set volume, so plain ↑/↓ walk the list
   function onkey(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
@@ -268,7 +328,11 @@
   let numCols = $derived(columns.filter((c) => c.num));
 </script>
 
-<svelte:window onkeydown={onkey} />
+<svelte:window
+  onkeydown={onkey}
+  onkeydowncapture={onselkey}
+  onpointerdowncapture={(e) => (active = !!wrap?.contains(e.target as Node))}
+/>
 
 <div class="table-wrap" class:album={albumView} bind:this={wrap}>
   <!-- invisible probe sized to --table-row-h so theme/density/albumView changes fire ResizeObserver -->
@@ -277,7 +341,7 @@
     <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
       <span class="num index-col">#</span>
       {#each textCols as col (col.label)}
-        {#if onmove}
+        {#if fixed}
           <span class:album={col.hide === "album"}>{col.label}</span>
         {:else}
           <span class:album={col.hide === "album"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
@@ -290,7 +354,7 @@
       {/each}
       <span class="fav-slot" aria-hidden="true"></span>
       {#each numCols as col (col.label)}
-        {#if onmove}
+        {#if fixed}
           <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.label}</span>
         {:else}
           <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
@@ -310,7 +374,10 @@
   <div
     class="items"
     role="listbox"
+    tabindex="-1"
     aria-label="Songs"
+    aria-multiselectable="true"
+    ondragstart={(e) => e.preventDefault()}
     bind:this={rows}
     style:padding-top="{first * view.row}px"
     style:padding-bottom="{(entries.length - last) * view.row}px"
@@ -326,16 +393,16 @@
         {@const isCurrent = t.path === player.track}
         {@const isPlaying = isCurrent && player.state === "playing"}
         {@const isFav = favs.has(t.path)}
+        {@const isSel = sel.keys.has(entry.key)}
         <div
           class="item"
           role="presentation"
           data-item={i}
           oncontextmenu={(e) => {
             menued = true;
-            pick(i);
             if (!onmenu) return;
             e.preventDefault();
-            onmenu(t, i);
+            openMenu(t, i);
           }}
         >
           {#if onmove}
@@ -347,22 +414,29 @@
             type="button"
             class="row"
             class:active={isCurrent}
-            class:sel={i === selIdx}
+            class:sel={isSel}
             class:played={showPlayed}
             class:album={albumView}
             role="option"
-            aria-selected={i === selIdx}
+            aria-selected={isSel}
             style:--cols={tableCols}
-            onpointerdown={(e) => (menued = e.button !== 0 || e.ctrlKey)}
+            onpointerdown={(e) => {
+              menued = e.button !== 0;
+              if (e.button === 0 && e.pointerType !== "touch") dragSongs(e, () => dragged(i));
+            }}
             onkeydown={() => (menued = false)}
-            onclick={() => {
+            onclick={(e) => {
               if (menued) return;
-              pick(i);
-              if (isCurrent && (player.state === "playing" || player.state === "paused")) {
-                toggle();
-              } else {
-                play(t.path, paths, i);
-              }
+              // WebKit does not focus a clicked button, and ⌘A and Shift+↑/↓ need the table to have it
+              e.currentTarget.focus({ preventScroll: true });
+              const mod = e.metaKey || e.ctrlKey;
+              const plain = !mod && !e.shiftKey;
+              choose(clickSel(sel, order, entry.key, e.shiftKey, mod));
+              // Enter (detail 0) and the ▶ in the number column play at once
+              if (plain && (e.detail === 0 || (e.target as Element).closest(".index-col"))) playRow(i);
+            }}
+            ondblclick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !(e.target as Element).closest(".index-col")) playRow(i);
             }}
           >
             <span class="num index-col">
@@ -427,10 +501,7 @@
               class="row-action menu-btn"
               tabindex="-1"
               aria-label="More actions for {t.title}"
-              onclick={() => {
-                pick(i);
-                onmenu(t, i);
-              }}
+              onclick={() => openMenu(t, i)}
             >
               <Ellipsis size={15} aria-hidden="true" />
             </button>
@@ -483,6 +554,8 @@
     height: var(--table-row-h);
     min-height: var(--table-row-h);
     padding: 0 12px;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .items .row:focus-visible {
     outline: 2px solid var(--accent);

@@ -13,10 +13,11 @@
   import { playlists, allPlaylists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { history } from "$lib/history.svelte";
-  import { ALBUM_SORTS, buildAlbums, parseAlbumSort, sortAlbums, type AlbumSort } from "$lib/albums";
+  import { ALBUM_SORTS, albumOrder, buildAlbums, parseAlbumSort, sortAlbums, type AlbumSort } from "$lib/albums";
   import { syncPopout } from "$lib/popout.svelte";
   import { resetTheme } from "$lib/theme.svelte";
   import { collectionMenu, trackMenu } from "$lib/menu";
+  import { dropFor } from "$lib/drag";
   import {
     nav,
     go,
@@ -102,7 +103,9 @@
   let libraryAlbums = $derived(buildAlbums(albumGroups));
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
   const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : sel!.kind === "genres" ? genreOf(t) : albumKey(t)) === sel!.v);
-  let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? inSel(tracks) : tracks);
+  // an album page's order is also what Play, shuffle off and the queue go by
+  const inPage = (ts: Track[]) => (sel!.kind === "albums" ? albumOrder(inSel(ts)) : inSel(ts));
+  let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? inPage(tracks) : tracks);
   // playlists store paths; a file that left the library still shows, so row indexes stay right
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
   const missing = (path: string): Track => ({
@@ -241,7 +244,9 @@
     const start = Math.floor(Math.random() * ts.length);
     play(ts[start].path, ts.map((t) => t.path), start);
   }
-  const menuFor = (t: Track) => trackMenu(t.path, { onnew: (id) => openList(id, true) });
+  const pathsOf = (t: Track, selected?: Track[]) => selected?.map((s) => s.path) ?? [t.path];
+  const menuFor = (t: Track, _index?: number, selected?: Track[]) =>
+    trackMenu(pathsOf(t, selected), { onnew: (id) => openList(id, true) });
 
   async function addMenu() {
     const menu = await Menu.new({
@@ -500,7 +505,10 @@
           onrename={pl.readonly ? undefined : (name) => rename(id, name)}
           oneditrules={pl.readonly ? undefined : () => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
           ondelete={pl.readonly ? undefined : deletePlaylist}
-          onmenu={(t, i) => (smart || pl.readonly ? menuFor(t) : trackMenu(t.path, { from: { id, index: plPlaces[i] }, onnew: (nid) => openList(nid, true) }))}
+          onmenu={(t, i, selected, rows) =>
+            smart || pl.readonly
+              ? menuFor(t, i, selected)
+              : trackMenu(pathsOf(t, selected), { from: { id, indexes: (rows ?? [i]).map((k) => plPlaces[k]) }, onnew: (nid) => openList(nid, true) })}
           onmove={smart || pl.readonly ? undefined : (from, to) => moveTrack(id, plPlaces[from], plPlaces[to])}
           mixedSources={mixed}
         />
@@ -526,7 +534,8 @@
           emptyHint={source !== "all" && fav?.tracks.length ? emptyText(fav, "") : undefined}
           onplay={() => playAll(favTracks)}
           onshuffle={() => shuffleAll(favTracks)}
-          onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: favPlaces[i] }, onnew: (id) => openList(id, true) })}
+          onmenu={(t, i, selected, rows) =>
+            trackMenu(pathsOf(t, selected), { from: { id: FAVORITES, indexes: (rows ?? [i]).map((k) => favPlaces[k]) }, onnew: (id) => openList(id, true) })}
           onmove={(from, to) => moveTrack(FAVORITES, favPlaces[from], favPlaces[to])}
           mixedSources={mixed}
         />
@@ -663,7 +672,7 @@
         >
           {#snippet tile(p, _, onkey)}
             {@const ts = tracksOf(p)}
-            <div class="card">
+            <div class="card" data-drop={dropFor(p)}>
               <MosaicCover paths={mosaicPaths(ts)} />
               <button type="button" class="tile-open" onclick={() => openList(p.id)} onkeydown={onkey}>
                 <span class="card-name">

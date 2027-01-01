@@ -397,3 +397,52 @@ button.row.active .num:first-child {
     transition-duration: 0s;
   }
 }
+
+/* dragging songs (drag.ts) */
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  padding: 5px 12px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-control);
+  background: var(--overlay);
+  color: var(--text);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 18px light-dark(#0002, #0006);
+}
+.dragging,
+.dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+.dragging.drag-no,
+.dragging.drag-no * {
+  cursor: not-allowed !important;
+}
+/* !important: a component's own row styles are more specific than these and would hide the mark */
+.drop-over {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: -2px !important;
+  border-radius: var(--radius-row);
+  background: var(--accent-tint) !important;
+}
+.drop-no {
+  outline: 2px dashed var(--negative) !important;
+  outline-offset: -2px !important;
+  border-radius: var(--radius-row);
+  opacity: 0.6;
+}
+/* an inset line, so the rows do not move under the pointer */
+.drop-before {
+  box-shadow: inset 0 2px 0 var(--accent) !important;
+}
+.drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent) !important;
+}

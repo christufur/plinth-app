@@ -303,6 +303,19 @@ export function addToQueue(paths: string[]) {
   snapshot();
   player.queue = [...player.queue, ...paths];
 }
+// dropped songs, before queue item i
+export function insertInQueue(i: number, paths: string[]) {
+  if (!player.track) return addToQueue(paths);
+  snapshot();
+  returned = 0;
+  player.queue = [...player.queue.slice(0, i), ...paths, ...player.queue.slice(i)];
+}
+// i is an absolute position in context, after the playing track
+export function insertInContext(i: number, paths: string[]) {
+  snapshot();
+  ordered = null;
+  player.context = [...player.context.slice(0, i), ...paths, ...player.context.slice(i)];
+}
 export function moveInQueue(from: number, to: number) {
   snapshot();
   returned = 0;
