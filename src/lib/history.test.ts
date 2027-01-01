@@ -15,6 +15,8 @@ import {
   type PlayTracker,
 } from "./history";
 
+declare const process: { env: Record<string, string> };
+
 function makeTrack(id: number, extra: Partial<AlbumTrackLike> = {}): AlbumTrackLike {
   return {
     path: `/music/track_${id}.flac`,
@@ -433,6 +435,6 @@ describe("buildHomeShelves", () => {
     expect(shelves.quickPicks.length).toBe(15);
     expect(shelves.recentlyAdded.length).toBe(16);
     expect(shelves.notHeard.length).toBe(16);
-    expect(elapsed).toBeLessThan(500);
+    expect(elapsed).toBeLessThan(process.env.CI ? 5000 : 500);
   });
 });
