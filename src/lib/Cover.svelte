@@ -1,0 +1,120 @@
+<script lang="ts">
+  import Disc3 from "@lucide/svelte/icons/disc-3";
+  import { coverOf, fetchedArt } from "$lib/library.svelte";
+  import { coverCache } from "$lib/covers";
+
+  let {
+    path,
+    alt = "",
+    eager = false,
+    iconSize = 28,
+  }: {
+    path: string | null | undefined;
+    alt?: string;
+    // set on above-the-fold hero covers so they do not wait for an intersection tick
+    eager?: boolean;
+    iconSize?: number;
+  } = $props();
+
+  let box = $state<HTMLElement | null>(null);
+  let near = $state(false);
+  let loaded = $state<{ path: string; src: string | null } | null>(null);
+
+  // online look-up can land after the initial local cover check returned null
+  let fetched = $derived(path ? (fetchedArt.byPath[path] ?? null) : null);
+
+  $effect(() => {
+    if (path && fetched) {
+      coverCache.set(path, fetched);
+    }
+  });
+
+  // read synchronously from the bounded LRU when already cached so scrolling back never flashes
+  let cached = $derived(path && coverCache.has(path) ? (coverCache.peek(path) ?? null) : undefined);
+
+  $effect(() => {
+    if (eager || !box || !path || cached !== undefined || fetched) {
+      near = true;
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      near = true;
+      return;
+    }
+    near = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          near = true;
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(box);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const target = path;
+    if (!target || fetched) return;
+    if (coverCache.has(target)) {
+      loaded = { path: target, src: coverCache.get(target) ?? null };
+      return;
+    }
+    if (!near && !eager) return;
+
+    // cancel stale results when this slot switches path or unmounts before the IPC resolves
+    let active = true;
+    coverCache.load(target, coverOf).then((url) => {
+      if (!active) return;
+      loaded = { path: target, src: url };
+    });
+    return () => {
+      active = false;
+    };
+  });
+
+  let src = $derived(
+    !path
+      ? null
+      : (fetched ?? (loaded?.path === path ? loaded.src : (cached ?? null))),
+  );
+</script>
+
+<div class="cover" bind:this={box}>
+  {#if src}
+    <img {src} {alt} decoding="async" />
+  {:else}
+    <div class="placeholder" aria-hidden="true">
+      <Disc3 size={iconSize} strokeWidth={1.25} />
+    </div>
+  {/if}
+</div>
+
+<style>
+  .cover {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-row);
+    background: var(--surface);
+    box-sizing: border-box;
+  }
+  img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .placeholder {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    color: var(--faint);
+    opacity: 0.55;
+  }
+</style>
