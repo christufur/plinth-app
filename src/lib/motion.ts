@@ -101,3 +101,9 @@ export function pop(el: Element | null) {
   if (!el || calm()) return;
   el.animate([{ transform: "scale(0.6)" }, { transform: "scale(1.2)" }, { transform: "scale(1)" }], { duration: 200, easing: "ease-out" });
 }
+
+// one beat on a button whose list just got longer
+export function pulse(el: Element | null) {
+  if (!el || calm()) return;
+  el.animate([{ transform: "scale(1)" }, { transform: "scale(1.2)" }, { transform: "scale(1)" }], { duration: 180, easing: "ease-out" });
+}

@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp, moveBetween, type Slot } from "$lib/queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp, moveBetween, takeBack, songs, type Slot } from "$lib/queue";
 import { library } from "$lib/library.svelte";
+import { hide, say } from "$lib/notice.svelte";
 import { endedLate, fromOtherEngine } from "$lib/source";
 
 type PlayState = "playing" | "paused" | "stopped";
@@ -65,6 +66,7 @@ let undo: Snapshot | null = null;
 
 // every change makes new arrays, so a snapshot never changes under us
 function snapshot() {
+  hide("queue", "context");
   undo = { context: player.context, queue: player.queue, ordered, shuffle: player.shuffle };
   player.canUndo = true;
 }
@@ -204,6 +206,7 @@ export function playQueued(k: number, send = true) {
 // The hand-made queue stays and still plays before the rest of the new context.
 export function play(path: string, context: string[], i = context.indexOf(path)) {
   dropUndo();
+  hide("context");
   if (player.shuffle) {
     // the clicked track plays first, the rest in random order
     ordered = context;
@@ -290,6 +293,23 @@ export function toggleShuffle() {
   // no `ordered`: the context was reordered while shuffled, so keep it as it is
 }
 
+// the message after songs went in at `i`; its undo takes out only those that have not played
+function added(list: "queue" | "context", i: number, n: number, text: string, was = ordered) {
+  const after = player[list];
+  say(
+    text,
+    () => {
+      const out = takeBack(player[list], after, i, n, list === "context" ? player.at : -1);
+      if (!out) return;
+      // the shuffle-off order comes back only if none of the songs stays
+      if (list === "context" && out.length === player.context.length - n) ordered = was;
+      player[list] = out;
+      dropUndo();
+    },
+    list,
+  );
+}
+
 // nothing playing: start the tracks instead of queueing them
 export function playNext(paths: string[]) {
   if (!player.track) return void play(paths[0], paths, 0);
@@ -297,11 +317,14 @@ export function playNext(paths: string[]) {
   // these go in front, so the returned tracks no longer sit at the head
   returned = 0;
   player.queue = [...paths, ...player.queue];
+  added("queue", 0, paths.length, `${songs(paths.length)} will play next`);
 }
 export function addToQueue(paths: string[]) {
   if (!player.track) return void play(paths[0], paths, 0);
   snapshot();
+  const i = player.queue.length;
   player.queue = [...player.queue, ...paths];
+  added("queue", i, paths.length, `${songs(paths.length)} added to the queue`);
 }
 // dropped songs, before queue item i
 export function insertInQueue(i: number, paths: string[]) {
@@ -309,12 +332,15 @@ export function insertInQueue(i: number, paths: string[]) {
   snapshot();
   returned = 0;
   player.queue = [...player.queue.slice(0, i), ...paths, ...player.queue.slice(i)];
+  added("queue", i, paths.length, `${songs(paths.length)} added to the queue`);
 }
 // i is an absolute position in context, after the playing track
 export function insertInContext(i: number, paths: string[]) {
   snapshot();
+  const was = ordered;
   ordered = null;
   player.context = [...player.context.slice(0, i), ...paths, ...player.context.slice(i)];
+  added("context", i, paths.length, `${songs(paths.length)} added to Up next`, was);
 }
 export function moveInQueue(from: number, to: number) {
   snapshot();
@@ -364,6 +390,7 @@ export function clearHistory() {
 
 export function undoQueue() {
   if (!undo) return;
+  hide("queue", "context");
   returned = 0;
   const current = player.context[player.at];
   // anything played since stays newest

@@ -100,6 +100,24 @@ export function nextTrack(
   return null;
 }
 
+// takes the `n` songs put at `i` of `after` out of the list as it is now. Playback may have eaten songs
+// from the front since (also some of these) and previous may have put others back, so the block is found
+// by what follows it, from the end. Songs up to `keep` have played and stay. null: nothing to take back
+export function takeBack<T>(now: T[], after: T[], i: number, n: number, keep = -1): T[] | null {
+  for (let j = 0; j < n; j++) {
+    const len = after.length - i - j;
+    search: for (let p = now.length - len; p >= 0; p--) {
+      for (let k = 0; k < len; k++) if (now[p + k] !== after[i + j + k]) continue search;
+      const from = Math.max(p, keep + 1);
+      const to = p + n - j;
+      return from < to ? [...now.slice(0, from), ...now.slice(to)] : null;
+    }
+  }
+  return null;
+}
+
+export const songs = (n: number) => (n === 1 ? "1 song" : `${n} songs`);
+
 // previous moves up the list: queued tracks stepped back over (`returned`, at the front of the queue)
 // join the list where they played, so going forward again keeps the order they were heard in
 export function stepUp<T>({ context, at, queue }: { context: T[]; at: number; queue: T[] }, returned: number) {

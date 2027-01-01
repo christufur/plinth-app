@@ -27,6 +27,8 @@
   let hovering = $state(false);
   let hoverTime = $state(0);
   let tipX = $state(0);
+  // near the right end the label in the player bar goes to the pointer's left
+  let tipLeft = $state(false);
 
   let showLeft = $state(localStorage.getItem("timeLeft") === "1");
   function toggleTimeLeft() {
@@ -73,7 +75,11 @@
     if (!railEl) return { time: 0, x: 0 };
     const rect = railEl.getBoundingClientRect();
     const time = timeFromPointer(clientX, rect.left, rect.width, player.duration);
-    const x = clampTooltipX(clientX - rect.left, rect.width);
+    const at = Math.min(rect.width, Math.max(0, clientX - rect.left));
+    // in the player bar the label sits beside the pointer: above it would lie on the play button
+    const x = variant === "rail" ? clampTooltipX(at, rect.width) : at;
+    // room for the widest time, "0:00:00", and its gap
+    tipLeft = at > rect.width - 84;
     return { time, x };
   }
 
@@ -164,7 +170,7 @@
     </div>
     <div class="thumb" aria-hidden="true" style:left="{pct}%"></div>
     {#if (hovering || scrubbing) && !disabled}
-      <span class="time-tip" aria-hidden="true" style:left="{tipX}px">
+      <span class="time-tip" class:before={tipLeft} aria-hidden="true" style:left="{tipX}px">
         {fmt(scrubbing ? scrubPos : hoverTime)}
       </span>
     {:else if !disabled}
@@ -379,6 +385,23 @@
     pointer-events: none;
     transform: translateX(-50%);
   }
+  .time-tip {
+    animation: tip-in 100ms ease-out;
+  }
+  @keyframes tip-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .progress .time-tip {
+    top: 50%;
+    bottom: auto;
+    padding: 0 6px;
+    transform: translate(14px, -50%);
+  }
+  .progress .time-tip.before {
+    transform: translate(calc(-100% - 14px), -50%);
+  }
   .rail.edge .time-tip,
   .rail.edge .kbd-tip {
     bottom: calc(100% + 4px);
@@ -400,6 +423,9 @@
     .thumb,
     .kbd-tip {
       transition: none;
+    }
+    .time-tip {
+      animation: none;
     }
   }
 </style>

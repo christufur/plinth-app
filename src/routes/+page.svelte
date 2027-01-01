@@ -61,6 +61,7 @@
   import Download from "$lib/Download.svelte";
   import DownloadStatus from "$lib/DownloadStatus.svelte";
   import PlayerBar from "$lib/PlayerBar.svelte";
+  import Notice from "$lib/Notice.svelte";
   import NowPlaying from "$lib/NowPlaying.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
   import Home from "$lib/Home.svelte";
@@ -758,6 +759,7 @@
     {#if shell.panel}
       <div class="panel-slot" transition:slide={{ x: 24 }}><SidePanel tab={panelTab} /></div>
     {/if}
+    <Notice />
     <PlayerBar onopen={openFromPlayer} onnowplaying={() => showNowPlaying(true)} />
   {/if}
 </div>

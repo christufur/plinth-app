@@ -1,5 +1,5 @@
 import { Menu } from "@tauri-apps/api/menu";
-import { playlists, allPlaylists, FAVORITES, add, addTracks, removeTracks, favorites, setFavorites } from "$lib/playlists.svelte";
+import { playlists, allPlaylists, FAVORITES, add, addAndSay, removeTracks, favorites, setFavorites } from "$lib/playlists.svelte";
 import { exportPlaylist } from "$lib/exportPlaylist";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
@@ -42,14 +42,14 @@ export async function trackMenu(path: string | string[], { from, onnew }: Opts =
       {
         text: "Add to playlist",
         items: [
-          ...targets.map((p) => ({ text: p.name, action: () => addTracks(p.id, paths) })),
+          ...targets.map((p) => ({ text: p.name, action: () => addAndSay(p.id, paths) })),
           ...(targets.length ? [{ item: "Separator" as const }] : []),
           {
             text: "+ New playlist…",
             action: () => {
               const id = add();
               if (!id) return;
-              addTracks(id, paths);
+              addAndSay(id, paths, true);
               onnew?.(id);
             },
           },
