@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "dusk",
+  "name": "Dusk",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Violet evening sky with a warm peach light and soft serif titles.",
+  "tags": ["vivid", "pastel"],
+  "colors": {
+    "ground": { "light": "#f8f5fc", "dark": "#151024" },
+    "surface": { "light": "#ece7f5", "dark": "#1e1833" },
+    "raised": { "light": "#ddd5ec", "dark": "#2c2447" },
+    "overlay": { "light": "#fdfbff", "dark": "#251e3d" },
+    "rule": { "light": "#ded6eb", "dark": "#2b2345" },
+    "control": { "light": "#a99cc2", "dark": "#51467a" },
+    "text": { "light": "#1c1330", "dark": "#efe9fb" },
+    "muted": { "light": "#4c4069", "dark": "#b7abd3" },
+    "faint": { "light": "#5b4e78", "dark": "#9d90bd" },
+    "accent": { "light": "#6a35b5", "dark": "#ffb088" },
+    "primary": { "light": "#241840", "dark": "#efe9fb" },
+    "onPrimary": { "light": "#f8f5fc", "dark": "#151024" },
+    "negative": { "light": "#b5213f", "dark": "#ff6f86" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "figtree",
+  "display": "fraunces"
+}

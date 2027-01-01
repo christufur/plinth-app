@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "ember",
+  "name": "Ember",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Charcoal and hot orange with square corners and close rows.",
+  "tags": ["warm", "vivid"],
+  "colors": {
+    "ground": { "light": "#f7f6f5", "dark": "#100f0f" },
+    "surface": { "light": "#eae8e6", "dark": "#1a1918" },
+    "raised": { "light": "#dbd7d4", "dark": "#292625" },
+    "overlay": { "light": "#fdfcfc", "dark": "#211f1e" },
+    "rule": { "light": "#dcd8d5", "dark": "#272423" },
+    "control": { "light": "#a39c97", "dark": "#4d4744" },
+    "text": { "light": "#171412", "dark": "#f3efec" },
+    "muted": { "light": "#4b4541", "dark": "#b5aca7" },
+    "faint": { "light": "#5a534f", "dark": "#9a918b" },
+    "accent": { "light": "#b23600", "dark": "#ff7a33" },
+    "primary": { "light": "#1d1917", "dark": "#f3efec" },
+    "onPrimary": { "light": "#f7f6f5", "dark": "#100f0f" },
+    "negative": { "light": "#b01030", "dark": "#ff5c72" }
+  },
+  "radius": "square",
+  "density": "compact",
+  "font": "bricolage",
+  "display": "bricolage"
+}

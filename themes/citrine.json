@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "citrine",
+  "name": "Citrine",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Graphite green with a sharp yellow, made for easy reading.",
+  "tags": ["vivid", "retro"],
+  "colors": {
+    "ground": { "light": "#f8f9f2", "dark": "#12140e" },
+    "surface": { "light": "#eaecdf", "dark": "#1b1e15" },
+    "raised": { "light": "#daddc9", "dark": "#2a2e20" },
+    "overlay": { "light": "#fdfdf9", "dark": "#222619" },
+    "rule": { "light": "#dadcca", "dark": "#282c1e" },
+    "control": { "light": "#a0a489", "dark": "#4b5138" },
+    "text": { "light": "#171a0d", "dark": "#f1f4e2" },
+    "muted": { "light": "#454a33", "dark": "#b2b89c" },
+    "faint": { "light": "#545942", "dark": "#989e82" },
+    "accent": { "light": "#5c6300", "dark": "#dbe04a" },
+    "primary": { "light": "#1c2010", "dark": "#f1f4e2" },
+    "onPrimary": { "light": "#f8f9f2", "dark": "#12140e" },
+    "negative": { "light": "#b02318", "dark": "#f0675a" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "atkinson",
+  "display": "atkinson"
+}
