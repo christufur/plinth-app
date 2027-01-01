@@ -9,7 +9,7 @@
   import { play } from "$lib/player.svelte";
   import { add, addTracks } from "$lib/playlists.svelte";
   import { collectionMenu } from "$lib/menu";
-  import { PERIODS, firstWeekday, listeningStats, parsePeriod, type Period, type Top } from "$lib/stats";
+  import { PERIODS, listeningStats, parsePeriod, type Period, type Top } from "$lib/stats";
   import Cover from "$lib/Cover.svelte";
 
   let {
@@ -33,8 +33,7 @@
     }
   }
 
-  const weekStart = firstWeekday(navigator.language);
-  let stats = $derived(listeningStats(history.plays, byPath, period, Math.floor(Date.now() / 1000), weekStart));
+  let stats = $derived(listeningStats(history.plays, byPath, period, Math.floor(Date.now() / 1000)));
   let topPaths = $derived(stats.topSongs.map((s) => s.key));
 
   const number = new Intl.NumberFormat();

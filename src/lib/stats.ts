@@ -1,5 +1,6 @@
 // Pure listening stats over the play log. No runes or Tauri imports so `bun test` can run it.
 import { trackAlbumKey, type Play } from "./history";
+import { mondayStart } from "./homeCards";
 
 export type Period = "week" | "month" | "year" | "all";
 
@@ -20,19 +21,6 @@ export type StatTrack = {
   album: string | null;
   secs: number;
 };
-
-// 1 = Monday … 7 = Sunday, as Intl counts. Monday where the engine cannot say.
-export function firstWeekday(locale: string | undefined): number {
-  try {
-    const l = new Intl.Locale(locale ?? "") as Intl.Locale & {
-      getWeekInfo?: () => { firstDay: number };
-      weekInfo?: { firstDay: number };
-    };
-    return (l.getWeekInfo?.() ?? l.weekInfo)?.firstDay ?? 1;
-  } catch {
-    return 1;
-  }
-}
 
 export type Top<T> = { key: string; name: string; count: number; lastAt: number; tracks: T[] };
 
@@ -60,10 +48,11 @@ const DAY_MS = 86_400_000;
 const dayNo = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS;
 const monthNo = (d: Date) => d.getFullYear() * 12 + d.getMonth();
 
-function periodStart(period: Period, now: Date, weekStart: number): Date | null {
+function periodStart(period: Period, now: Date): Date | null {
   const y = now.getFullYear();
   const m = now.getMonth();
-  if (period === "week") return new Date(y, m, now.getDate() - ((now.getDay() - (weekStart % 7) + 7) % 7));
+  // the same week as the Home card "Your week so far"
+  if (period === "week") return new Date(mondayStart(now.getTime() / 1000) * 1000);
   if (period === "month") return new Date(y, m, 1);
   if (period === "year") return new Date(y, 0, 1);
   return null;
@@ -78,10 +67,9 @@ export function listeningStats<T extends StatTrack>(
   byPath: ReadonlyMap<string, T>,
   period: Period,
   now: number,
-  weekStart = 1,
 ): Stats<T> {
   const today = new Date(now * 1000);
-  let start = periodStart(period, today, weekStart);
+  let start = periodStart(period, today);
   const from = start ? start.getTime() / 1000 : 0;
 
   const songs = new Map<string, Top<T>>();

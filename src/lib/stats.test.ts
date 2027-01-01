@@ -4,8 +4,8 @@ declare const process: { env: Record<string, string> };
 process.env.TZ = "America/New_York";
 
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib`
-import { describe, expect, test } from "bun:test";
-import { firstWeekday, listeningStats, parsePeriod, type StatTrack } from "./stats";
+import { expect, test } from "bun:test";
+import { listeningStats, parsePeriod, type StatTrack } from "./stats";
 
 const track = (path: string, over: Partial<StatTrack> = {}): StatTrack => ({
   path,
@@ -19,21 +19,11 @@ const track = (path: string, over: Partial<StatTrack> = {}): StatTrack => ({
 const lib = (...ts: StatTrack[]) => new Map(ts.map((t) => [t.path, t]));
 const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime() / 1000;
 
-describe("week start", () => {
-  test("follows the locale and falls back to Monday", () => {
-    expect(firstWeekday("en-US")).toBe(7);
-    expect(firstWeekday("de-DE")).toBe(1);
-    expect(firstWeekday("not a locale")).toBe(1);
-    expect(firstWeekday(undefined)).toBe(1);
-  });
-
-  test("moves the week", () => {
-    const now = at(2026, 12, 30); // Wednesday
-    expect(listeningStats([], lib(), "week", now, 1).start).toEqual(new Date(2026, 11, 28));
-    expect(listeningStats([], lib(), "week", now, 7).start).toEqual(new Date(2026, 11, 27));
-    // on the first day itself
-    expect(listeningStats([], lib(), "week", at(2026, 12, 27), 7).start).toEqual(new Date(2026, 11, 27));
-  });
+test("the week starts on Monday, as on Home", () => {
+  const monday = new Date(2026, 11, 28);
+  expect(listeningStats([], lib(), "week", at(2026, 12, 30)).start).toEqual(monday);
+  expect(listeningStats([], lib(), "week", at(2026, 12, 28, 0)).start).toEqual(monday);
+  expect(listeningStats([], lib(), "week", at(2027, 1, 3, 23)).start).toEqual(monday);
 });
 
 test("days are local days across a daylight saving change", () => {
@@ -44,8 +34,9 @@ test("days are local days across a daylight saving change", () => {
   const s = listeningStats(plays, lib(track("s")), "month", at(2026, 3, 20));
   expect(s.buckets).toHaveLength(31);
   expect(s.buckets.slice(6, 9).map((b) => b.plays)).toEqual([1, 2, 1]);
-  const week = listeningStats(plays, lib(track("s")), "week", at(2026, 3, 11), 7);
-  expect(week.buckets.map((b) => b.plays)).toEqual([2, 1, 0, 0, 0, 0, 0]);
+  const week = listeningStats(plays, lib(track("s")), "week", at(2026, 3, 8));
+  // Monday 2 March to Sunday 8 March, which has 23 hours where the clocks change
+  expect(week.buckets.map((b) => b.plays)).toEqual([0, 0, 0, 0, 0, 1, 1]);
 });
 
 test("periods, totals, tops and the busiest hour", () => {
