@@ -11,6 +11,7 @@ const MAX_GALLERY_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
 const BUILTIN_THEMES: Theme[] = builtinIndex.themes.map((t) => parseTheme(t));
+export const isBuiltin = (id: string) => BUILTIN_IDS.has(id);
 const BUILTIN_IDS = new Set(BUILTIN_THEMES.map((t) => t.id));
 const DEFAULT_THEME = BUILTIN_THEMES.find((t) => t.id === DEFAULT_ID) ?? BUILTIN_THEMES[0];
 
@@ -38,16 +39,14 @@ function findInstalled(id: string): Theme | undefined {
 
 function mergeInstalled(custom: Theme[]): Theme[] {
   const byId = new Map<string, Theme>();
-  for (const t of BUILTIN_THEMES) byId.set(t.id, t);
   for (const t of custom) byId.set(t.id, t);
+  // built-in themes win: the reset shortcut must always lead back to one that is readable
+  for (const t of BUILTIN_THEMES) byId.set(t.id, t);
   return [...byId.values()];
 }
 
-function customThemes(): Theme[] {
-  // built-in themes ship with the app; only store user-installed or overridden themes
-  const builtinById = new Map(BUILTIN_THEMES.map((t) => [t.id, JSON.stringify(t)]));
-  return theme.installed.filter((t) => builtinById.get(t.id) !== JSON.stringify(t));
-}
+// built-in themes ship with the app, so only the user's own are stored
+const customThemes = () => theme.installed.filter((t) => !BUILTIN_IDS.has(t.id));
 
 function readLegacyMode(): ThemeMode {
   try {
@@ -151,6 +150,7 @@ export function toggleTheme() {
 
 export function install(raw: unknown): Theme {
   const parsed = parseTheme(raw);
+  if (BUILTIN_IDS.has(parsed.id)) throw new Error(`"${parsed.id}" is the name of a built-in theme. Change the id in the file`);
   const idx = theme.installed.findIndex((t) => t.id === parsed.id);
   if (idx >= 0) theme.installed[idx] = parsed;
   else theme.installed.push(parsed);
@@ -160,8 +160,7 @@ export function install(raw: unknown): Theme {
 }
 
 export function uninstall(id: string): boolean {
-  if (id === DEFAULT_ID) return false;
-  if (id === theme.id && BUILTIN_IDS.has(id)) return false;
+  if (BUILTIN_IDS.has(id)) return false;
   const idx = theme.installed.findIndex((t) => t.id === id);
   if (idx < 0) return false;
   theme.installed.splice(idx, 1);
