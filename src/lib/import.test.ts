@@ -13,6 +13,8 @@ import {
 } from "./import";
 import type { Track } from "./library.svelte";
 
+declare const process: { env: Record<string, string> };
+
 const readFixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/import/${name}`, import.meta.url)));
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -738,7 +740,7 @@ describe("performance", () => {
     expect(res[1].near).toBe(lib[7].path);
     expect(res[2].path).toBeNull();
     expect(res[3].path).toBe(lib[27].path);
-    expect(ms).toBeLessThan(1000);
+    expect(ms).toBeLessThan(process.env.CI ? 10_000 : 1000);
     console.log(`[perf] matchTracks 50,000 x 5,000: ${ms.toFixed(1)} ms`);
   });
 
@@ -801,7 +803,7 @@ describe("performance", () => {
     expect(pls[0].name).toBe("Big Mix");
     expect(pls[0].tracks).toHaveLength(2000);
     expect(pls[0].tracks[0].title).toBe("Song Number 1 & More");
-    expect(ms).toBeLessThan(2000);
+    expect(ms).toBeLessThan(process.env.CI ? 20_000 : 2000);
     console.log(`[perf] parseExport ${mb.toFixed(1)} MB Library.xml (${trackCount} tracks): ${ms.toFixed(1)} ms`);
   });
 });
