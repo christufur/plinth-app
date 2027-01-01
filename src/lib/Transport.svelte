@@ -8,12 +8,13 @@
   import Repeat1 from "@lucide/svelte/icons/repeat-1";
   import { player, toggle, next, prev, canPrev, canNext, toggleShuffle, cycleRepeat } from "$lib/player.svelte";
 
-  // compact: sits in a row of its own, not under a seek bar
+  // compact: slightly larger play circle on the Now Playing bar; default fits the 76px player bar
   let { compact = false }: { compact?: boolean } = $props();
 </script>
 
 <div class="controls" class:compact>
   <button
+    type="button"
     class="icon end"
     class:on={player.shuffle}
     aria-pressed={player.shuffle}
@@ -21,51 +22,71 @@
     data-tip="Shuffle {player.shuffle ? 'on' : 'off'} (S)"
     onclick={toggleShuffle}
   >
-    <Shuffle size={16} />
+    <Shuffle size={15} />
   </button>
-  <div class="transport">
-    <button class="icon" aria-label="Previous" data-tip="Previous (P)" onclick={prev} disabled={!canPrev()}
-      ><SkipBack size={20} fill="currentColor" /></button
-    >
-    <button
-      class="play"
-      aria-label={player.state === "playing" ? "Pause" : "Play"}
-      data-tip={player.state === "playing" ? "Pause (Space)" : "Play (Space)"}
-      onclick={toggle}
-      disabled={!player.track}
-    >
-      {#if player.state === "playing"}<Pause size={18} fill="currentColor" />{:else}<Play size={18} fill="currentColor" />{/if}
-    </button>
-    <button class="icon" aria-label="Next" data-tip="Next (N)" onclick={() => next()} disabled={!canNext()}
-      ><SkipForward size={20} fill="currentColor" /></button
-    >
-  </div>
-  <button class="icon end" class:on={player.repeat !== "off"} aria-label="Repeat: {player.repeat}" data-tip="Repeat: {player.repeat} (R)" onclick={cycleRepeat}>
-    {#if player.repeat === "one"}<Repeat1 size={16} />{:else}<Repeat size={16} />{/if}
+  <button
+    type="button"
+    class="icon step"
+    aria-label="Previous"
+    data-tip="Previous (P)"
+    onclick={prev}
+    disabled={!canPrev()}
+  >
+    <SkipBack size={17} fill="currentColor" />
+  </button>
+  <button
+    type="button"
+    class="play"
+    aria-label={player.state === "playing" ? "Pause" : "Play"}
+    data-tip={player.state === "playing" ? "Pause (Space)" : "Play (Space)"}
+    onclick={toggle}
+    disabled={!player.track}
+  >
+    {#if player.state === "playing"}
+      <Pause size={16} fill="currentColor" />
+    {:else}
+      <Play size={16} fill="currentColor" class="play-glyph" />
+    {/if}
+  </button>
+  <button
+    type="button"
+    class="icon step"
+    aria-label="Next"
+    data-tip="Next (N)"
+    onclick={() => next()}
+    disabled={!canNext()}
+  >
+    <SkipForward size={17} fill="currentColor" />
+  </button>
+  <button
+    type="button"
+    class="icon end"
+    class:on={player.repeat !== "off"}
+    aria-label="Repeat: {player.repeat}"
+    data-tip="Repeat: {player.repeat} (R)"
+    onclick={cycleRepeat}
+  >
+    {#if player.repeat === "one"}
+      <Repeat1 size={15} />
+    {:else}
+      <Repeat size={15} />
+    {/if}
   </button>
 </div>
 
 <style>
-  /* shuffle and repeat sit under the ends of the seek bar, so previous, play and next stay on the centre line */
   .controls {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    align-items: center;
-    /* the width of a time plus its gap */
-    padding-inline: calc(2.5rem + 8px);
-  }
-  .controls.compact {
     display: flex;
-    gap: 4px;
-    padding-inline: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .controls .icon {
+    width: 30px;
+    height: 30px;
   }
   .controls .end {
-    width: 32px;
-    height: 32px;
     position: relative;
-  }
-  .controls .end:last-child {
-    justify-self: end;
   }
   .controls .end.on::after {
     content: "";
@@ -74,30 +95,31 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    /* on means more than blue, so it reads without colour too */
+    /* on means more than colour, so it reads without colour too */
     background: currentColor;
-  }
-  .transport {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .transport .icon {
-    width: 36px;
-    height: 36px;
   }
   .play {
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
-    margin: 0 6px;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    margin: 0 2px;
     padding: 0;
     border: none;
-    border-radius: 50%;
+    border-radius: var(--radius-pill);
     background: var(--primary);
     color: var(--on-primary);
     cursor: pointer;
+    transition: transform 140ms ease, opacity 140ms ease;
+  }
+  .controls.compact .play {
+    width: 38px;
+    height: 38px;
+  }
+  .play :global(.play-glyph) {
+    /* optical nudge for the right-pointing triangle */
+    transform: translateX(1px);
   }
   .play:hover:not(:disabled) {
     transform: scale(1.05);
@@ -105,5 +127,15 @@
   .play:disabled {
     opacity: 0.35;
     cursor: default;
+  }
+  @media (max-width: 780px) {
+    .controls {
+      gap: 2px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .play {
+      transition: none;
+    }
   }
 </style>

@@ -3,17 +3,37 @@
   import Volume1 from "@lucide/svelte/icons/volume-1";
   import VolumeX from "@lucide/svelte/icons/volume-x";
   import { player, setVolume, toggleMute } from "$lib/player.svelte";
+
+  let pct = $derived(Math.round(Math.min(1, Math.max(0, player.volume)) * 100));
 </script>
 
 <div class="vol">
-  <button class="icon" aria-label={player.volume ? "Mute" : "Unmute"} data-tip={player.volume ? "Mute (M)" : "Unmute (M)"} onclick={toggleMute}>
-    {#if !player.volume}<VolumeX size={20} />{:else if player.volume < 0.5}<Volume1 size={20} />{:else}<Volume2 size={20} />{/if}
+  <button
+    type="button"
+    class="icon vol-btn"
+    aria-label={player.volume ? "Mute" : "Unmute"}
+    data-tip={player.volume ? "Mute (M)" : "Unmute (M)"}
+    data-tip-end
+    onclick={toggleMute}
+  >
+    {#if !player.volume}
+      <VolumeX size={16} />
+    {:else if player.volume < 0.5}
+      <Volume1 size={16} />
+    {:else}
+      <Volume2 size={16} />
+    {/if}
   </button>
-  <!-- a range input draws no pseudo-elements, so the tip hangs on this wrapper and shows while the slider is hovered or focused -->
+  <!-- a range input draws no pseudo-elements, so the tip hangs on this wrapper -->
   <span class="slider" data-tip="Volume (Shift+↑/↓)" data-tip-end>
+    <span class="vol-track" aria-hidden="true">
+      <span class="vol-fill" style:width="{pct}%"></span>
+      <span class="vol-thumb" style:left="{pct}%"></span>
+    </span>
     <input
       type="range"
       aria-label="Volume"
+      aria-valuetext="{pct}%"
       min="0"
       max="1"
       step="0.01"
@@ -27,22 +47,77 @@
   .vol {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     color: var(--muted);
   }
+  .vol-btn {
+    width: 32px;
+    height: 32px;
+  }
   .slider {
+    position: relative;
     display: flex;
+    align-items: center;
+    width: 84px;
+    height: 20px;
   }
-  .vol input {
-    width: clamp(4rem, 9vw, 9rem);
-    /* volume is a setting, not data: no blue */
-    accent-color: var(--muted);
+  .vol-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: var(--raised);
+    pointer-events: none;
   }
-  /* narrow windows, in the player bar only: the slider is the first thing the bar can spare;
-     mute and the ↑/↓ keys still work, and Now Playing keeps its own */
+  .vol-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: var(--radius-pill);
+    /* volume is a setting, not playback data */
+    background: var(--muted);
+  }
+  .slider:hover .vol-fill,
+  .slider:focus-within .vol-fill {
+    background: var(--text);
+  }
+  .vol-thumb {
+    position: absolute;
+    top: 50%;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--text);
+    transform: translate(-50%, -50%) scale(0.85);
+    opacity: 0;
+    transition: transform 140ms ease, opacity 140ms ease;
+  }
+  .slider:hover .vol-thumb,
+  .slider:focus-within .vol-thumb {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .slider input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .slider:focus-within .vol-track {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  /* narrow windows in the player bar: drop the slider first while keeping mute and keyboard volume */
   @media (max-width: 900px) {
-    :global(footer) .slider {
+    :global(footer.player-bar) .slider {
       display: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vol-thumb {
+      transition: none;
     }
   }
 </style>
