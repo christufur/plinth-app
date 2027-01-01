@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "kanagawa",
+  "name": "Kanagawa",
+  "author": "Tommaso Laurenzi",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Ink, old paper and wave blue, after the famous print by Hokusai.",
+  "tags": ["warm", "retro"],
+  "colors": {
+    "ground": { "light": "#f2ecbc", "dark": "#1f1f28" },
+    "surface": { "light": "#e5ddb0", "dark": "#16161d" },
+    "raised": { "light": "#dcd5ac", "dark": "#2a2a37" },
+    "overlay": { "light": "#f2ecbc", "dark": "#16161d" },
+    "rule": { "light": "#dcd5ac", "dark": "#2a2a37" },
+    "control": { "light": "#8a8980", "dark": "#54546d" },
+    "text": { "light": "#434350", "dark": "#dcd7ba" },
+    "muted": { "light": "#43436c", "dark": "#c8c093" },
+    "faint": { "light": "#6b695c", "dark": "#8e8d87" },
+    "accent": { "light": "#445d89", "dark": "#7e9cd8" },
+    "primary": { "light": "#445d89", "dark": "#7e9cd8" },
+    "onPrimary": { "light": "#f2ecbc", "dark": "#1f1f28" },
+    "negative": { "light": "#b43a4b", "dark": "#e46876" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "solarized",
+  "name": "Solarized",
+  "author": "Ethan Schoonover",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Cream paper or deep sea green, with the same calm accents on both.",
+  "tags": ["retro"],
+  "colors": {
+    "ground": { "light": "#fdf6e3", "dark": "#002b36" },
+    "surface": { "light": "#eee8d5", "dark": "#073642" },
+    "raised": { "light": "#e4dcc4", "dark": "#0d4452" },
+    "overlay": { "light": "#fdf6e3", "dark": "#073642" },
+    "rule": { "light": "#e4dcc4", "dark": "#0d4452" },
+    "control": { "light": "#93a1a1", "dark": "#586e75" },
+    "text": { "light": "#073642", "dark": "#eee8d5" },
+    "muted": { "light": "#4f6369", "dark": "#a3afaf" },
+    "faint": { "light": "#5b6f76", "dark": "#8f9fa1" },
+    "accent": { "light": "#1b6294", "dark": "#66addf" },
+    "primary": { "light": "#1b6294", "dark": "#66addf" },
+    "onPrimary": { "light": "#fdf6e3", "dark": "#002b36" },
+    "negative": { "light": "#d1302d", "dark": "#e7706d" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

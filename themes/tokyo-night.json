@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "tokyo-night",
+  "name": "Tokyo Night",
+  "author": "Enkia",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Deep night blue with the neon lights of the city. Its light side is a pale morning.",
+  "tags": ["cool"],
+  "colors": {
+    "ground": { "light": "#e7e8ee", "dark": "#1a1b26" },
+    "surface": { "light": "#d6d8df", "dark": "#16161e" },
+    "raised": { "light": "#c9ccd6", "dark": "#202330" },
+    "overlay": { "light": "#e6e7ed", "dark": "#16161e" },
+    "rule": { "light": "#c1c2c7", "dark": "#2a2c3d" },
+    "control": { "light": "#9a9cab", "dark": "#3b3f5c" },
+    "text": { "light": "#343b59", "dark": "#c0caf5" },
+    "muted": { "light": "#363c4d", "dark": "#a9b1d6" },
+    "faint": { "light": "#5a607d", "dark": "#7f839e" },
+    "accent": { "light": "#2754a0", "dark": "#7aa2f7" },
+    "primary": { "light": "#2754a0", "dark": "#7aa2f7" },
+    "onPrimary": { "light": "#e7e8ee", "dark": "#1a1b26" },
+    "negative": { "light": "#8c4351", "dark": "#f7768e" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}
