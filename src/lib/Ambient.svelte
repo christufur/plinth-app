@@ -23,13 +23,20 @@
     return () => document.removeEventListener("visibilitychange", onVis);
   });
 
+  function resolveToken(el: HTMLElement, name: string): Rgb | null {
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    el.appendChild(probe);
+    const c = parseCssColor(getComputedStyle(probe).color);
+    probe.remove();
+    return c;
+  }
+
   function readInk(el: HTMLElement): { inks: Rgb[]; ground: Rgb } | null {
-    const cs = getComputedStyle(el);
-    const ground = parseCssColor(cs.getPropertyValue("--ground").trim()) ?? (light ? [255, 255, 255] : [18, 18, 18]);
-    const names = ["--text", "--muted", "--faint"] as const;
+    const ground = resolveToken(el, "--ground") ?? (light ? [255, 255, 255] : [18, 18, 18]);
     const inks: Rgb[] = [];
-    for (const n of names) {
-      const c = parseCssColor(cs.getPropertyValue(n).trim());
+    for (const n of ["--text", "--muted", "--faint"] as const) {
+      const c = resolveToken(el, n);
       if (c) inks.push(c);
     }
     return inks.length ? { inks, ground: ground as Rgb } : null;

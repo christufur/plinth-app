@@ -91,7 +91,7 @@ export function parseSynced(text: string): Line[] {
   return parseLrc(t);
 }
 
-/** Index of the line playing at `pos`, or -1 before the first one. */
+/** Index of the line playing at `pos`, or -1 before the first one. Background vocals do not steal the sung line. */
 export function lineAt(lines: Line[], pos: number): number {
   let lo = 0;
   let hi = lines.length - 1;
@@ -103,5 +103,6 @@ export function lineAt(lines: Line[], pos: number): number {
       lo = mid + 1;
     } else hi = mid - 1;
   }
+  while (found >= 0 && lines[found].background) found--;
   return found;
 }

@@ -32,10 +32,11 @@ export function wordFill(pos: number, time: number, end: number): number {
 export function lineOpacity(distance: number): number {
   const d = Math.abs(distance);
   if (d === 0) return 1;
-  if (d === 1) return 0.55;
-  if (d === 2) return 0.38;
-  if (d === 3) return 0.26;
-  return 0.16;
+  if (d === 1) return 0.78;
+  if (d === 2) return 0.7;
+  if (d === 3) return 0.64;
+  // floor keeps --text at 4.5:1 after the scrim, including light theme on neon
+  return 0.6;
 }
 
 export function hasWordTimes(lines: TimedLine[]): boolean {

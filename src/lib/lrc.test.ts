@@ -75,4 +75,14 @@ describe("lineAt", () => {
     expect(lineAt(lines, 100)).toBe(2);
     expect(lineAt([], 3)).toBe(-1);
   });
+
+  test("a background line does not become the sung line", () => {
+    const lines = [
+      { time: 1, text: "main" },
+      { time: 2.4, text: "mmm", background: true },
+      { time: 12, text: "next" },
+    ];
+    expect(lineAt(lines, 2.5)).toBe(0);
+    expect(lineAt(lines, 12)).toBe(2);
+  });
 });

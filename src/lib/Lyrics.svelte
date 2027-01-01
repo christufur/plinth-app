@@ -72,15 +72,18 @@
   function paintLines(box: HTMLElement, idx: number) {
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const els = lineEls(box);
+    const pos = player.pos;
     for (let i = 0; i < els.length; i++) {
       const el = els[i];
+      const line = lines[i];
       const d = idx < 0 ? i + 1 : i - idx;
-      el.style.opacity = String(lineOpacity(d));
-      el.classList.toggle("active", i === idx);
-      el.classList.toggle("far", Math.abs(d) >= 4 && !reduce);
+      const bgOn = !!line?.background && pos >= line.time && pos < (line.end ?? line.time + 4);
+      el.style.opacity = String(bgOn ? 0.7 : lineOpacity(d));
+      el.classList.toggle("active", i === idx || bgOn);
+      el.classList.toggle("far", Math.abs(d) >= 4 && !reduce && i !== idx && !bgOn);
       if (i === idx) el.setAttribute("aria-current", "true");
       else el.removeAttribute("aria-current");
-      const fill = i < idx ? 1 : i > idx ? 0 : null;
+      const fill = i === idx || bgOn ? null : i < idx ? 1 : 0;
       if (fill != null) {
         for (const w of el.querySelectorAll<HTMLElement>(".word")) w.style.setProperty("--fill", String(fill));
       }
@@ -88,12 +91,17 @@
   }
 
   function paintWords(box: HTMLElement, idx: number, pos: number) {
-    const el = lineEls(box)[idx];
-    if (!el) return;
-    for (const w of el.querySelectorAll<HTMLElement>(".word")) {
-      const t = Number(w.dataset.t);
-      const e = Number(w.dataset.e);
-      w.style.setProperty("--fill", String(wordFill(pos, t, e)));
+    const els = lineEls(box);
+    const paint = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      for (const w of el.querySelectorAll<HTMLElement>(".word")) {
+        w.style.setProperty("--fill", String(wordFill(pos, Number(w.dataset.t), Number(w.dataset.e))));
+      }
+    };
+    paint(els[idx]);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.background && pos >= line.time && pos < (line.end ?? line.time + 4)) paint(els[i]);
     }
   }
 
@@ -361,12 +369,12 @@
     font-family: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
     font-size: 22px;
     line-height: 1.45;
-    color: var(--faint);
+    color: var(--text);
     cursor: pointer;
     overflow-wrap: anywhere;
   }
   .line:hover {
-    color: var(--muted);
+    opacity: 1;
   }
   .line:global(.active) {
     border-left-color: var(--accent);
@@ -393,6 +401,12 @@
   .word {
     position: relative;
     display: inline-block;
+  }
+  .line:global(.active) .w-base {
+    color: var(--muted);
+  }
+  .line:global(.active) .w-fill {
+    color: var(--text);
   }
   .w-fill {
     position: absolute;
