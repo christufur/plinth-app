@@ -1080,6 +1080,17 @@ impl Cmd {
     }
 }
 
+/// Whether an incoming command supersedes an in-progress `Play(current_gen)` (during launch wait
+/// or cold-start playlist scan) so the older `Play` gives up without re-entering `Play` inside `Play`.
+pub fn supersedes_play(cmd: &Cmd, current_gen: u64) -> bool {
+    match cmd {
+        Cmd::Play { gen, .. } => *gen != current_gen && !is_older_gen(*gen, current_gen),
+        Cmd::Stop { gen, .. } => !is_older_gen(*gen, current_gen),
+        Cmd::Shutdown(_) => true,
+        _ => false,
+    }
+}
+
 /// Priority queue separating waiting transport messages from bulk reads so playback controls never
 /// queue behind slow library, playlist, or cover-art fetches.
 struct PriorityQueue<T> {
@@ -1107,6 +1118,10 @@ impl<T> PriorityQueue<T> {
 
     fn pop_transport(&mut self) -> Option<T> {
         self.transport.pop_front()
+    }
+
+    fn any_transport(&self, pred: impl Fn(&T) -> bool) -> bool {
+        self.transport.iter().any(pred)
     }
 
     fn pop_next(&mut self) -> Option<T> {
@@ -1530,6 +1545,7 @@ mod macos {
     enum BridgeErr {
         NotInstalled,
         PermissionDenied,
+        Cancelled,
         NotFound(String),
         Other(String),
     }
@@ -1539,6 +1555,7 @@ mod macos {
             match self {
                 BridgeErr::NotInstalled => "The Apple Music app is not installed on this Mac.".into(),
                 BridgeErr::PermissionDenied => PERMISSION_DENIED_MESSAGE.into(),
+                BridgeErr::Cancelled => "Cancelled by a newer command.".into(),
                 BridgeErr::NotFound(m) | BridgeErr::Other(m) => m.clone(),
             }
         }
@@ -1558,7 +1575,8 @@ mod macos {
     }
 
     /// Launches Music hidden without stealing focus. Returns `Ok(true)` if this call launched it.
-    fn launch_music_hidden() -> Result<bool, BridgeErr> {
+    /// Calls `on_yield` every 50 ms while waiting for launch; returning `true` cancels the wait.
+    fn launch_music_hidden(on_yield: &mut dyn FnMut() -> bool) -> Result<bool, BridgeErr> {
         if !is_music_installed() {
             return Err(BridgeErr::NotInstalled);
         }
@@ -1577,6 +1595,9 @@ mod macos {
 
         let deadline = Instant::now() + Duration::from_secs(6);
         while Instant::now() < deadline {
+            if on_yield() {
+                return Err(BridgeErr::Cancelled);
+            }
             if is_music_running() {
                 hide_running_music();
                 return Ok(true);
@@ -1901,6 +1922,7 @@ mod macos {
     fn read_library_index(
         sb_app: &AnyObject,
         local_folder: Option<&Path>,
+        on_yield: &mut dyn FnMut(),
     ) -> Result<LibraryIndex, BridgeErr> {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
@@ -1909,6 +1931,7 @@ mod macos {
             local_folder: local_folder.map(Path::to_path_buf),
         };
         let lib_pl = library_playlist(sb_app)?;
+        on_yield();
         let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
         let Some(tracks) = tracks else {
             check_last_error(sb_app)?;
@@ -1918,9 +1941,13 @@ mod macos {
             check_last_error(sb_app)?;
             return Ok(index);
         };
+        on_yield();
         let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        on_yield();
         let locations = if local_folder.is_some() {
-            file_track_locations(&lib_pl)
+            let locs = file_track_locations(&lib_pl);
+            on_yield();
+            locs
         } else {
             HashMap::new()
         };
@@ -2152,8 +2179,9 @@ mod macos {
         persistent_id: &str,
         on: bool,
         index: &mut Option<LibraryIndex>,
+        on_yield: &mut dyn FnMut() -> bool,
     ) -> Result<(), BridgeErr> {
-        let track = find_track(sb_app, persistent_id, index)?;
+        let track = find_track(sb_app, persistent_id, index, on_yield)?;
         let _: () = unsafe { msg_send![&*track, setFavorited: Bool::new(on)] };
         check_last_error(sb_app)
     }
@@ -2161,8 +2189,10 @@ mod macos {
     fn read_favorites(
         sb_app: &AnyObject,
         local_folder: Option<&Path>,
+        on_yield: &mut dyn FnMut(),
     ) -> Result<Vec<String>, BridgeErr> {
         let lib_pl = library_playlist(sb_app)?;
+        on_yield();
         let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
         let Some(tracks) = tracks else {
             check_last_error(sb_app)?;
@@ -2172,13 +2202,18 @@ mod macos {
             check_last_error(sb_app)?;
             return Ok(Vec::new());
         };
+        on_yield();
         let Some(favs) = bulk_column(&tracks, sel!(favorited)) else {
             check_last_error(sb_app)?;
             return Ok(Vec::new());
         };
+        on_yield();
         let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        on_yield();
         let locations = if local_folder.is_some() {
-            file_track_locations(&lib_pl)
+            let locs = file_track_locations(&lib_pl);
+            on_yield();
+            locs
         } else {
             HashMap::new()
         };
@@ -2254,15 +2289,20 @@ mod macos {
 
     /// Finds a track by persistent ID: looks in the library first, then in the indexed playlist
     /// that holds it, and finally scans visible user playlists (for restored sessions right after
-    /// restart before `apple_playlists` has built the index).
+    /// restart before `apple_playlists` has built the index). Calls `on_yield` between steps and
+    /// playlists; returning `true` cancels the scan (e.g. a newer `Play` or `Stop` arrived).
     fn find_track(
         sb_app: &AnyObject,
         persistent_id: &str,
         index: &mut Option<LibraryIndex>,
+        on_yield: &mut dyn FnMut() -> bool,
     ) -> Result<Retained<AnyObject>, BridgeErr> {
         let lib_pl = library_playlist(sb_app)?;
         if let Some(found) = find_track_in_playlist(sb_app, &lib_pl, persistent_id)? {
             return Ok(found);
+        }
+        if on_yield() {
+            return Err(BridgeErr::Cancelled);
         }
 
         let src = library_source(sb_app)?;
@@ -2287,14 +2327,29 @@ mod macos {
                     return Ok(found);
                 }
             }
+            if on_yield() {
+                return Err(BridgeErr::Cancelled);
+            }
         }
 
         // Cold-start fallback (restored session before playlist index is built): scan visible user playlists.
         let ids = bulk_column(user_pls_obj, sel!(persistentID));
+        if on_yield() {
+            return Err(BridgeErr::Cancelled);
+        }
         let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
+        if on_yield() {
+            return Err(BridgeErr::Cancelled);
+        }
         let visibles = bulk_column(user_pls_obj, sel!(visible));
+        if on_yield() {
+            return Err(BridgeErr::Cancelled);
+        }
         let count = user_pls.count();
         for i in 0..count {
+            if on_yield() {
+                return Err(BridgeErr::Cancelled);
+            }
             let sk = special_kinds
                 .as_ref()
                 .filter(|a| a.count() == count)
@@ -2332,8 +2387,9 @@ mod macos {
         sb_app: &AnyObject,
         persistent_id: &str,
         index: &mut Option<LibraryIndex>,
+        on_yield: &mut dyn FnMut() -> bool,
     ) -> Option<Vec<u8>> {
-        let track = find_track(sb_app, persistent_id, index).ok()?;
+        let track = find_track(sb_app, persistent_id, index, on_yield).ok()?;
         let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
         let artworks = artworks?;
         if artworks.count() == 0 {
@@ -2441,6 +2497,7 @@ mod macos {
         rx: Receiver<WorkerMsg>,
         queue: PriorityQueue<WorkerMsg>,
         disconnected: bool,
+        in_play: bool,
         sm: AppleStateMachine,
         sb_app: Option<Retained<AnyObject>>,
         library_index: Option<LibraryIndex>,
@@ -2461,6 +2518,7 @@ mod macos {
                 rx,
                 queue: PriorityQueue::default(),
                 disconnected: false,
+                in_play: false,
                 sm: AppleStateMachine::new(),
                 sb_app: None,
                 library_index: None,
@@ -2492,12 +2550,25 @@ mod macos {
         }
 
         /// Immediately services any waiting transport commands or notifications between bulk calls.
+        /// Never re-enters transport execution while already inside `handle_play`.
         fn service_pending_transport(&mut self) {
             self.drain_incoming();
+            if self.in_play {
+                return;
+            }
             while let Some(msg) = self.queue.pop_transport() {
                 self.handle_msg(msg);
                 self.drain_incoming();
             }
+        }
+
+        /// Used inside `handle_play` (launch wait, settle wait, and playlist scan): drains waiting
+        /// messages and returns `true` if a newer `Play`, current/newer `Stop`, or `Shutdown` has
+        /// arrived, so the older `Play` aborts immediately without re-entering `Play` inside `Play`.
+        fn check_play_preempted(&mut self, gen: u64) -> bool {
+            self.drain_incoming();
+            self.queue
+                .any_transport(|m| matches!(m, WorkerMsg::Cmd(cmd) if supersedes_play(cmd, gen)))
         }
 
         fn handle_msg(&mut self, msg: WorkerMsg) {
@@ -2527,10 +2598,44 @@ mod macos {
             }
         }
 
+        /// Sleeps for `total` in 50 ms slices, yielding to transport (or aborting a superseded
+        /// `Play(gen)`) between slices.
+        fn sleep_yielding(&mut self, total: Duration, play_gen: Option<u64>) -> Result<(), BridgeErr> {
+            let deadline = Instant::now() + total;
+            while Instant::now() < deadline {
+                if let Some(gen) = play_gen {
+                    if self.check_play_preempted(gen) {
+                        return Err(BridgeErr::Cancelled);
+                    }
+                } else {
+                    self.service_pending_transport();
+                }
+                let rem = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(rem.min(Duration::from_millis(50)));
+            }
+            if let Some(gen) = play_gen {
+                if self.check_play_preempted(gen) {
+                    return Err(BridgeErr::Cancelled);
+                }
+            }
+            Ok(())
+        }
+
         /// Ensures Music is installed, running (launched hidden if needed), and authorized
         /// (`askUserIfNeeded = true` on this worker thread, never on the main thread).
-        fn ensure_ready(&mut self, for_play: bool) -> Result<Retained<AnyObject>, BridgeErr> {
-            let we_launched = launch_music_hidden()?;
+        /// `play_gen = Some(gen)` runs the 2 s post-launch settle and aborts without re-entry if
+        /// a newer `Play`, `Stop`, or `Shutdown` arrives; `None` services waiting transport.
+        fn ensure_ready(&mut self, play_gen: Option<u64>) -> Result<Retained<AnyObject>, BridgeErr> {
+            let we_launched = {
+                let mut yield_fn = || match play_gen {
+                    Some(gen) => self.check_play_preempted(gen),
+                    None => {
+                        self.service_pending_transport();
+                        false
+                    }
+                };
+                launch_music_hidden(&mut yield_fn)?
+            };
             if we_launched {
                 self.launched_at = Some(Instant::now());
                 self.hid_on_launch = false;
@@ -2540,7 +2645,7 @@ mod macos {
             let mut perm = determine_permission(true);
             if perm == ERR_PROC_NOT_FOUND {
                 // Music just started and hasn't registered its Mach port yet.
-                std::thread::sleep(Duration::from_millis(400));
+                self.sleep_yielding(Duration::from_millis(400), play_gen)?;
                 perm = determine_permission(true);
             }
             if perm == ERR_AE_EVENT_NOT_PERMITTED {
@@ -2568,11 +2673,11 @@ mod macos {
 
             self.flush_deferred_volume_restore();
 
-            if for_play {
+            if play_gen.is_some() {
                 if let Some(launched) = self.launched_at {
                     let elapsed = launched.elapsed();
                     if elapsed < LAUNCH_SETTLE {
-                        std::thread::sleep(LAUNCH_SETTLE - elapsed);
+                        self.sleep_yielding(LAUNCH_SETTLE - elapsed, play_gen)?;
                     }
                     // Hide once more in case Music opened a window during startup.
                     hide_music_windows(&app);
@@ -2662,6 +2767,12 @@ mod macos {
         }
 
         fn handle_play(&mut self, gen: u64, path: String, start_at: f64, volume: f32) {
+            self.in_play = true;
+            self.handle_play_inner(gen, path, start_at, volume);
+            self.in_play = false;
+        }
+
+        fn handle_play_inner(&mut self, gen: u64, path: String, start_at: f64, volume: f32) {
             self.restore_muted_volume();
             let now_ms = self.now_ms();
             let Some(pid) = parse_apple_id(&path) else {
@@ -2691,8 +2802,12 @@ mod macos {
                 now_ms,
             });
 
-            let app = match self.ensure_ready(true) {
+            let app = match self.ensure_ready(Some(gen)) {
                 Ok(a) => a,
+                Err(BridgeErr::Cancelled) => {
+                    self.restore_muted_volume();
+                    return;
+                }
                 Err(e) => {
                     self.dispatch(SmInput::PlayFailed {
                         gen,
@@ -2704,8 +2819,18 @@ mod macos {
                 }
             };
 
-            let track = match find_track(&app, &pid, &mut self.library_index) {
+            let mut idx_opt = self.library_index.take();
+            let found = {
+                let mut check = || self.check_play_preempted(gen);
+                find_track(&app, &pid, &mut idx_opt, &mut check)
+            };
+            self.library_index = idx_opt;
+            let track = match found {
                 Ok(t) => t,
+                Err(BridgeErr::Cancelled) => {
+                    self.restore_muted_volume();
+                    return;
+                }
                 Err(e) => {
                     self.dispatch(SmInput::PlayFailed {
                         gen,
@@ -2716,6 +2841,11 @@ mod macos {
                     return;
                 }
             };
+
+            if self.check_play_preempted(gen) {
+                self.restore_muted_volume();
+                return;
+            }
 
             let cloud_status: u32 = unsafe { msg_send![&*track, cloudStatus] };
             if !is_playable_cloud_status(cloud_status) {
@@ -2787,7 +2917,7 @@ mod macos {
                     reply,
                 } => {
                     let res = self
-                        .ensure_ready(false)
+                        .ensure_ready(None)
                         .and_then(|app| {
                             let mut yield_fn = || self.service_pending_transport();
                             read_library(&app, local_folder.as_deref(), &mut yield_fn)
@@ -2808,8 +2938,11 @@ mod macos {
                     reply,
                 } => {
                     let res = self
-                        .ensure_ready(false)
-                        .and_then(|app| read_favorites(&app, local_folder.as_deref()))
+                        .ensure_ready(None)
+                        .and_then(|app| {
+                            let mut yield_fn = || self.service_pending_transport();
+                            read_favorites(&app, local_folder.as_deref(), &mut yield_fn)
+                        })
                         .map_err(|e| e.message());
                     let _ = reply.send(res);
                 }
@@ -2818,7 +2951,7 @@ mod macos {
                     reply,
                 } => {
                     let res = self
-                        .ensure_ready(false)
+                        .ensure_ready(None)
                         .and_then(|app| {
                             let use_cached = self
                                 .library_index
@@ -2827,7 +2960,8 @@ mod macos {
                             let mut idx = if use_cached {
                                 self.library_index.clone().unwrap()
                             } else {
-                                read_library_index(&app, local_folder.as_deref())?
+                                let mut yield_fn = || self.service_pending_transport();
+                                read_library_index(&app, local_folder.as_deref(), &mut yield_fn)?
                             };
                             idx.playlist_by_song_pid.clear();
                             let mut yield_fn = || self.service_pending_transport();
@@ -2841,9 +2975,16 @@ mod macos {
                 Cmd::SetFavorite { path, on, reply } => {
                     let res = match validate_favorite_path(&path) {
                         Ok(pid) => self
-                            .ensure_ready(false)
+                            .ensure_ready(None)
                             .and_then(|app| {
-                                set_track_favorite(&app, &pid, on, &mut self.library_index)
+                                let mut idx_opt = self.library_index.take();
+                                let mut yield_fn = || {
+                                    self.service_pending_transport();
+                                    false
+                                };
+                                let r = set_track_favorite(&app, &pid, on, &mut idx_opt, &mut yield_fn);
+                                self.library_index = idx_opt;
+                                r
                             })
                             .map_err(|e| e.message()),
                         Err(msg) => Err(msg),
@@ -2864,7 +3005,14 @@ mod macos {
                                 a
                             }
                         };
-                        read_cover_bytes(&app, &pid, &mut self.library_index)
+                        let mut idx_opt = self.library_index.take();
+                        let mut yield_fn = || {
+                            self.service_pending_transport();
+                            false
+                        };
+                        let out = read_cover_bytes(&app, &pid, &mut idx_opt, &mut yield_fn);
+                        self.library_index = idx_opt;
+                        out
                     });
                     let _ = reply.send(bytes);
                 }
@@ -3735,6 +3883,51 @@ mod tests {
             volume: 1.0,
         }
         .is_transport());
+
+        // supersedes_play detects newer Play, current/newer Stop (including wrap-around), and
+        // Shutdown without treating older gens or Pause/Volume as Play cancellation.
+        assert!(supersedes_play(
+            &Cmd::Play {
+                gen: 6,
+                path: format!("apple:{ID_B}"),
+                start_at: 0.0,
+                volume: 1.0,
+            },
+            5
+        ));
+        assert!(!supersedes_play(
+            &Cmd::Play {
+                gen: 5,
+                path: format!("apple:{ID_B}"),
+                start_at: 0.0,
+                volume: 1.0,
+            },
+            5
+        ));
+        assert!(!supersedes_play(
+            &Cmd::Play {
+                gen: 4,
+                path: format!("apple:{ID_B}"),
+                start_at: 0.0,
+                volume: 1.0,
+            },
+            5
+        ));
+        assert!(supersedes_play(&Cmd::Stop { gen: 5, ack: None }, 5));
+        assert!(supersedes_play(&Cmd::Stop { gen: 6, ack: None }, 5));
+        assert!(!supersedes_play(&Cmd::Stop { gen: 4, ack: None }, 5));
+        // Wrap-around: gen 0 supersedes gen u64::MAX, while u64::MAX does not supersede 0.
+        assert!(supersedes_play(&Cmd::Stop { gen: 0, ack: None }, u64::MAX));
+        assert!(!supersedes_play(&Cmd::Stop { gen: u64::MAX, ack: None }, 0));
+        let (sh_tx, _) = mpsc::channel();
+        assert!(supersedes_play(&Cmd::Shutdown(sh_tx), 5));
+        assert!(!supersedes_play(&Cmd::Volume { vol: 0.5 }, 5));
+
+        let mut pq: PriorityQueue<Cmd> = PriorityQueue::default();
+        pq.push(Cmd::Volume { vol: 0.5 }, true);
+        assert!(!pq.any_transport(|c| supersedes_play(c, 5)));
+        pq.push(Cmd::Stop { gen: 6, ack: None }, true);
+        assert!(pq.any_transport(|c| supersedes_play(c, 5)));
     }
 
     #[test]
