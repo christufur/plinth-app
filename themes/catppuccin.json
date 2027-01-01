@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "catppuccin",
+  "name": "Catppuccin",
+  "author": "Catppuccin",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Soft pastels on a warm blue-grey, with mauve on what plays. Latte by day, Mocha by night.",
+  "tags": ["pastel", "cool"],
+  "colors": {
+    "ground": { "light": "#eff1f5", "dark": "#1e1e2e" },
+    "surface": { "light": "#e6e9ef", "dark": "#181825" },
+    "raised": { "light": "#ccd0da", "dark": "#313244" },
+    "overlay": { "light": "#eff1f5", "dark": "#181825" },
+    "rule": { "light": "#ccd0da", "dark": "#313244" },
+    "control": { "light": "#9ca0b0", "dark": "#585b70" },
+    "text": { "light": "#484a63", "dark": "#cdd6f4" },
+    "muted": { "light": "#53566b", "dark": "#bac2de" },
+    "faint": { "light": "#67697e", "dark": "#a6adc8" },
+    "accent": { "light": "#7832d3", "dark": "#cba6f7" },
+    "primary": { "light": "#7832d3", "dark": "#cba6f7" },
+    "onPrimary": { "light": "#eff1f5", "dark": "#1e1e2e" },
+    "negative": { "light": "#d20f39", "dark": "#f38ba8" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

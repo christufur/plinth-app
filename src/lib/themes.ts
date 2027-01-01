@@ -18,7 +18,8 @@ export type ColorKey = (typeof COLOR_KEYS)[number];
 export type ColorPair = { light: string; dark: string };
 export type ThemeColors = Record<ColorKey, ColorPair>;
 
-export const LICENSES = ["MIT", "CC0-1.0", "CC-BY-4.0"] as const;
+// "unknown" is for a theme imported from another app; the gallery does not take it
+export const LICENSES = ["MIT", "CC0-1.0", "CC-BY-4.0", "unknown"] as const;
 export type ThemeLicense = (typeof LICENSES)[number];
 
 export const TAGS = ["warm", "cool", "mono", "pastel", "vivid", "high-contrast", "retro"] as const;
@@ -242,9 +243,9 @@ export function parseTheme(json: unknown): Theme {
 // locked YouTube brand red from src/app.css; themes must keep readable contrast against it
 const YT = { light: "#c4302b", dark: "#ff4e45" } as const;
 
-type Rgb = [number, number, number];
+export type Rgb = [number, number, number];
 
-const toRgb = (hex: string): Rgb => [
+export const toRgb = (hex: string): Rgb => [
   Number.parseInt(hex.slice(1, 3), 16),
   Number.parseInt(hex.slice(3, 5), 16),
   Number.parseInt(hex.slice(5, 7), 16),
@@ -257,7 +258,7 @@ const linear = (channel: number) => {
 
 const luminance = ([r, g, b]: Rgb) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
 
-const contrastRatio = (a: Rgb, b: Rgb) => {
+export const contrastRatio = (a: Rgb, b: Rgb) => {
   const la = luminance(a);
   const lb = luminance(b);
   const hi = Math.max(la, lb);
@@ -265,7 +266,7 @@ const contrastRatio = (a: Rgb, b: Rgb) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-const mix = (a: Rgb, b: Rgb, t: number): Rgb => [
+export const mix = (a: Rgb, b: Rgb, t: number): Rgb => [
   a[0] * t + b[0] * (1 - t),
   a[1] * t + b[1] * (1 - t),
   a[2] * t + b[2] * (1 - t),

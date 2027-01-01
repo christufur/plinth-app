@@ -21,4 +21,4 @@ bun test
 
 - Every theme must pass all 36 light and dark contrast checks in `src/lib/themes.ts`.
 - Unknown keys, alpha hex, named colours, and `url()` are rejected.
-- Do not use product or artist names.
+- Do not use product or artist names. A well-known colour palette keeps its own name if its license allows the use: name its author in `author`, and add its copyright line to [`static/THEMES-LICENSE.txt`](../static/THEMES-LICENSE.txt).

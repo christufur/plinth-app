@@ -76,7 +76,7 @@ For all songs: sleep timer, media keys and keyboard control (the list is in Sett
 **Add from a link** saves the audio of a YouTube video to your music folder as `.m4a`. Plinth downloads yt-dlp and ffmpeg the first time you use it.
 
 ### Themes
-Eight built-in themes with light and dark modes, and an online gallery for themes that other people add. You can import and export a theme as a JSON file. See [themes/README.md](themes/README.md).
+Eight built-in themes with light and dark modes, and an online gallery for themes that other people add. You can export a theme as a JSON file, and import themes from Plinth, T3 Code and VS Code. An import takes the colors only. See [themes/README.md](themes/README.md).
 
 ![Themes in Settings](docs/media/themes.png)
 

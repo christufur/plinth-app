@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "dracula",
+  "name": "Dracula",
+  "author": "Dracula Theme",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Dark violet-grey with bright purple. Alucard, its pale twin, comes out by day.",
+  "tags": ["vivid"],
+  "colors": {
+    "ground": { "light": "#fffbeb", "dark": "#252732" },
+    "surface": { "light": "#f5f0dc", "dark": "#21222c" },
+    "raised": { "light": "#cfcfde", "dark": "#44475a" },
+    "overlay": { "light": "#fffbeb", "dark": "#21222c" },
+    "rule": { "light": "#e6e1cd", "dark": "#44475a" },
+    "control": { "light": "#a8a28a", "dark": "#6272a4" },
+    "text": { "light": "#1f1f1f", "dark": "#f8f8f2" },
+    "muted": { "light": "#5c5740", "dark": "#d0d1d6" },
+    "faint": { "light": "#6c664b", "dark": "#818eb6" },
+    "accent": { "light": "#644ac9", "dark": "#bd93f9" },
+    "primary": { "light": "#644ac9", "dark": "#bd93f9" },
+    "onPrimary": { "light": "#fffbeb", "dark": "#252732" },
+    "negative": { "light": "#cb3a2a", "dark": "#ff5555" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

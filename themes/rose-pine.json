@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "rose-pine",
+  "name": "Rosé Pine",
+  "author": "Rosé Pine",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "All natural pine, faux fur and a bit of soho vibes, with rose by night and pine by day.",
+  "tags": ["warm", "pastel"],
+  "colors": {
+    "ground": { "light": "#faf4ed", "dark": "#191724" },
+    "surface": { "light": "#fffaf3", "dark": "#1f1d2e" },
+    "raised": { "light": "#f2e9e1", "dark": "#26233a" },
+    "overlay": { "light": "#fffaf3", "dark": "#1f1d2e" },
+    "rule": { "light": "#dfdad9", "dark": "#26233a" },
+    "control": { "light": "#9893a5", "dark": "#524f67" },
+    "text": { "light": "#524d72", "dark": "#e0def4" },
+    "muted": { "light": "#67637d", "dark": "#908caa" },
+    "faint": { "light": "#6d6984", "dark": "#908caa" },
+    "accent": { "light": "#286983", "dark": "#ebbcba" },
+    "primary": { "light": "#286983", "dark": "#ebbcba" },
+    "onPrimary": { "light": "#faf4ed", "dark": "#191724" },
+    "negative": { "light": "#a2596e", "dark": "#eb6f92" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}
