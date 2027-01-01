@@ -7,6 +7,7 @@
   import { COVER_COL_GAP, MIN_COVER_TILE, coverGridColumns, hasBothSources, hasLocalTrack } from "$lib/sourceMark";
   import Cover from "$lib/Cover.svelte";
   import { collectionMenu } from "$lib/menu";
+  import State from "$lib/State.svelte";
 
   let {
     albums = [],
@@ -22,8 +23,6 @@
     onplay,
     onmenu,
     empty = "No albums found. Songs without an album tag only show under Songs.",
-    emptyTitle,
-    emptyHint,
     emptyAction,
     showArtist = true,
     mixedSources,
@@ -41,8 +40,6 @@
     onplay?: (album: AlbumItem<Track>) => void;
     onmenu?: (item: T, index: number) => void;
     empty?: string;
-    emptyTitle?: string;
-    emptyHint?: string;
     emptyAction?: { label: string; onclick: () => void };
     showArtist?: boolean;
     mixedSources?: boolean;
@@ -256,17 +253,7 @@
       {/each}
     </div>
   {:else}
-    {#if emptyTitle}
-      <div class="empty-state">
-        <p class="empty-title">{emptyTitle}</p>
-        {#if emptyHint}<p class="empty-hint">{emptyHint}</p>{/if}
-        {#if emptyAction}
-          <button type="button" class="btn empty-cta" onclick={emptyAction.onclick}>{emptyAction.label}</button>
-        {/if}
-      </div>
-    {:else}
-      <p class="empty">{empty}</p>
-    {/if}
+    <State text={empty} action={emptyAction} />
   {/each}
 </div>
 
@@ -415,32 +402,6 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 24px 0;
-  }
-  .empty-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .empty-hint {
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .empty-cta {
-    margin-top: 4px;
-    height: 36px;
-    transition: transform 150ms ease-out, opacity 150ms ease-out;
-  }
-  .empty-cta:active:not(:disabled) {
-    transform: scale(0.97);
-  }
   @media (hover: none) {
     .tile-play {
       opacity: 1;
@@ -450,13 +411,11 @@
   @media (prefers-reduced-motion: reduce) {
     .tile,
     .tile:has(.cover-frame):hover,
-    .tile-play,
-    .empty-cta {
+    .tile-play {
       transition: none;
       transform: none;
     }
-    .tile-play:active,
-    .empty-cta:active:not(:disabled) {
+    .tile-play:active {
       transform: none;
     }
   }

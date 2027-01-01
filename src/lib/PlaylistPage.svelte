@@ -19,8 +19,7 @@
     ondelete,
     onmenu,
     onmove,
-    emptyTitle,
-    emptyHint,
+    empty,
     emptyAction,
     mixedSources,
   }: {
@@ -35,8 +34,7 @@
     ondelete?: () => void;
     onmenu?: (t: Track, index: number, selected?: Track[], rows?: number[]) => void;
     onmove?: (from: number, to: number) => void;
-    emptyTitle?: string;
-    emptyHint?: string;
+    empty?: string;
     emptyAction?: { label: string; onclick: () => void };
     mixedSources?: boolean;
   } = $props();
@@ -48,16 +46,13 @@
   let coverPath = $derived(mosaic[0] ?? null);
   let pin = $derived({ kind: "playlist" as const, id: playlist.id });
 
-  let resolvedEmptyTitle = $derived(
-    emptyTitle ?? (isFav ? "No favorites yet" : smart ? "No matching songs" : "This playlist is empty"),
-  );
-  let resolvedEmptyHint = $derived(
-    emptyHint ??
+  let resolvedEmpty = $derived(
+    empty ??
       (isFav
-        ? "Click the heart on any song to keep it here."
+        ? "Click the heart on a song to keep it here."
         : smart
-          ? "Adjust the rules to include more of your library."
-          : "Right-click any song and choose Add to playlist."),
+          ? "No song matches the rules of this playlist."
+          : "Right-click a song and choose Add to playlist."),
   );
   let resolvedEmptyAction = $derived(
     emptyAction ?? (smart && oneditrules ? { label: "Edit rules", onclick: oneditrules } : undefined),
@@ -108,8 +103,7 @@
 
   <TrackTable
     {tracks}
-    emptyTitle={resolvedEmptyTitle}
-    emptyHint={resolvedEmptyHint}
+    empty={resolvedEmpty}
     emptyAction={resolvedEmptyAction}
     {onmenu}
     {onmove}

@@ -19,6 +19,8 @@
   import { allSel, clickSel, noSel, oneSel, selectedRows, stepSel, type Sel, type StepKey } from "$lib/selection";
   import { dragSongs } from "$lib/drag";
   import Cover from "$lib/Cover.svelte";
+  import State from "$lib/State.svelte";
+  import { pop } from "$lib/motion";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
@@ -32,8 +34,6 @@
   let {
     tracks,
     empty = "No songs.",
-    emptyTitle,
-    emptyHint,
     emptyAction,
     onmenu,
     onmove,
@@ -46,8 +46,6 @@
     // which list this is, so each keeps its own selected row
     listKey: string;
     empty?: string;
-    emptyTitle?: string;
-    emptyHint?: string;
     emptyAction?: { label: string; onclick: () => void };
     // `selected` and `rows` are the songs the menu acts on: the whole selection when `t` is part of it
     onmenu?: (t: Track, index: number, selected: Track[], rows: number[]) => void;
@@ -491,7 +489,10 @@
             aria-label={isFav ? `Remove ${t.title} from Favorites` : `Add ${t.title} to Favorites`}
             aria-pressed={isFav}
             data-fav
-            onclick={() => toggleFavorite(t.path)}
+            onclick={(e) => {
+              if (!isFav) pop(e.currentTarget.querySelector("svg"));
+              toggleFavorite(t.path);
+            }}
           >
             <Heart size={14} fill={isFav ? "currentColor" : "none"} aria-hidden="true" />
           </button>
@@ -510,17 +511,7 @@
       {/if}
     {/each}
     {#if !shown.length}
-      {#if emptyTitle}
-        <div class="empty-state">
-          <p class="empty-title">{emptyTitle}</p>
-          {#if emptyHint}<p class="empty-hint">{emptyHint}</p>{/if}
-          {#if emptyAction}
-            <button type="button" class="btn empty-cta" onclick={emptyAction.onclick}>{emptyAction.label}</button>
-          {/if}
-        </div>
-      {:else}
-        <p class="empty">{empty}</p>
-      {/if}
+      <State text={empty} action={emptyAction} />
     {/if}
   </div>
 </div>
@@ -782,32 +773,6 @@
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
-  .empty-state {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 24px 12px;
-  }
-  .empty-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .empty-hint {
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .empty-cta {
-    margin-top: 4px;
-    height: 36px;
-    transition: transform 150ms ease-out, opacity 150ms ease-out;
-  }
-  .empty-cta:active:not(:disabled) {
-    transform: scale(0.97);
-  }
   @media (hover: none) {
     .handle,
     .row-action {
@@ -824,15 +789,11 @@
     .idx-rest,
     .idx-hover,
     .handle,
-    .row-action,
-    .empty-cta {
+    .row-action {
       transition: none;
     }
     .row-action:active {
       transform: translateY(-50%);
-    }
-    .empty-cta:active:not(:disabled) {
-      transform: none;
     }
   }
 </style>

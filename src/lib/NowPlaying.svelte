@@ -21,6 +21,7 @@
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
+  import { pop } from "$lib/motion";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
 
@@ -357,7 +358,10 @@
         aria-label={fav ? "Remove from favorites" : "Add to favorites"}
         data-tip={fav ? "Remove from favorites" : "Add to favorites"}
         disabled={!player.track}
-        onclick={() => player.track && toggleFavorite(player.track)}
+        onclick={(e) => {
+            if (!fav) pop(e.currentTarget.querySelector("svg"));
+            if (player.track) toggleFavorite(player.track);
+          }}
       >
         <Heart size={17} fill={fav ? "currentColor" : "none"} />
       </button>

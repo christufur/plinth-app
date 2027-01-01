@@ -20,6 +20,7 @@
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
+  import { pop } from "$lib/motion";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
 
@@ -115,7 +116,10 @@
         aria-pressed={fav}
         aria-label={fav ? "Remove from favorites" : "Add to favorites"}
         data-tip={fav ? "Remove from favorites" : "Add to favorites"}
-        onclick={() => player.track && toggleFavorite(player.track)}
+        onclick={(e) => {
+          if (!fav) pop(e.currentTarget.querySelector("svg"));
+          if (player.track) toggleFavorite(player.track);
+        }}
       >
         <Heart size={17} fill={fav ? "currentColor" : "none"} />
       </button>
@@ -186,7 +190,7 @@
     position: relative;
     z-index: 20;
     display: grid;
-    grid-template-columns: minmax(240px, 1fr) minmax(240px, 560px) minmax(max-content, 1fr);
+    grid-template-columns: minmax(240px, 1fr) clamp(240px, 36vw, 560px) minmax(max-content, 1fr);
     gap: 24px;
     align-items: center;
     box-sizing: border-box;
@@ -229,7 +233,6 @@
   .meta {
     flex: 0 1 auto;
     min-width: 0;
-    max-width: 22rem;
   }
   .title {
     all: unset;

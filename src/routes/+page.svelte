@@ -36,6 +36,7 @@
     shell,
     setSource,
     sourceNow,
+    type Panel,
     bothSources,
     type NavView,
   } from "$lib/nav.svelte";
@@ -63,6 +64,8 @@
   import NowPlaying from "$lib/NowPlaying.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
   import Home from "$lib/Home.svelte";
+  import State from "$lib/State.svelte";
+  import { calm, slide } from "$lib/motion";
   import Recents from "$lib/Recents.svelte";
   import TagEditor from "$lib/TagEditor.svelte";
   import SmartEditor from "$lib/SmartEditor.svelte";
@@ -82,6 +85,29 @@
   let query = $derived(nav.query);
   let nowPlaying = $derived(nav.nowPlaying);
   let renaming = $state(false);
+
+  // the page leaves only once Now Playing covers it all
+  let risen = $state(false);
+  let covered = $derived(nowPlaying && risen);
+  // the panel keeps its tab while it slides away
+  let lastTab = $state<Panel>("queue");
+  $effect(() => {
+    if (shell.panel) lastTab = shell.panel;
+  });
+  let panelTab = $derived(shell.panel ?? lastTab);
+
+  // a new page fades in; typing a search and moving through the artist list are the same page
+  let pageKey = $derived(`${view}|${sel && sel.kind !== "artists" ? sel.v : ""}|${query ? "search" : ""}`);
+  let firstPage = true;
+  function fadeIn(el: HTMLElement) {
+    $effect(() => {
+      void pageKey;
+      untrack(() => {
+        if (!firstPage && !calm()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+        firstPage = false;
+      });
+    });
+  }
 
   const ALBUM_SORT_KEY = "albumSort";
   let albumSort = $state<AlbumSort>(parseAlbumSort(localStorage.getItem(ALBUM_SORT_KEY)));
@@ -136,8 +162,10 @@
     p.rules
       ? smartTracks(p.rules, tracks, favorites(), undefined, history.stats)
       : p.tracks.filter((path) => pathInSource(path, source)).map((path) => byPath.get(path) ?? missing(path));
-  const emptyText = (p: Playlist | undefined, own: string) =>
-    source !== "all" && p?.tracks.length ? `Nothing here from ${source === "apple" ? "Apple Music" : "your files"}. Choose All to see the other songs.` : own;
+  // songs there, but all from the source that is hidden now
+  const hidden = (p: Playlist | undefined) => source !== "all" && !!p?.tracks.length;
+  const hiddenText = () => `No song in this list is from ${source === "apple" ? "Apple Music" : "your files"}.`;
+  const showAll = { label: "Show all music", onclick: () => setSource("all") };
   const totalSecs = (ts: Track[]) => ts.reduce((s, t) => s + t.secs, 0);
   // totals read as durations once they pass an hour: "30:55" for a short one, "2 h 10 min" for a library
   const long = (secs: number) => {
@@ -425,8 +453,8 @@
   }}
 />
 
-<div class="app" class:full={nowPlaying}>
-  {#if !nowPlaying}
+<div class="app">
+  {#if !covered}
     <Sidebar
       {view}
       activePlaylistId={pl?.id}
@@ -448,10 +476,8 @@
     <TopStrip bind:this={strip} {source} sources={bothSources()} />
   {/if}
 
-  <main {@attach scroll} class:split={artistsShown && !nowPlaying}>
-    {#if nowPlaying}
-      <NowPlaying onback={() => showNowPlaying(false)} onopen={openFromPlayer} />
-    {:else}
+  <main {@attach scroll} {@attach fadeIn} class:split={artistsShown && !covered}>
+    {#if !covered}
       <DownloadStatus />
 
       {#if view === "settings"}
@@ -465,10 +491,7 @@
           onopen={(kind, t) => openFromPlayer(t, kind === "album" ? "albums" : "artists")}
         />
       {:else if apple.loading && !library.tracks.length}
-        <section class="first-run" role="status">
-          <h1 class="page-title">Loading your music</h1>
-          <p>Plinth reads your Apple Music library.</p>
-        </section>
+        <State busy text="Loading your Apple Music library…" />
       {:else if !hasLibrary}
         <section class="first-run">
           <h1 class="page-title">{apple.enabled ? "No songs yet" : "Add your music"}</h1>
@@ -536,8 +559,8 @@
         <PlaylistPage
           playlist={pl}
           tracks={plTracks}
-          emptyTitle={plTracks.length || !pl.tracks.length ? undefined : "Nothing here from this source"}
-          emptyHint={plTracks.length || !pl.tracks.length ? undefined : emptyText(pl, "")}
+          empty={hidden(pl) ? hiddenText() : undefined}
+          emptyAction={hidden(pl) ? showAll : undefined}
           durationText={long(totalSecs(plTracks))}
           bind:renaming
           onplay={() => playAll(plTracks)}
@@ -570,8 +593,8 @@
           playlist={fav ?? { id: FAVORITES, name: "Favorites", tracks: [] }}
           tracks={favTracks}
           durationText={long(totalSecs(favTracks))}
-          emptyTitle={source !== "all" && fav?.tracks.length ? "Nothing here from this source" : undefined}
-          emptyHint={source !== "all" && fav?.tracks.length ? emptyText(fav, "") : undefined}
+          empty={hidden(fav) ? hiddenText() : undefined}
+          emptyAction={hidden(fav) ? showAll : undefined}
           onplay={() => playAll(favTracks)}
           onshuffle={() => shuffleAll(favTracks)}
           onmenu={(t, i, selected, rows) =>
@@ -607,7 +630,8 @@
         </div>
         <TrackTable
           tracks={visible}
-          empty={query ? "No songs match. Esc clears the search." : "No audio files found in your music folders."}
+          empty={query ? "No song matches your search." : "Your music folders hold no audio files."}
+          emptyAction={query ? { label: "Clear search", onclick: () => go("tracks") } : { label: "Add folder", onclick: () => void pick() }}
           onmenu={menuFor}
           mixedSources={mixed}
           listKey="tracks"
@@ -672,8 +696,8 @@
           rowGap={16}
           colGap={16}
           estRowHeight={120}
-          emptyTitle="No genres found"
-          emptyHint="Songs need a genre tag to show here; the rest are under Songs."
+          empty="No song has a genre tag yet."
+          emptyAction={{ label: "Show songs", onclick: () => go("tracks") }}
           onmenu={([name, ts]) => collectionMenu({ kind: "genre", id: name }, ts.map((t) => t.path))}
         >
           {#snippet tile([name, ts], _, onkey)}
@@ -705,8 +729,7 @@
           items={lists}
           key={(p) => p.id}
           label="Playlists"
-          emptyTitle="No playlists yet"
-          emptyHint="Make one here, or right-click a song."
+          empty="You have no playlists yet."
           emptyAction={{ label: "New playlist", onclick: newPlaylist }}
           onmenu={(p) => collectionMenu({ kind: "playlist", id: p.id }, tracksOf(p).map((t) => t.path))}
         >
@@ -727,11 +750,26 @@
     {/if}
   </main>
 
-  {#if !nowPlaying}
-    {#if shell.panel}<SidePanel tab={shell.panel} />{/if}
+  {#if !covered}
+    {#if shell.panel}
+      <div class="panel-slot" transition:slide={{ x: 24 }}><SidePanel tab={panelTab} /></div>
+    {/if}
     <PlayerBar onopen={openFromPlayer} onnowplaying={() => showNowPlaying(true)} />
   {/if}
 </div>
+
+<!-- over the page: it rises from the player bar and sinks back, while the page is already there behind it -->
+{#if nowPlaying}
+  <div
+    class="np-layer"
+    transition:slide={{ y: 48, duration: 200 }}
+    onintrostart={() => (risen = false)}
+    onintroend={() => (risen = true)}
+    onoutrostart={() => (risen = false)}
+  >
+    <NowPlaying onback={() => showNowPlaying(false)} onopen={openFromPlayer} />
+  </div>
+{/if}
 
 <!-- right-click a track → Edit tags: the menu sets the track, this renders until Save or Cancel -->
 {#if tagEditor.track}
@@ -786,25 +824,26 @@
     grid-column: 2 / -1;
     grid-row: 1;
   }
-  .app > :global(.side-panel) {
+  .panel-slot {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
     grid-column: 3;
     grid-row: 2;
+    min-height: 0;
   }
   .app > :global(.player-bar) {
     grid-column: 1 / -1;
     grid-row: 3;
   }
-  /* Now Playing has its own controls, so it takes the whole window */
-  .app.full {
-    grid-template-rows: minmax(0, 1fr);
-  }
-  /* it draws edge to edge and scrolls inside itself */
-  .app.full main {
-    grid-column: 1 / -1;
-    grid-row: 1;
-    padding: 0;
+  /* Now Playing has its own controls, so it takes the whole window; it draws edge to edge and scrolls inside itself */
+  .np-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
     overflow: hidden;
+    background: var(--ground);
   }
+
   /* the smart marker is a marker, not a button: it keeps the faint tone of a hint */
   :global(svg.smart) {
     flex: none;
@@ -955,9 +994,10 @@
 
   /* a narrow window: the panel lies over the page instead of squeezing it */
   @media (max-width: 1099px) {
-    .app > :global(.side-panel) {
+    .panel-slot {
       grid-column: 2 / -1;
       justify-self: end;
+      max-width: 100%;
       z-index: 15;
       box-shadow: -8px 0 24px light-dark(#0001, #0006);
     }

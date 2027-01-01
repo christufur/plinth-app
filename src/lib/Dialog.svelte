@@ -55,6 +55,18 @@
     color: var(--text);
     box-shadow: 0 12px 32px light-dark(#0002, #0005);
   }
+  /* entry only: closing is instant, so the page is never held up */
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open] {
+      animation: enter 140ms ease-out;
+    }
+    @keyframes enter {
+      from {
+        opacity: 0;
+        transform: scale(0.97);
+      }
+    }
+  }
   dialog::backdrop {
     /* the backdrop sits outside the page's color-scheme, so one tint for both themes */
     background: #0005;
