@@ -10,15 +10,22 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::Track;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use tauri::{AppHandle, Emitter};
 
 /// Prefix identifying an Apple Music library track everywhere in Plinth.
 pub const APPLE_PREFIX: &str = "apple:";
 
+/// Prefix identifying a read-only Apple Music playlist everywhere in Plinth.
+pub const APPLE_PLAYLIST_PREFIX: &str = "apple-pl:";
+
 /// Four-char code for `MusicEMdKSong` (`'kMdS'`).
 pub const MEDIA_KIND_SONG: u32 = u32::from_be_bytes(*b"kMdS");
+
+/// Four-char code for `MusicESpKNone` (`'kNon'`): plain user and smart playlists.
+pub const SPECIAL_KIND_NONE: u32 = u32::from_be_bytes(*b"kNon");
 
 /// Four-char codes for unavailable cloud tracks (`MusicEClS`).
 pub const CLOUD_STATUS_REMOVED: u32 = u32::from_be_bytes(*b"kRem");
@@ -93,6 +100,118 @@ pub fn parse_apple_id(path: &str) -> Option<String> {
 pub fn format_apple_id(persistent_id: &str) -> Option<String> {
     let norm = normalize_persistent_id(persistent_id)?;
     Some(format!("{APPLE_PREFIX}{norm}"))
+}
+
+/// Whether `id` identifies a read-only Apple Music playlist.
+pub fn is_apple_playlist_id(id: &str) -> bool {
+    id.starts_with(APPLE_PLAYLIST_PREFIX)
+}
+
+/// Formats a Music playlist persistent ID into `"apple-pl:<16 upper-case hex>"`.
+pub fn format_apple_playlist_id(persistent_id: &str) -> Option<String> {
+    let norm = normalize_persistent_id(persistent_id)?;
+    Some(format!("{APPLE_PLAYLIST_PREFIX}{norm}"))
+}
+
+/// Validates an `"apple:<16 hex>"` path for `apple_set_favorite`.
+pub fn validate_favorite_path(path: &str) -> Result<String, String> {
+    parse_apple_id(path).ok_or_else(|| "Only Apple Music songs can be favorited in Music.".into())
+}
+
+/// One user or smart playlist returned by `apple_playlists`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ApplePlaylist {
+    pub id: String,
+    pub name: String,
+    pub smart: bool,
+    pub tracks: Vec<String>,
+}
+
+/// Index built during a library read so playlist tracks can resolve cleanly to either
+/// `"apple:<id>"` or a local file path inside Plinth's music folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibraryIndex {
+    pub apple_song_ids: HashSet<String>,
+    pub local_by_pid: HashMap<String, String>,
+    pub local_folder: Option<PathBuf>,
+}
+
+/// Raw fields extracted from one playlist in Music.app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawApplePlaylist {
+    pub persistent_id: String,
+    pub name: Option<String>,
+    pub smart: bool,
+    pub special_kind: u32,
+    pub visible: bool,
+    pub track_ids: Vec<String>,
+}
+
+/// Resolves `file` to a path rooted under `folder` if it lies inside `folder` (accounting for
+/// macOS symlinks such as `/var` vs `/private/var`).
+pub fn resolve_inside_folder(file: &Path, folder: &Path) -> Option<String> {
+    if file.starts_with(folder) {
+        return Some(file.to_string_lossy().into_owned());
+    }
+    if let (Ok(cf), Ok(cd)) = (std::fs::canonicalize(file), std::fs::canonicalize(folder)) {
+        if let Ok(rel) = cf.strip_prefix(&cd) {
+            return Some(folder.join(rel).to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// Maps one raw Music playlist to an [`ApplePlaylist`] using `index`, returning
+/// `(mapped_playlist, unmatched_song_count)`.
+///
+/// Leaves out system playlists, library, folders (`special_kind != 'kNon'`), hidden playlists,
+/// and playlists with zero songs that Plinth can show. Preserves playlist order and duplicates,
+/// mapping local files inside Plinth's folder back to their local file path.
+pub fn map_apple_playlist(
+    raw: RawApplePlaylist,
+    index: &LibraryIndex,
+) -> (Option<ApplePlaylist>, usize) {
+    if raw.special_kind != SPECIAL_KIND_NONE || !raw.visible {
+        return (None, 0);
+    }
+    let Some(id) = format_apple_playlist_id(&raw.persistent_id) else {
+        return (None, 0);
+    };
+    let name = raw
+        .name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Untitled".into());
+
+    let mut tracks = Vec::with_capacity(raw.track_ids.len());
+    let mut unmatched = 0usize;
+    for raw_pid in &raw.track_ids {
+        let Some(pid) = normalize_persistent_id(raw_pid) else {
+            unmatched += 1;
+            continue;
+        };
+        if let Some(local_path) = index.local_by_pid.get(&pid) {
+            tracks.push(local_path.clone());
+        } else if index.apple_song_ids.contains(&pid) {
+            tracks.push(format!("{APPLE_PREFIX}{pid}"));
+        } else {
+            unmatched += 1;
+        }
+    }
+
+    if tracks.is_empty() {
+        return (None, unmatched);
+    }
+
+    (
+        Some(ApplePlaylist {
+            id,
+            name,
+            smart: raw.smart,
+            tracks,
+        }),
+        unmatched,
+    )
 }
 
 /// Raw fields extracted from one row of the Music app's library.
@@ -701,6 +820,15 @@ pub enum Cmd {
         local_folder: Option<std::path::PathBuf>,
         reply: Sender<Result<Vec<String>, String>>,
     },
+    Playlists {
+        local_folder: Option<std::path::PathBuf>,
+        reply: Sender<Result<(Vec<ApplePlaylist>, usize), String>>,
+    },
+    SetFavorite {
+        path: String,
+        on: bool,
+        reply: Sender<Result<(), String>>,
+    },
     CoverArt {
         path: String,
         reply: Sender<Option<Vec<u8>>>,
@@ -793,6 +921,37 @@ impl AppleHandle {
             .map_err(|_| "Apple Music worker stopped.".to_string())?
     }
 
+    /// Reads user and smart playlists from Music on the worker thread.
+    pub async fn playlists(
+        &self,
+        local_folder: Option<std::path::PathBuf>,
+    ) -> Result<Vec<ApplePlaylist>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Playlists {
+            local_folder,
+            reply: tx,
+        });
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Apple Music worker stopped.".to_string())?
+            .map(|(pls, _)| pls)
+    }
+
+    /// Sets `favorited` on one Apple Music track in Music.app.
+    pub async fn set_favorite(&self, path: String, on: bool) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::SetFavorite {
+            path,
+            on,
+            reply: tx,
+        });
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Apple Music worker stopped.".to_string())?
+    }
+
     /// Reads cover art bytes for an `"apple:"` track on the worker thread.
     pub async fn cover_art(&self, path: String) -> Option<Vec<u8>> {
         let (tx, rx) = mpsc::channel();
@@ -861,6 +1020,12 @@ mod stub {
                         let _ = reply.send(Err("not available".into()));
                     }
                     Cmd::Favorites { reply, .. } => {
+                        let _ = reply.send(Err("not available".into()));
+                    }
+                    Cmd::Playlists { reply, .. } => {
+                        let _ = reply.send(Err("not available".into()));
+                    }
+                    Cmd::SetFavorite { reply, .. } => {
                         let _ = reply.send(Err("not available".into()));
                     }
                     Cmd::CoverArt { reply, .. } => {
@@ -1271,7 +1436,7 @@ mod macos {
         None
     }
 
-    fn library_playlist(sb_app: &AnyObject) -> Result<Retained<AnyObject>, BridgeErr> {
+    fn library_source(sb_app: &AnyObject) -> Result<Retained<AnyObject>, BridgeErr> {
         let sources: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![sb_app, sources] };
         let Some(sources) = sources else {
             check_last_error(sb_app)?;
@@ -1291,7 +1456,11 @@ mod macos {
                 break;
             }
         }
-        let src = chosen.unwrap_or_else(|| sources.objectAtIndex(0));
+        Ok(chosen.unwrap_or_else(|| sources.objectAtIndex(0)))
+    }
+
+    fn library_playlist(sb_app: &AnyObject) -> Result<Retained<AnyObject>, BridgeErr> {
+        let src = library_source(sb_app)?;
         let lib_playlists: Option<Retained<NSArray<AnyObject>>> =
             unsafe { msg_send![&*src, libraryPlaylists] };
         let Some(lib_playlists) = lib_playlists else {
@@ -1339,21 +1508,26 @@ mod macos {
     fn read_library(
         sb_app: &AnyObject,
         local_folder: Option<&Path>,
-    ) -> Result<Vec<Track>, BridgeErr> {
+    ) -> Result<(Vec<Track>, LibraryIndex), BridgeErr> {
+        let mut index = LibraryIndex {
+            apple_song_ids: HashSet::new(),
+            local_by_pid: HashMap::new(),
+            local_folder: local_folder.map(Path::to_path_buf),
+        };
         let lib_pl = library_playlist(sb_app)?;
         let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
         let Some(tracks) = tracks else {
             check_last_error(sb_app)?;
-            return Ok(Vec::new());
+            return Ok((Vec::new(), index));
         };
         let Some(ids) = bulk_column(&tracks, sel!(persistentID)) else {
             check_last_error(sb_app)?;
-            return Ok(Vec::new());
+            return Ok((Vec::new(), index));
         };
         let count = ids.count();
         if count == 0 {
             check_last_error(sb_app)?;
-            return Ok(Vec::new());
+            return Ok((Vec::new(), index));
         }
 
         let names = bulk_column(&tracks, sel!(name));
@@ -1387,6 +1561,18 @@ mod macos {
             };
             let norm_pid = normalize_persistent_id(&pid);
             let location = norm_pid.as_ref().and_then(|k| locations.get(k).cloned());
+            let media_kind = at(&media_kinds, i)
+                .and_then(|o| obj_to_u32(&o))
+                .unwrap_or(0);
+            if media_kind == MEDIA_KIND_SONG {
+                if let (Some(norm), Some(folder), Some(loc)) =
+                    (norm_pid.as_ref(), local_folder, location.as_deref())
+                {
+                    if let Some(resolved) = resolve_inside_folder(Path::new(loc), folder) {
+                        index.local_by_pid.insert(norm.clone(), resolved);
+                    }
+                }
+            }
             let row = RawAppleRow {
                 persistent_id: pid,
                 title: at(&names, i).and_then(|o| obj_to_string(&o)),
@@ -1401,16 +1587,158 @@ mod macos {
                     .and_then(|o| obj_to_f64(&o))
                     .unwrap_or(0.0),
                 added: at(&dates_added, i).and_then(|o| obj_to_unix_secs(&o)),
-                media_kind: at(&media_kinds, i)
-                    .and_then(|o| obj_to_u32(&o))
-                    .unwrap_or(0),
+                media_kind,
                 location,
             };
             if let Some(track) = map_apple_row(row, local_folder) {
+                if let Some(norm) = norm_pid {
+                    index.apple_song_ids.insert(norm);
+                }
                 out.push(track);
             }
         }
-        Ok(out)
+        Ok((out, index))
+    }
+
+    fn read_library_index(
+        sb_app: &AnyObject,
+        local_folder: Option<&Path>,
+    ) -> Result<LibraryIndex, BridgeErr> {
+        let mut index = LibraryIndex {
+            apple_song_ids: HashSet::new(),
+            local_by_pid: HashMap::new(),
+            local_folder: local_folder.map(Path::to_path_buf),
+        };
+        let lib_pl = library_playlist(sb_app)?;
+        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
+        let Some(tracks) = tracks else {
+            check_last_error(sb_app)?;
+            return Ok(index);
+        };
+        let Some(ids) = bulk_column(&tracks, sel!(persistentID)) else {
+            check_last_error(sb_app)?;
+            return Ok(index);
+        };
+        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        let locations = if local_folder.is_some() {
+            file_track_locations(&lib_pl)
+        } else {
+            HashMap::new()
+        };
+        for i in 0..ids.count() {
+            let mk = media_kinds
+                .as_ref()
+                .filter(|a| i < a.count())
+                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
+                .unwrap_or(0);
+            if mk != MEDIA_KIND_SONG {
+                continue;
+            }
+            let Some(norm) = obj_to_string(&ids.objectAtIndex(i)).and_then(|s| normalize_persistent_id(&s)) else {
+                continue;
+            };
+            if let (Some(folder), Some(loc)) = (local_folder, locations.get(&norm)) {
+                if let Some(resolved) = resolve_inside_folder(Path::new(loc), folder) {
+                    index.local_by_pid.insert(norm, resolved);
+                    continue;
+                }
+            }
+            index.apple_song_ids.insert(norm);
+        }
+        Ok(index)
+    }
+
+    fn read_playlists(
+        sb_app: &AnyObject,
+        index: &LibraryIndex,
+    ) -> Result<(Vec<ApplePlaylist>, usize), BridgeErr> {
+        let src = library_source(sb_app)?;
+        let user_pls: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*src, userPlaylists] };
+        let Some(user_pls) = user_pls else {
+            check_last_error(sb_app)?;
+            return Ok((Vec::new(), 0));
+        };
+        let user_pls_obj: &AnyObject = user_pls.as_ref();
+        let Some(ids) = bulk_column(user_pls_obj, sel!(persistentID)) else {
+            check_last_error(sb_app)?;
+            return Ok((Vec::new(), 0));
+        };
+        let count = ids.count();
+        if count == 0 {
+            check_last_error(sb_app)?;
+            return Ok((Vec::new(), 0));
+        }
+
+        let names = bulk_column(user_pls_obj, sel!(name));
+        let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
+        let visibles = bulk_column(user_pls_obj, sel!(visible));
+        let smarts = bulk_column(user_pls_obj, sel!(smart));
+
+        let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
+            col.as_ref()
+                .filter(|a| idx < a.count())
+                .map(|a| a.objectAtIndex(idx))
+        };
+
+        let mut out = Vec::new();
+        let mut total_unmatched = 0usize;
+
+        for i in 0..count {
+            let special_kind = at(&special_kinds, i)
+                .and_then(|o| obj_to_u32(&o))
+                .unwrap_or(0);
+            let visible = at(&visibles, i).is_some_and(|o| obj_to_bool(&o));
+            if special_kind != SPECIAL_KIND_NONE || !visible {
+                continue;
+            }
+            let Some(pid) = obj_to_string(&ids.objectAtIndex(i)) else {
+                continue;
+            };
+            let name = at(&names, i).and_then(|o| obj_to_string(&o));
+            let smart = at(&smarts, i).is_some_and(|o| obj_to_bool(&o));
+
+            // One bulk read of persistentID per eligible playlist.
+            let pl = user_pls.objectAtIndex(i);
+            let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*pl, tracks] };
+            let mut track_ids = Vec::new();
+            if let Some(tracks) = tracks {
+                if let Some(tpids) = bulk_column(&tracks, sel!(persistentID)) {
+                    let n = tpids.count();
+                    track_ids.reserve(n);
+                    for k in 0..n {
+                        if let Some(s) = obj_to_string(&tpids.objectAtIndex(k)) {
+                            track_ids.push(s);
+                        }
+                    }
+                }
+            }
+
+            let raw = RawApplePlaylist {
+                persistent_id: pid,
+                name,
+                smart,
+                special_kind,
+                visible,
+                track_ids,
+            };
+            let (mapped, unmatched) = map_apple_playlist(raw, index);
+            total_unmatched += unmatched;
+            if let Some(playlist) = mapped {
+                out.push(playlist);
+            }
+        }
+        Ok((out, total_unmatched))
+    }
+
+    fn set_track_favorite(
+        sb_app: &AnyObject,
+        persistent_id: &str,
+        on: bool,
+    ) -> Result<(), BridgeErr> {
+        let track = find_track(sb_app, persistent_id)?;
+        let _: () = unsafe { msg_send![&*track, setFavorited: Bool::new(on)] };
+        check_last_error(sb_app)
     }
 
     fn read_favorites(
@@ -1603,6 +1931,7 @@ mod macos {
         emit: F,
         sm: AppleStateMachine,
         sb_app: Option<Retained<AnyObject>>,
+        library_index: Option<LibraryIndex>,
         epoch: Instant,
         launched_at: Option<Instant>,
         hid_on_launch: bool,
@@ -1619,6 +1948,7 @@ mod macos {
                 emit,
                 sm: AppleStateMachine::new(),
                 sb_app: None,
+                library_index: None,
                 epoch: now,
                 launched_at: None,
                 hid_on_launch: false,
@@ -1848,6 +2178,10 @@ mod macos {
                     let res = self
                         .ensure_ready(false)
                         .and_then(|app| read_library(&app, local_folder.as_deref()))
+                        .map(|(tracks, idx)| {
+                            self.library_index = Some(idx);
+                            tracks
+                        })
                         .map_err(|e| e.message());
                     let _ = reply.send(res);
                 }
@@ -1859,6 +2193,37 @@ mod macos {
                         .ensure_ready(false)
                         .and_then(|app| read_favorites(&app, local_folder.as_deref()))
                         .map_err(|e| e.message());
+                    let _ = reply.send(res);
+                }
+                Cmd::Playlists {
+                    local_folder,
+                    reply,
+                } => {
+                    let res = self
+                        .ensure_ready(false)
+                        .and_then(|app| {
+                            let use_cached = self
+                                .library_index
+                                .as_ref()
+                                .is_some_and(|idx| idx.local_folder == local_folder);
+                            if !use_cached {
+                                let idx = read_library_index(&app, local_folder.as_deref())?;
+                                self.library_index = Some(idx);
+                            }
+                            let idx = self.library_index.as_ref().unwrap();
+                            read_playlists(&app, idx)
+                        })
+                        .map_err(|e| e.message());
+                    let _ = reply.send(res);
+                }
+                Cmd::SetFavorite { path, on, reply } => {
+                    let res = match validate_favorite_path(&path) {
+                        Ok(pid) => self
+                            .ensure_ready(false)
+                            .and_then(|app| set_track_favorite(&app, &pid, on))
+                            .map_err(|e| e.message()),
+                        Err(msg) => Err(msg),
+                    };
                     let _ = reply.send(res);
                 }
                 Cmd::CoverArt { path, reply } => {
@@ -2553,6 +2918,107 @@ mod tests {
         assert!(!sm.should_poll());
     }
 
+    #[test]
+    fn maps_apple_playlists_filters_system_and_folders_keeps_duplicates_and_maps_local_files() {
+        let mut index = LibraryIndex::default();
+        index.apple_song_ids.insert(ID_A.into());
+        index.apple_song_ids.insert(ID_B.into());
+        index
+            .local_by_pid
+            .insert(ID_C.into(), "/Users/me/Music/Plinth/local.m4a".into());
+
+        // Plain user playlist: preserves order, keeps duplicates, maps local file inside Plinth
+        // folder back to its local path, and skips/counts unmatched songs.
+        let (pl, unmatched) = map_apple_playlist(
+            RawApplePlaylist {
+                persistent_id: "aaaabbbbccccdddd".into(),
+                name: Some("  Road Mix  ".into()),
+                smart: false,
+                special_kind: SPECIAL_KIND_NONE,
+                visible: true,
+                track_ids: vec![
+                    ID_A.to_lowercase(),
+                    ID_C.into(),
+                    ID_A.into(),
+                    "FFFFFFFFFFFFFFFF".into(),
+                    ID_B.into(),
+                ],
+            },
+            &index,
+        );
+        let pl = pl.expect("expected mapped user playlist");
+        assert_eq!(pl.id, "apple-pl:AAAABBBBCCCCDDDD");
+        assert_eq!(pl.name, "Road Mix");
+        assert!(!pl.smart);
+        assert_eq!(
+            pl.tracks,
+            vec![
+                format!("apple:{ID_A}"),
+                "/Users/me/Music/Plinth/local.m4a".to_string(),
+                format!("apple:{ID_A}"),
+                format!("apple:{ID_B}"),
+            ]
+        );
+        assert_eq!(unmatched, 1);
+
+        // Smart playlist is kept with smart = true.
+        let (smart_pl, u_smart) = map_apple_playlist(
+            RawApplePlaylist {
+                persistent_id: "1234123412341234".into(),
+                name: Some("Smart List".into()),
+                smart: true,
+                special_kind: SPECIAL_KIND_NONE,
+                visible: true,
+                track_ids: vec![ID_B.into()],
+            },
+            &index,
+        );
+        assert_eq!(u_smart, 0);
+        assert!(smart_pl.unwrap().smart);
+
+        // Library, system playlists, folders, hidden playlists, and empty showable playlists are left out.
+        for (sk, vis, tids) in [
+            (u32::from_be_bytes(*b"kSpL"), true, vec![ID_A.into()]), // Library
+            (u32::from_be_bytes(*b"kSpZ"), true, vec![ID_A.into()]), // Music system playlist
+            (u32::from_be_bytes(*b"kSpF"), true, vec![ID_A.into()]), // Folder
+            (u32::from_be_bytes(*b"kSpG"), true, vec![ID_A.into()]), // Genius
+            (u32::from_be_bytes(*b"kSpM"), true, vec![ID_A.into()]), // Purchased
+            (SPECIAL_KIND_NONE, false, vec![ID_A.into()]),           // Hidden
+            (SPECIAL_KIND_NONE, true, vec!["FFFFFFFFFFFFFFFF".into()]), // Zero showable songs
+        ] {
+            let (out, _) = map_apple_playlist(
+                RawApplePlaylist {
+                    persistent_id: "0000111122223333".into(),
+                    name: Some("Ignored".into()),
+                    smart: false,
+                    special_kind: sk,
+                    visible: vis,
+                    track_ids: tids,
+                },
+                &index,
+            );
+            assert!(out.is_none());
+        }
+    }
+
+    #[test]
+    fn validates_apple_favorite_paths_and_playlist_ids() {
+        assert!(is_apple_playlist_id("apple-pl:0123456789ABCDEF"));
+        assert!(!is_apple_playlist_id("favorites"));
+        assert_eq!(
+            format_apple_playlist_id(" 0123456789abcdef "),
+            Some("apple-pl:0123456789ABCDEF".into())
+        );
+        assert_eq!(format_apple_playlist_id("short"), None);
+
+        assert_eq!(
+            validate_favorite_path("apple:0123456789abcdef"),
+            Ok("0123456789ABCDEF".into())
+        );
+        assert!(validate_favorite_path("/music/song.flac").is_err());
+        assert!(validate_favorite_path("apple:bad").is_err());
+    }
+
     /// Live Music.app smoke test (never prints track/artist names, restores volume).
     /// Run manually with: `cargo test -j2 -- --ignored live_apple_engine --nocapture`
     #[cfg(target_os = "macos")]
@@ -3105,5 +3571,48 @@ mod tests {
         apple.send(Cmd::Pause { gen: 3 });
         std::thread::sleep(Duration::from_millis(250));
         let _ = std::fs::remove_dir_all(&local_dir);
+    }
+
+    /// Read-only live test for Apple Music playlists: logs ONLY numbers (no playlist or song names)
+    /// and never modifies the Music library or favorites.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app (read-only)"]
+    fn live_apple_playlists() {
+        use std::time::{Duration, Instant};
+
+        let apple = macos::spawn_with_emitter(|_| {});
+
+        let t_lib = Instant::now();
+        let (ltx, lrx) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: None,
+            reply: ltx,
+        });
+        let lib = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let lib_ms = t_lib.elapsed().as_millis();
+
+        let t_pl = Instant::now();
+        let (ptx, prx) = mpsc::channel();
+        apple.send(Cmd::Playlists {
+            local_folder: None,
+            reply: ptx,
+        });
+        let (pls, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let pl_ms = t_pl.elapsed().as_millis();
+
+        let smart_count = pls.iter().filter(|p| p.smart).count();
+        let matched_songs: usize = pls.iter().map(|p| p.tracks.len()).sum();
+        println!(
+            "live_apple_playlists: library={} songs ({}ms), playlists={} (smart={}), matched_songs={}, unmatched_songs={}, playlists_time={}ms",
+            lib.len(),
+            lib_ms,
+            pls.len(),
+            smart_count,
+            matched_songs,
+            unmatched,
+            pl_ms
+        );
+        assert!(pls.iter().all(|p| is_apple_playlist_id(&p.id) && !p.tracks.is_empty()));
     }
 }

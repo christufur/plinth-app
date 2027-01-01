@@ -1,9 +1,9 @@
 import { Menu } from "@tauri-apps/api/menu";
-import { playlists, FAVORITES, add, addTracks, removeTrack } from "$lib/playlists.svelte";
+import { playlists, FAVORITES, add, addTracks, removeTrack, toggleFavorite } from "$lib/playlists.svelte";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
-import { isApplePath } from "$lib/apple.svelte";
+import { isApplePath, isApplePlaylistId } from "$lib/apple.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
@@ -12,9 +12,8 @@ type Opts = {
   onnew?: (id: string) => void;
 };
 
-// smart playlists fill themselves from their rules, so a track can neither be added to one nor removed from it;
-// Favorites is filled with the heart
-const addsTracks = (p: { id: string; rules?: unknown }) => !p.rules && p.id !== FAVORITES;
+// smart playlists fill themselves from their rules, Favorites is filled with the heart, and Apple's own are read-only
+const addsTracks = (p: { id: string; rules?: unknown }) => !p.rules && p.id !== FAVORITES && !isApplePlaylistId(p.id);
 
 // native menu: keyboard and screen-reader support come with it
 export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
@@ -40,7 +39,11 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
           },
         ],
       },
-      ...(from ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }] : []),
+      ...(from?.id === FAVORITES
+        ? [{ text: "Remove from Favorites", action: () => toggleFavorite(path) }]
+        : from && !isApplePlaylistId(from.id)
+          ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }]
+          : []),
       ...(!isApplePath(path) ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(path) }] : []),
     ],
   });

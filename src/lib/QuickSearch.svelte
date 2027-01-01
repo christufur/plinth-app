@@ -40,7 +40,7 @@
   import Dialog from "$lib/Dialog.svelte";
   import Cover from "$lib/Cover.svelte";
   import { addToQueue, clearQueue, cycleRepeat, next, play, player, prev, toggle, toggleMute, toggleShuffle } from "$lib/player.svelte";
-  import { playlists, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
+  import { allPlaylists, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks } from "$lib/smart";
   import { history } from "$lib/history.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
@@ -153,7 +153,7 @@
     const songs = rank(index.songs, query, 7, playsOf);
     const albums = rank(index.albums, query, 5, (a) => totalPlays(a.tracks));
     const artists = rank(index.artists, query, 4, (a) => totalPlays(a[1]));
-    const lists = rank(playlists.playlists.filter((p) => p.id !== FAVORITES).map((p) => entry(p, p.name)), query, 4);
+    const lists = rank(allPlaylists().filter((p) => p.id !== FAVORITES).map((p) => entry(p, p.name)), query, 4);
     const cmds = rank(commands.map((c) => entry(c, c.label, c.words)), query, 6);
     const groups: [string, { score: number; row: Row }[], number][] = [
       ["Songs", songs.map((h) => ({ score: h.score, row: songRow(h.item) })), 6],

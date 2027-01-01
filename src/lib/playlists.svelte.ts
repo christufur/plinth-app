@@ -1,6 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { SmartRules } from "./smart";
 import { mergeImportedPlaylists, type PlaylistImportItem } from "./import";
+import {
+  apple,
+  isApplePath,
+  isApplePlaylistId,
+  setAppleFavoriteLocal,
+} from "$lib/apple.svelte";
+import {
+  buildAllPlaylists,
+  isMergedFavorite,
+  mergeFavoriteTracks,
+  stripReadOnlyPlaylists,
+  updateFavoriteList,
+} from "$lib/apple";
 
 export type Playlist = {
   id: string;
@@ -8,6 +21,8 @@ export type Playlist = {
   tracks: string[];
   // set = smart: its tracks come from the rules, not from `tracks`
   rules?: SmartRules;
+  // set = read-only Apple Music playlist (never saved to playlists.json)
+  readonly?: boolean;
 };
 
 // error lives inside the object: a module can't export a $state it reassigns
@@ -21,7 +36,7 @@ let loaded = false;
 
 async function load() {
   try {
-    playlists.playlists = await invoke<Playlist[]>("load_playlists");
+    playlists.playlists = stripReadOnlyPlaylists(await invoke<Playlist[]>("load_playlists"));
     loaded = true;
   } catch (e) {
     // damaged file: show it, keep saving disabled
@@ -31,12 +46,13 @@ async function load() {
 load();
 
 function save() {
-  invoke("save_playlists", { playlists: playlists.playlists }).catch((e) => (playlists.error = String(e)));
+  const own = stripReadOnlyPlaylists(playlists.playlists);
+  invoke("save_playlists", { playlists: own }).catch((e) => (playlists.error = String(e)));
 }
 
 // replace one playlist with a changed copy, then save
 function edit(id: string, change: (p: Playlist) => Playlist) {
-  if (!loaded) return;
+  if (!loaded || isApplePlaylistId(id)) return;
   playlists.playlists = playlists.playlists.map((p) => (p.id === id ? change(p) : p));
   save();
 }
@@ -53,25 +69,64 @@ export function add(name = `New playlist ${playlists.playlists.length + 1}`): st
 // fixed id, so the heart always finds the same playlist
 export const FAVORITES = "favorites";
 
-export const isFavorite = (path: string | null) =>
-  !!path && !!playlists.playlists.find((p) => p.id === FAVORITES)?.tracks.includes(path);
+const plinthFavoriteTracks = () =>
+  playlists.playlists.find((p) => p.id === FAVORITES)?.tracks ?? [];
 
-// the heart in the player bar; makes the Favorites playlist the first time (or again if deleted)
-export function toggleFavorite(path: string) {
-  if (!loaded) return;
-  if (!playlists.playlists.some((p) => p.id === FAVORITES)) {
+export const isFavorite = (path: string | null) =>
+  isMergedFavorite(path, plinthFavoriteTracks(), apple.favorites);
+
+function setPlinthFavorite(path: string, on: boolean, removeIfEmpty = false) {
+  const existing = playlists.playlists.find((p) => p.id === FAVORITES);
+  if (!existing) {
+    if (!on) return;
     playlists.playlists.push({ id: FAVORITES, name: "Favorites", tracks: [path] });
     save();
     return;
   }
-  edit(FAVORITES, (p) => ({
-    ...p,
-    tracks: p.tracks.includes(path) ? p.tracks.filter((t) => t !== path) : [...p.tracks, path],
-  }));
+  const nextTracks = updateFavoriteList(existing.tracks, path, on);
+  if (removeIfEmpty && nextTracks.length === 0) {
+    playlists.playlists = playlists.playlists.filter((p) => p.id !== FAVORITES);
+    save();
+    return;
+  }
+  edit(FAVORITES, (p) => ({ ...p, tracks: nextTracks }));
 }
 
-// the tracks the heart has on; a smart "favorite" rule reads this
-export const favorites = () => new Set(playlists.playlists.find((p) => p.id === FAVORITES)?.tracks ?? []);
+// the heart in the player bar; makes the Favorites playlist the first time (or again if deleted).
+// For an Apple Music song, updates both Plinth and Music optimistically and rolls back on refusal.
+export function toggleFavorite(path: string) {
+  if (!loaded) return;
+  const nextOn = !isFavorite(path);
+  if (!isApplePath(path)) {
+    setPlinthFavorite(path, nextOn);
+    return;
+  }
+
+  const favPlaylist = playlists.playlists.find((p) => p.id === FAVORITES);
+  const hadFavPlaylist = !!favPlaylist;
+  const wasInPlinth = !!favPlaylist?.tracks.includes(path);
+  const wasInApple = apple.favorites.includes(path);
+
+  playlists.error = null;
+  setPlinthFavorite(path, nextOn);
+  setAppleFavoriteLocal(path, nextOn);
+
+  void invoke("apple_set_favorite", { path, on: nextOn }).catch((e) => {
+    setAppleFavoriteLocal(path, wasInApple);
+    setPlinthFavorite(path, wasInPlinth, !hadFavPlaylist);
+    playlists.error = `Couldn’t ${nextOn ? "add" : "remove"} Apple Music favorite: ${String(e)}`;
+  });
+}
+
+// the tracks the heart has on (Plinth's hearts first, then Apple favourites not in it yet);
+// a smart "favorite" rule reads this without copying Apple favourites into playlists.json
+export const favorites = () => new Set(mergeFavoriteTracks(plinthFavoriteTracks(), apple.favorites));
+
+// Plinth's own playlists (with Apple favourites merged into the Favorites list view) followed by
+// read-only Apple Music playlists (`id: "apple-pl:<persistent id>"`, `readonly: true`)
+export function allPlaylists(): Playlist[] {
+  return buildAllPlaylists(playlists.playlists, apple.playlists, apple.favorites, FAVORITES);
+}
 
 // a smart playlist keeps its rules, not its tracks: its `tracks` stays empty and the view computes them
 export function addSmart(name: string, rules: SmartRules): string | null {
@@ -83,22 +138,24 @@ export function addSmart(name: string, rules: SmartRules): string | null {
 }
 
 export function setRules(id: string, name: string, rules: SmartRules) {
+  if (isApplePlaylistId(id)) return;
   edit(id, (p) => ({ ...p, name, rules }));
 }
 
 export function remove(id: string) {
-  if (!loaded) return;
+  if (!loaded || isApplePlaylistId(id)) return;
   playlists.playlists = playlists.playlists.filter((p) => p.id !== id);
   save();
 }
 
 export function rename(id: string, name: string) {
+  if (isApplePlaylistId(id)) return;
   edit(id, (p) => ({ ...p, name }));
 }
 
 // moves a whole playlist in the sidebar list
 export function move(id: string, to: number) {
-  if (!loaded) return;
+  if (!loaded || isApplePlaylistId(id)) return;
   const playlist = playlists.playlists.find((p) => p.id === id);
   if (!playlist) return;
   playlists.playlists = playlists.playlists.filter((p) => p.id !== id);
@@ -107,15 +164,18 @@ export function move(id: string, to: number) {
 }
 
 export function addTracks(id: string, paths: string[]) {
+  if (isApplePlaylistId(id)) return;
   edit(id, (p) => ({ ...p, tracks: [...p.tracks, ...paths] }));
 }
 
 // by row index, not path: the same song can be in a playlist twice
 export function removeTrack(id: string, index: number) {
+  if (isApplePlaylistId(id)) return;
   edit(id, (p) => ({ ...p, tracks: p.tracks.filter((_, i) => i !== index) }));
 }
 
 export function moveTrack(id: string, from: number, to: number) {
+  if (isApplePlaylistId(id)) return;
   edit(id, (p) => {
     const tracks = [...p.tracks];
     tracks.splice(to, 0, ...tracks.splice(from, 1));
@@ -126,10 +186,11 @@ export function moveTrack(id: string, from: number, to: number) {
 // creates or updates all imported playlists in one save; liked songs join Favorites without duplicates
 export function importPlaylists(list: PlaylistImportItem[]): string | null {
   if (!loaded || list.length === 0) return null;
-  const merged = mergeImportedPlaylists(playlists.playlists, list, FAVORITES, () => crypto.randomUUID());
+  const own = stripReadOnlyPlaylists(playlists.playlists);
+  const merged = mergeImportedPlaylists(own, list, FAVORITES, () => crypto.randomUUID());
   if (merged.changed) {
-    playlists.playlists = merged.playlists;
+    playlists.playlists = stripReadOnlyPlaylists(merged.playlists);
     save();
   }
-  return merged.firstId;
+  return merged.firstId && !isApplePlaylistId(merged.firstId) ? merged.firstId : null;
 }

@@ -1,6 +1,17 @@
 // @ts-expect-error bun's built-in test module; run with `bun test` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { APPLE_REFRESH_MS, isApplePath, mergeTracks, shouldRefreshOnFocus } from "./apple";
+import {
+  APPLE_REFRESH_MS,
+  buildAllPlaylists,
+  isApplePath,
+  isApplePlaylistId,
+  isMergedFavorite,
+  mergeFavoriteTracks,
+  mergeTracks,
+  shouldRefreshOnFocus,
+  stripReadOnlyPlaylists,
+  updateFavoriteList,
+} from "./apple";
 import type { Track } from "./library.svelte";
 
 function makeTrack(overrides: Partial<Track> & { path: string; title: string }): Track {
@@ -76,5 +87,73 @@ describe("apple helpers", () => {
     // A failed Apple load passes no new apple rows and must never empty the local list.
     expect(mergeTracks(local, [])).toHaveLength(1);
     expect(mergeTracks(local, [])[0].path).toBe("/music/local.flac");
+  });
+
+  test("mergeFavoriteTracks puts Plinth hearts first then new Apple favourites without duplicates", () => {
+    const plinth = ["/music/a.flac", "apple:0123456789ABCDEF", "/music/b.flac"];
+    const appleFavs = ["apple:0123456789ABCDEF", "apple:FEDCBA9876543210", "apple:FEDCBA9876543210"];
+    const merged = mergeFavoriteTracks(plinth, appleFavs);
+    expect(merged).toEqual([
+      "/music/a.flac",
+      "apple:0123456789ABCDEF",
+      "/music/b.flac",
+      "apple:FEDCBA9876543210",
+    ]);
+    // Inputs remain untouched so nothing is copied into playlists.json.
+    expect(plinth).toHaveLength(3);
+    expect(appleFavs).toHaveLength(3);
+  });
+
+  test("isMergedFavorite checks Plinth hearts and Apple Music favourites", () => {
+    const plinth = ["/music/local.flac", "apple:0123456789ABCDEF"];
+    const appleFavs = ["apple:FEDCBA9876543210"];
+    expect(isMergedFavorite("/music/local.flac", plinth, appleFavs)).toBe(true);
+    expect(isMergedFavorite("apple:0123456789ABCDEF", plinth, appleFavs)).toBe(true);
+    expect(isMergedFavorite("apple:FEDCBA9876543210", plinth, appleFavs)).toBe(true);
+    expect(isMergedFavorite("apple:1111222233334444", plinth, appleFavs)).toBe(false);
+    expect(isMergedFavorite(null, plinth, appleFavs)).toBe(false);
+  });
+
+  test("buildAllPlaylists merges Favorites view and appends readonly Apple playlists", () => {
+    const own = [
+      { id: "favorites", name: "Favorites", tracks: ["/music/a.flac"] },
+      { id: "u1", name: "My Mix", tracks: ["/music/b.flac"] },
+    ];
+    const applePls = [
+      {
+        id: "apple-pl:AAAABBBBCCCCDDDD",
+        name: "Apple Mix",
+        smart: false,
+        tracks: ["apple:0123456789ABCDEF", "/music/a.flac"],
+      },
+    ];
+    const appleFavs = ["apple:0123456789ABCDEF"];
+
+    const combined = buildAllPlaylists(own, applePls, appleFavs);
+    expect(combined.map((p) => p.id)).toEqual(["favorites", "u1", "apple-pl:AAAABBBBCCCCDDDD"]);
+    expect(combined[0].tracks).toEqual(["/music/a.flac", "apple:0123456789ABCDEF"]);
+    expect(combined[0].readonly).toBeUndefined();
+    expect(combined[2].readonly).toBe(true);
+    expect(combined[2].tracks).toEqual(["apple:0123456789ABCDEF", "/music/a.flac"]);
+    // Original Plinth Favorites playlist is never mutated.
+    expect(own[0].tracks).toEqual(["/music/a.flac"]);
+
+    // When Plinth has no Favorites list yet, Apple favourites still surface a Favorites view.
+    const noFavYet = buildAllPlaylists([{ id: "u1", name: "My Mix", tracks: [] }], applePls, appleFavs);
+    expect(noFavYet.map((p) => p.id)).toEqual(["u1", "favorites", "apple-pl:AAAABBBBCCCCDDDD"]);
+    expect(noFavYet[1].tracks).toEqual(["apple:0123456789ABCDEF"]);
+
+    // stripReadOnlyPlaylists keeps apple-pl: out of playlists.json.
+    expect(isApplePlaylistId("apple-pl:AAAABBBBCCCCDDDD")).toBe(true);
+    expect(stripReadOnlyPlaylists(combined).map((p) => p.id)).toEqual(["favorites", "u1"]);
+  });
+
+  test("updateFavoriteList supports optimistic toggle and clean rollback", () => {
+    const start = ["/music/a.flac"];
+    const added = updateFavoriteList(start, "apple:0123456789ABCDEF", true);
+    expect(added).toEqual(["/music/a.flac", "apple:0123456789ABCDEF"]);
+    expect(updateFavoriteList(added, "apple:0123456789ABCDEF", true)).toEqual(added);
+    const rolledBack = updateFavoriteList(added, "apple:0123456789ABCDEF", false);
+    expect(rolledBack).toEqual(["/music/a.flac"]);
   });
 });

@@ -9,7 +9,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import { player, play, toggle, seek, setVolume, next, prev, toggleMute, toggleShuffle, cycleRepeat, fmt } from "$lib/player.svelte";
   import { library, pick, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
-  import { playlists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
+  import { playlists, allPlaylists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { history } from "$lib/history.svelte";
   import { ALBUM_SORTS, buildAlbums, parseAlbumSort, sortAlbums, type AlbumSort } from "$lib/albums";
@@ -129,10 +129,12 @@
   };
   const albumCount = (ts: Track[]) => new Set(ts.map(albumKey).filter(Boolean)).size;
   // Favorites has its own row and page, so it is not among the playlists
-  let lists = $derived(playlists.playlists.filter((p) => p.id !== FAVORITES));
-  let fav = $derived(playlists.playlists.find((p) => p.id === FAVORITES));
+  // Plinth's own, then the read-only ones from Apple Music
+  let all = $derived(allPlaylists());
+  let lists = $derived(all.filter((p) => p.id !== FAVORITES));
+  let fav = $derived(all.find((p) => p.id === FAVORITES));
   let favTracks = $derived(view === "favorites" && fav ? tracksOf(fav) : []);
-  let pl = $derived(sel?.kind === "playlist" ? playlists.playlists.find((p) => p.id === sel!.v) : undefined);
+  let pl = $derived(sel?.kind === "playlist" ? all.find((p) => p.id === sel!.v) : undefined);
   let plTracks = $derived(pl ? tracksOf(pl) : []);
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
@@ -178,7 +180,7 @@
         const ts = byArtist.get(pin.id);
         if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
       } else {
-        const p = playlists.playlists.find((x) => x.id === pin.id);
+        const p = all.find((x) => x.id === pin.id);
         if (p) items.push({ key, pin, kind: pin.kind, label: p.name, cover: coverPathOf(p), paths: () => tracksOf(p).map((t) => t.path) });
       }
     }
@@ -445,7 +447,7 @@
           oneditrules={() => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
           ondelete={deletePlaylist}
           onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
-          onmove={smart ? undefined : (from, to) => moveTrack(id, from, to)}
+          onmove={smart || pl.readonly ? undefined : (from, to) => moveTrack(id, from, to)}
         />
       {:else if view === "home"}
         <Home

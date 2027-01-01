@@ -2,7 +2,7 @@
 // through these functions only, so every step lands in the history
 import { tick } from "svelte";
 import { albumKey, artistOf, library } from "$lib/library.svelte";
-import { FAVORITES, playlists } from "$lib/playlists.svelte";
+import { FAVORITES, allPlaylists } from "$lib/playlists.svelte";
 import type { Source } from "$lib/source";
 import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
 
@@ -102,7 +102,7 @@ let names = $derived({
 });
 // a deleted playlist, or an album or artist that left the library, is skipped
 const exists = ({ sel }: Place) =>
-  !sel || (sel.kind === "playlist" ? playlists.playlists.some((p) => p.id === sel.v) : names[sel.kind].has(sel.v));
+  !sel || (sel.kind === "playlist" ? allPlaylists().some((p) => p.id === sel.v) : names[sel.kind].has(sel.v));
 
 export const canBack = () => nav.nowPlaying || !!step(trail, -1, exists);
 export const canForward = () => !nav.nowPlaying && !!step(trail, 1, exists);
