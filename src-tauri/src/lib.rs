@@ -48,6 +48,7 @@ mod online;
 mod player;
 mod replaygain;
 mod spectrum;
+mod thumbs;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -896,39 +897,89 @@ fn cached(cache_file: &Path, roots: &[PathBuf]) -> Vec<Track> {
     out
 }
 
+/// The key of an Apple Music song's small cover: one for the whole album, so that a playlist asks the
+/// Music app once per album and not once per song.
+fn apple_cover_key(t: &Track) -> String {
+    match t.album.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(album) => format!("apple-album:{}\0{album}", t.album_artist.as_deref().or(t.artist.as_deref()).unwrap_or_default()),
+        None => t.path.clone(),
+    }
+}
+
 /// **Command.** A track's cover art as a `data:` URL, from local sources only; never the network.
 ///
-/// It tries, in order: the picture embedded in the file (see [`find_cover`]), an image beside the
-/// file, and art fetched earlier by [`fetch_cover`]. `artist` and `title` are the cleaned names
-/// that look-up used, so art fetched for a download with no album tag is found again. `None` when
-/// there is no art anywhere.
+/// It tries, in order: the picture embedded in the file, an image beside the file (see
+/// [`find_cover`]), and art fetched earlier by [`fetch_cover`]. `artist` and `title` are the cleaned
+/// names that look-up used, so art fetched for a download with no album tag is found again. `None`
+/// when there is no art anywhere.
+///
+/// `px` asks for a small copy, kept on disk by [`thumbs`]; without it the picture comes as it is.
 #[tauri::command]
 async fn cover_art(
     app: AppHandle,
     path: String,
     artist: Option<String>,
     title: Option<String>,
+    px: Option<u32>,
 ) -> Option<String> {
     let base = app.path().app_data_dir().ok();
-    if apple::is_apple_path(&path) {
+    let thumbs = app.path().app_cache_dir().ok().zip(px).map(|(dir, px)| thumbs::Thumbs::new(&dir, px));
+    let track = if apple::is_apple_path(&path) {
         let a = app.state::<Audio>();
-        if let Some(bytes) = a.apple.cover_art(path.clone()).await {
-            return Some(online::data_url(&bytes));
-        }
-        let t = {
+        let track = {
             let map = a.apple_tracks.lock().unwrap();
             track_for_lookup(&map, &path, artist.as_deref(), title.as_deref(), None, None)
         };
-        return tauri::async_runtime::spawn_blocking(move || {
-            online::cached_cover(&base?, &t, artist.as_deref(), title.as_deref())
-        })
-        .await
-        .ok()
-        .flatten();
-    }
+        let key = apple_cover_key(&track);
+        let kept = || {
+            let (thumbs, key) = (thumbs.clone(), key.clone());
+            async { tauri::async_runtime::spawn_blocking(move || thumbs?.get(&key, None)).await.ok().flatten() }
+        };
+        if let Some(bytes) = kept().await {
+            return Some(online::data_url(&bytes));
+        }
+        // the Music app answers one at a time anyway, and the song before may be from the same album
+        static ASK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _turn = ASK.lock().await;
+        if let Some(bytes) = kept().await {
+            return Some(online::data_url(&bytes));
+        }
+        if let Some(bytes) = a.apple.cover_art(path.clone()).await {
+            return tauri::async_runtime::spawn_blocking(move || {
+                online::data_url(&thumbs::shrink(thumbs.as_ref(), &key, bytes))
+            })
+            .await
+            .ok();
+        }
+        Some(track)
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let path = Path::new(&path);
-        find_cover(path).or_else(|| online::cached_cover(&base?, &read_track(path), artist.as_deref(), title.as_deref()))
+        let file = Path::new(&path);
+        let found = if track.is_some() {
+            None
+        } else {
+            if let Some(bytes) = thumbs.as_ref().and_then(|t| t.get(&path, Some(file))) {
+                return Some(online::data_url(&bytes));
+            }
+            find_cover(file)
+        };
+        let image = match found {
+            Some(Art::Embedded(bytes)) => return Some(online::data_url(&thumbs::shrink(thumbs.as_ref(), &path, bytes))),
+            Some(Art::File(image)) => image,
+            None => {
+                let track = track.unwrap_or_else(|| read_track(file));
+                online::cached_cover(&base?, &track, artist.as_deref(), title.as_deref())?
+            }
+        };
+        // one copy for all songs that share the image
+        let key = image.to_string_lossy();
+        if let Some(bytes) = thumbs.as_ref().and_then(|t| t.get(&key, Some(&image))) {
+            return Some(online::data_url(&bytes));
+        }
+        let bytes = std::fs::read(&image).ok()?;
+        Some(online::data_url(&thumbs::shrink(thumbs.as_ref(), &key, bytes)))
     })
     .await
     .ok()
@@ -1291,37 +1342,35 @@ async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String>
     .map_err(|e| e.to_string())?
 }
 
-/// Cover art stored with the file at `path`, as a `data:` URL.
+/// Where [`find_cover`] found a song's art.
+enum Art {
+    /// The picture in the song's own tags.
+    Embedded(Vec<u8>),
+    /// An image file beside the song.
+    File(PathBuf),
+}
+
+/// Cover art stored with the file at `path`.
 ///
 /// It tries the front cover embedded in the file's tags (or, failing that, its first picture),
 /// then a JPEG or PNG in the same folder whose name starts with `cover`, `folder` or `front`.
-fn find_cover(path: &Path) -> Option<String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+fn find_cover(path: &Path) -> Option<Art> {
     use lofty::{picture::PictureType, prelude::*};
-    let data_url = |mime: &str, bytes: &[u8]| format!("data:{mime};base64,{}", STANDARD.encode(bytes));
 
     if let Ok(f) = lofty::read_from_path(path) {
         if let Some(tag) = f.primary_tag().or_else(|| f.first_tag()) {
             let pics = tag.pictures();
             let pic = pics.iter().find(|p| p.pic_type() == PictureType::CoverFront).or(pics.first());
             if let Some(p) = pic {
-                let mime = p.mime_type().map_or("image/jpeg", |m| m.as_str());
-                return Some(data_url(mime, p.data()));
+                return Some(Art::Embedded(p.data().to_vec()));
             }
         }
     }
-    for entry in std::fs::read_dir(path.parent()?).ok()?.flatten() {
+    std::fs::read_dir(path.parent()?).ok()?.flatten().find_map(|entry| {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        let mime = match name.rsplit_once('.') {
-            Some((_, "jpg" | "jpeg")) => "image/jpeg",
-            Some((_, "png")) => "image/png",
-            _ => continue,
-        };
-        if ["cover", "folder", "front"].iter().any(|k| name.starts_with(k)) {
-            return std::fs::read(entry.path()).ok().map(|b| data_url(mime, &b));
-        }
-    }
-    None
+        let image = [".jpg", ".jpeg", ".png"].iter().any(|ext| name.ends_with(ext));
+        (image && ["cover", "folder", "front"].iter().any(|k| name.starts_with(k))).then(|| Art::File(entry.path()))
+    })
 }
 
 /// A user playlist, as stored in `playlists.json`.
@@ -2309,6 +2358,19 @@ mod tests {
     }
 
     #[test]
+    fn songs_of_one_apple_album_share_a_cover() {
+        let song = |path: &str, artist: &str, album: Option<&str>, album_artist: Option<&str>| {
+            let mut t = track_for_lookup(&Default::default(), path, Some(artist), Some("T"), album, None);
+            t.album_artist = album_artist.map(str::to_owned);
+            apple_cover_key(&t)
+        };
+        let (a, b) = ("apple:00000000000000aa", "apple:00000000000000bb");
+        assert_eq!(song(a, "X feat. Y", Some("Hits"), Some("X")), song(b, "X", Some("Hits "), Some("X")));
+        assert_ne!(song(a, "X", Some("Hits"), None), song(b, "Z", Some("Hits"), None));
+        assert_ne!(song(a, "X", None, None), song(b, "X", None, None));
+    }
+
+    #[test]
     fn finds_folder_cover() {
         let dir = std::env::temp_dir().join("plinth_cover_test");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2316,7 +2378,7 @@ mod tests {
         std::fs::write(dir.join("a.mp3"), b"").unwrap();
         assert!(find_cover(&dir.join("a.mp3")).is_none());
         std::fs::write(dir.join("Folder.JPG"), b"img").unwrap();
-        assert!(find_cover(&dir.join("a.mp3")).unwrap().starts_with("data:image/jpeg;base64,"));
+        assert!(matches!(find_cover(&dir.join("a.mp3")), Some(Art::File(f)) if f.ends_with("Folder.JPG")));
     }
 
     #[test]

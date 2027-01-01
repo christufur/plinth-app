@@ -109,7 +109,7 @@ fn now() -> u64 {
 ///
 /// It is written out rather than `DefaultHasher`: that one may change between Rust releases,
 /// which would orphan every cache file on an upgrade.
-fn hash(s: &str) -> u64 {
+pub fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.as_bytes() {
         h ^= u64::from(*b);
@@ -302,21 +302,19 @@ fn recording_file(base: &Path, artist: &str, title: &str) -> PathBuf {
     base.join("covers").join(format!("{}.jpg", recording_key(artist, title)))
 }
 
-/// Cached art for a track as a `data:` URL, without touching the network.
+/// The file with cached art for a track, if there is one. It never touches the network.
 ///
 /// A track with an album reads the album's cache (it needs an artist tag too). One without reads
 /// its song's cache, keyed by the same names [`fetch_cover`] searched with (see [`names`]).
-pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<&str>) -> Option<String> {
-    match t.album.as_ref().filter(|a| !a.trim().is_empty()) {
-        Some(album) => {
-            let artist = t.album_artist.as_ref().or(t.artist.as_ref())?;
-            std::fs::read(cover_file(base, artist, album)).ok().map(|b| data_url(&b))
-        }
+pub fn cached_cover(base: &Path, t: &Track, artist: Option<&str>, title: Option<&str>) -> Option<PathBuf> {
+    let file = match t.album.as_ref().filter(|a| !a.trim().is_empty()) {
+        Some(album) => cover_file(base, t.album_artist.as_ref().or(t.artist.as_ref())?, album),
         None => {
             let (artist, title) = names(t, artist, title);
-            std::fs::read(recording_file(base, &artist, &title)).ok().map(|b| data_url(&b))
+            recording_file(base, &artist, &title)
         }
-    }
+    };
+    file.is_file().then_some(file)
 }
 
 /// The fetched art bytes and lyrics the cache holds for a track, either or neither.
@@ -663,8 +661,8 @@ pub async fn fetch_cover(
     if tag_artist.trim().is_empty() {
         return Ok(None);
     }
-    if let Some(url) = cached_cover(base, t, artist, title) {
-        return Ok(Some(url));
+    if let Some(bytes) = cached_cover(base, t, artist, title).and_then(|f| std::fs::read(f).ok()) {
+        return Ok(Some(data_url(&bytes)));
     }
     let miss = base.join("covers").join(format!("{}.none", key(&[&tag_artist, &album])));
     if let Ok(text) = std::fs::read_to_string(&miss) {

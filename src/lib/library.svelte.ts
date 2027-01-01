@@ -1,4 +1,4 @@
-import { coverCache } from "$lib/covers";
+import { coverCache, coverKey, type CoverSize } from "$lib/covers";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { message, open } from "@tauri-apps/plugin-dialog";
@@ -123,10 +123,14 @@ export const lookupNames = (t: Track | undefined) => {
   return { artist: c.artist || null, title: c.title || null };
 };
 // cover art for a track, from the bounded cache when it is there, so skipping back or reopening an
-// album doesn't re-read the file
-export const coverOf = (path: string) =>
-  coverCache.load(path, () =>
-    invoke<string | null>("cover_art", { path, ...lookupNames(library.tracks.find((t) => t.path === path)) }),
+// album doesn't re-read the file. `size` asks for a small copy; 0 is the whole picture
+export const coverOf = (path: string, size: CoverSize = 0) =>
+  coverCache.load(coverKey(path, size), () =>
+    invoke<string | null>("cover_art", {
+      path,
+      ...lookupNames(library.tracks.find((t) => t.path === path)),
+      px: size || null,
+    }),
   );
 
 // art that only the online look-up has, by path: reactive, so a view already showing the placeholder

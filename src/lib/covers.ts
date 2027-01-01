@@ -1,12 +1,28 @@
-// Bounded LRU cache for cover art data URLs so browsing large libraries stays within a predictable memory cap.
+// Bounded LRU cache for cover art data URLs, and the sizes that a cover is asked for in.
 
-// Covers are base64 data URLs (~40-150 KB each); 150 entries holds ~30 rows of a 5-column grid (~6-22 MB).
-export const COVER_CACHE_LIMIT = 150;
+// A small cover is 3-60 KB and a full one can be several MB, so the cap counts characters, not covers.
+export const COVER_CACHE_LIMIT = 64_000_000;
+// The newest request goes first: after a fast scroll, what is on screen now must not wait for what flew by.
+export const COVER_LOADS = 4;
+
+// the sizes the Rust side keeps on disk (see thumbs.rs); 0 is the picture as it is in the file
+export const COVER_SIZES = [0, 512, 96] as const;
+export type CoverSize = (typeof COVER_SIZES)[number];
+
+/** The size for a box of `width` CSS pixels. A little upscaling is not seen, and saves a whole full-size read. */
+export const coverSize = (width: number, ratio: number): CoverSize => {
+  const px = width * ratio;
+  return px <= 120 ? 96 : px <= 640 ? 512 : 0;
+};
+export const coverKey = (path: string, size: CoverSize) => (size ? `${size}|${path}` : path);
 
 export class CoverCache {
   readonly limit: number;
   private entries = new Map<string, string | null>();
   private inflight = new Map<string, Promise<string | null>>();
+  private chars = 0;
+  private running = 0;
+  private waiting: (() => void)[] = [];
 
   constructor(limit = COVER_CACHE_LIMIT) {
     if (!Number.isInteger(limit) || limit < 1) {
@@ -38,24 +54,40 @@ export class CoverCache {
   }
 
   set(path: string, value: string | null): void {
-    if (this.entries.has(path)) {
-      this.entries.delete(path);
-    }
+    this.chars += (value?.length ?? 0) - (this.entries.get(path)?.length ?? 0);
+    this.entries.delete(path);
     this.entries.set(path, value);
-    while (this.entries.size > this.limit) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
+    // the newest stays, even when it is over the cap by itself
+    for (const [oldest, old] of this.entries) {
+      if (this.chars <= this.limit || oldest === path) break;
       this.entries.delete(oldest);
+      this.chars -= old?.length ?? 0;
     }
   }
 
-  delete(path: string): boolean {
-    return this.entries.delete(path);
+  // The best picture there is for a song without a load: null when it has none, undefined when not known yet.
+  known(path: string): { size: CoverSize; url: string | null } | undefined {
+    for (const size of COVER_SIZES) {
+      const url = this.entries.get(coverKey(path, size));
+      if (url !== undefined) return { size, url };
+    }
+    return undefined;
   }
 
-  clear(): void {
-    this.entries.clear();
-    this.inflight.clear();
+  private run(task: () => Promise<string | null>): Promise<string | null> {
+    return new Promise((resolve, reject) => {
+      const start = () => {
+        this.running++;
+        new Promise<string | null>((done) => done(task()))
+          .then(resolve, reject)
+          .finally(() => {
+            this.running--;
+            this.waiting.pop()?.();
+          });
+      };
+      if (this.running < COVER_LOADS) start();
+      else this.waiting.push(start);
+    });
   }
 
   // Deduplicates concurrent loads for the same path and caches settled results.
@@ -66,14 +98,7 @@ export class CoverCache {
     const existing = this.inflight.get(path);
     if (existing) return existing;
 
-    let raw: Promise<string | null>;
-    try {
-      raw = Promise.resolve(fetcher(path));
-    } catch {
-      return Promise.resolve(null);
-    }
-
-    const pending = raw
+    const pending = this.run(() => fetcher(path))
       .then(
         (url) => {
           const normalized = url ?? null;
