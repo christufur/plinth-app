@@ -1,134 +1,155 @@
 # Plinth
 
-**An offline desktop music player for your own files. It can also pull audio from a YouTube link into your library.**
+**One desktop music player for your Apple Music subscription and your own files: one library, one search, one queue.**
 
-[![Check code quality](https://github.com/christufur/plinth/actions/workflows/quality-check.yaml/badge.svg)](https://github.com/christufur/plinth/actions/workflows/quality-check.yaml)
-![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB)
-![SvelteKit](https://img.shields.io/badge/SvelteKit-Svelte_5-FF3E00)
-![Rust](https://img.shields.io/badge/Rust-rodio%20%C2%B7%20lofty-000000)
+<!-- OWNER/REPO is a placeholder for the new repository. Search for it before publishing. -->
+[![Check code quality](https://github.com/OWNER/REPO/actions/workflows/quality-check.yaml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/quality-check.yaml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-![Plinth library view](docs/media/hero.png)
+![Plinth home view](docs/media/home.png)
 
-## Overview
+Apple Music works on **macOS**, through the Music app that is already on your Mac. Plinth asks for no account and no key. On Windows and Linux, Plinth plays your local files.
 
-Streaming apps rent you music. Local players often feel old. Plinth is a fast, modern player for the music files you already own. It works with no network, starts up from a cache in a moment, and sees new files as you add them. Any online feature (lyrics, cover art, YouTube import) is optional, and it never changes a file unless you tell it to.
+## Install
 
-We built it as a team over one semester. The design started in Figma, and we changed it after **three rounds of user studies** (the last one had 7 participants in 5 sessions). Each round gave us a list of fixes, and each fix went in as its own pull request.
+There is no ready-made download yet, so you build it. You need [Bun](https://bun.com/docs/installation) and [Rust](https://rust-lang.org/tools/install/) (stable). On Linux also:
 
-**Stack:** Tauri 2 (Rust back end, web front end) · SvelteKit with Svelte 5 runes · TypeScript · rodio for playback · lofty for tags · yt-dlp for YouTube audio · souvlaki for OS media controls
+```sh
+sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf
+```
 
-## Demo
+```sh
+git clone https://github.com/OWNER/REPO.git
+cd REPO                # OWNER/REPO: the folder has the repository's name
+bun install
+bun run tauri build    # app and installer in src-tauri/target/release/bundle
+```
 
-[▶ Watch the 1-minute demo](docs/media/demo.mp4): library, playback, YouTube import, tag editing, smart playlists and lyrics.
+<!-- Enable when the tap and the v0.2.0 release exist:
+```sh
+brew install --cask christufur/tap/plinth
+```
+-->
+
+The app is not notarized by Apple. On macOS you must approve the first start by hand: open Plinth, then choose **System Settings → Privacy & Security → Open Anyway**.
+
+Plinth began as a semester project by three people. The original is [christufur/plinth](https://github.com/christufur/plinth), and this is its continuation.
 
 ## Features
 
-### Library that keeps up with your folder
-Choose a music folder, and Plinth reads the tags into a cache. The next launch opens the library from that cache right away, and a file watcher picks up added, removed or changed files. You can browse by Tracks, Albums, Artists and Playlists, and move through any list with the keyboard alone.
+### One library
+- Apple Music songs and your files are in the same albums, artists, genres, search and queue. A playlist can hold both. A switch shows All, Apple Music or My files.
+- Apple Music playlists show as read-only. Favorites are shared with the Music app.
+- Local files: MP3, M4A (AAC and Apple Lossless), FLAC, WAV, OGG, AAC and AIFF, from one or more folders. Plinth sees added, removed and changed files.
 
-![Browsing the library](docs/media/library.gif)
+### Finding music
+- Home, quick search (⌘K / Ctrl+K), pins in the sidebar, recently played and listening statistics.
+- Discover shows Apple's public charts and catalogue search. A song that is not in your library opens in the Music app, where you can add it.
 
-### Playback
-Gapless playback, so live albums and DJ mixes do not stop between tracks. You also get a play queue you can reorder, shuffle, repeat (all or one), favorites, and the hardware media keys with OS now-playing controls (macOS Now Playing, Linux MPRIS, Windows).
+![Album page](docs/media/album.png)
 
-![Queue and gapless playback](docs/media/playback.gif)
+![Artist page](docs/media/artist.png)
 
-### YouTube audio to your library
-Paste a video link in the header. Plinth strips the audio to an `.m4a`, saves it to your music folder, tidies the title, and shows where it saved the file.
+### Playlists
+- Manual playlists, and smart playlists from rules (artist, year, date added, play count and more).
+- Import from Apple Music and Spotify export files, M3U, XSPF and CSV. A report shows which songs matched. Export as M3U.
 
-![Stripping audio from a YouTube link](docs/media/youtube.gif)
+### Now Playing, lyrics and mini player
+- Synced lyrics from [LRCLIB](https://lrclib.net). Word-by-word timing when your own `.ttml` or `.lrc` file has it.
+- A full-screen Now Playing page and a small always-on-top mini player.
+- An optional visualizer: dots behind both that move with the music. It is off by default.
 
-### Playlists and smart playlists
-Make playlists by hand, with drag-to-reorder and a right-click menu. Or make a smart playlist from rules, for example *artist is X*, *year at least 2010*, or *added in the last 30 days*. It updates by itself when the library changes.
+![Now Playing with lyrics](docs/media/now-playing.png)
 
-![Smart playlist editor](docs/media/smart-playlist.gif)
+![Now Playing with the visualizer](docs/media/now-playing-dots.png)
 
-### Tag editor, lyrics and cover art
-Edit title, artist, album, year, track and disc from the app. One click cleans up YouTube-style titles ("(Official Video)", "[4K]"). Synced lyrics (from LRCLIB) highlight on the Now Playing screen, and a click on a line seeks to it. Missing album art comes from MusicBrainz and the Cover Art Archive. Both are cached, and you can switch all online lookups off.
+<img src="docs/media/mini-player.png" alt="Mini player with the visualizer" width="400">
 
-![Cleaning up a downloaded track's tags](docs/media/tag-editor.gif)
+### Sound and files
+These work on local files only:
+- Gapless playback, 10-band equalizer, ReplayGain and a choice of output device.
+- A tag editor. Nothing is written to a file until you save.
 
-![Now Playing with synced lyrics](docs/media/now-playing.gif)
+For all songs: sleep timer, media keys and keyboard control (the list is in Settings → About).
 
-### Mini player and themes
-A small always-on-top player window, a full Now Playing screen, and light and dark themes.
+**Add from a link** saves the audio of a YouTube video to your music folder as `.m4a`. Plinth downloads yt-dlp and ffmpeg the first time you use it.
 
-| Dark | Light | Mini player |
-|---|---|---|
-| ![Dark theme](docs/media/dark.png) | ![Light theme](docs/media/light.png) | ![Mini player](docs/media/mini-player.png) |
+### Themes
+Eight built-in themes with light and dark modes. You can import and export a theme as a JSON file. See [themes/README.md](themes/README.md).
 
-### Keyboard shortcuts
-| Key | Action |
-|---|---|
-| Space | Play / pause |
-| N / P | Next / previous track |
-| S / R | Shuffle / repeat |
-| M | Mute |
-| ← / → | Seek |
-| Shift + ↑ / ↓ | Volume |
-| ↑ / ↓, Home / End, Enter | Move through a track list, play the selected track |
-| ⌘/Ctrl + 1–5 | Tracks, Albums, Artists, Playlists, Now Playing |
+![Themes in Settings](docs/media/themes.png)
+
+## Limits
+- Apple Music works on macOS only. The first time, macOS asks you to let Plinth control the Music app.
+- Apple Music songs play in the Music app. The equalizer, ReplayGain, gapless playback, output choice and tag editor do not apply to them.
+- Spotify is playlist import only. Plinth does not play Spotify songs.
+- The visualizer for Apple Music songs needs macOS 14.2 or later and a permission to read the Music app's sound. Only sound levels are used, in memory. Nothing is recorded.
+- The online theme gallery works only when the theme index is on GitHub.
+- The Windows build has not been tried on a real machine.
+- Covers, lyrics, artist photos, Discover and the theme gallery use the network. One switch, **Online lookups**, turns them off.
 
 ## How it works
 
+Tauri 2 (Rust back end), SvelteKit with Svelte 5, rodio for playback, lofty for tags.
+
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 28, "rankSpacing": 90, "padding": 18, "wrappingWidth": 330}, "themeVariables": {"fontSize": "18px"}}}%%
 flowchart LR
-  subgraph UI["Svelte 5 front end (web view)"]
-    direction TB
-    views["<b>Views</b><br/>TrackTable · PlayerBar · QueuePopover<br/>NowPlaying + lyrics panel<br/>TagEditor · SmartEditor dialogs"]
-    stores["<b>Runes stores</b><br/>player: queue, history, shuffle, repeat<br/>library: tracks + folders<br/>playlists · online toggle · downloader"]
-    logic["<b>Pure TypeScript</b><br/>queue.ts · smart.ts · selection.ts<br/>lrc.ts · tags.ts<br/>61 unit tests with bun test"]
-    mini["<b>Mini player</b><br/>second window, always on top<br/>only asks main, owns no state"]
+  subgraph UI["Svelte front end"]
+    views["Main window and mini player"]
+    stores["Library, queue, playlists, history"]
+    themes["Themes (data only, no CSS or code)"]
     views <--> stores
-    stores --> logic
-    mini <-. "popout_state / popout_cmd" .-> stores
+    themes --> views
   end
 
-  subgraph RS["Rust back end (Tauri 2)"]
-    direction TB
-    audio["<b>player.rs · audio thread</b><br/>rodio decode + output<br/>gapless: next track staged 5 s early<br/><i>play · pause · seek · preload</i>"]
-    scan["<b>lib.rs · library</b><br/>scan + read tags with lofty<br/>tag cache, written via temp file<br/>folder watcher with notify<br/><i>scan_folders · cached_tracks · write_tags</i>"]
-    dl["<b>lib.rs · YouTube import</b><br/>yt-dlp + ffmpeg, installed on first use<br/>strips audio to .m4a<br/><i>download_audio</i>"]
-    online["<b>online.rs · lookups</b><br/>reqwest, retries on 503<br/>art only when the file has none<br/><i>fetch_lyrics · fetch_cover</i>"]
-    media["<b>lib.rs · OS integration</b><br/>souvlaki media controls<br/>playlists JSON · mini player window<br/><i>set_now_playing · save_playlists</i>"]
+  subgraph RS["Rust back end"]
+    router["Playback router"]
+    local["Local engine: rodio, EQ, ReplayGain"]
+    apple["Apple engine (macOS): ScriptingBridge"]
+    levels["spectrum.rs: 32 level bands"]
+    scan["Folder scan, watcher, tag cache"]
+    online["Lookups and catalogue search"]
   end
 
-  subgraph DISK["On disk"]
-    direction TB
-    music[("<b>Music folder</b><br/>mp3 · m4a · flac · …")]
-    appdata[("<b>App data</b><br/>tags-v3.json cache<br/>playlists.json<br/>lyrics/ + covers/ cache")]
-  end
+  music["Music app"]
+  files[("Your music folders")]
+  net(["LRCLIB, MusicBrainz, Wikimedia, Apple's public charts and search, GitHub"])
 
-  subgraph NET["Network: optional, one switch turns it off"]
-    direction TB
-    yt(["YouTube"])
-    lrclib(["LRCLIB<br/>synced lyrics"])
-    mb(["MusicBrainz +<br/>Cover Art Archive"])
-  end
-
-  UI == "invoke: Tauri commands" ==> RS
-  RS -. "events: position · track_changed · track_ended<br/>library_changed · media_key · download_progress" .-> UI
-
-  audio -- "decode" --> music
-  scan <-- "read tags · watch · write tags" --> music
-  scan --> appdata
-  online -- "cache" --> appdata
-  dl -- "save .m4a" --> music
-  dl --> yt
-  online --> lrclib
-  online --> mb
-
-  classDef default font-size:16px
+  stores -- commands --> router
+  router -. events .-> stores
+  router --> local
+  router --> apple
+  apple --> music
+  local --> files
+  scan --> files
+  scan --> stores
+  local -- samples --> levels
+  music -- "process tap (macOS 14.2+)" --> levels
+  levels -- levels only --> views
+  online --> net
+  themes -. "gallery index" .-> net
 ```
 
-Some decisions:
-- **Audio is decoded in Rust, not in the web view.** A dedicated audio thread owns the rodio player. The next track is appended to it a few seconds before the current one ends, so no gap of silence falls between them.
-- **Start from the cache, then check the disk.** The tag cache is written through a temp file, so a crash cannot corrupt it.
-- **Online data never writes a file by itself.** Fetched lyrics and art stay in the app's data folder until you choose "Save into file" in the tag editor.
+- A song is a string id: a file path, or `apple:<id>`. The queue, history and playlists treat both the same; only the router knows which engine plays.
+- The library opens from a tag cache, then Plinth checks the disk.
 
-## Team and distribution of labor
+## Build and test
+
+```sh
+bun run tauri dev                   # dev build with hot reload
+bun run check                       # Svelte + TypeScript type check
+bun test                            # front-end unit tests
+bun run build                       # front end, needed once before cargo test
+cd src-tauri && cargo test          # Rust tests
+```
+
+CI runs the checks on macOS, Linux and Windows for each pull request.
+
+## Where it comes from
+
+We built it as a team over one semester. The design started in Figma, and we changed it after **three rounds of user studies** (the last one had 7 participants in 5 sessions). Each round gave us a list of fixes, and each fix went in as its own pull request.
+
+### Team and distribution of labor
 
 | Member | Main contributions |
 |---|---|
@@ -137,36 +158,6 @@ Some decisions:
 | **Josh** ([@joshmordi](https://github.com/joshmordi)) | Front page wireframe layout (sidebar, list header, player bar), light/dark theme switch, survey 3 UI changes (YouTube styling, tooltips, library labels) |
 
 All work went through pull requests, with review and CI on each one. See the [closed PRs](https://github.com/christufur/plinth/pulls?q=is%3Apr+is%3Aclosed) for the history.
-
-## Get started
-
-### Prerequisites
-- [Bun](https://bun.com/docs/installation)
-- [Rust](https://rust-lang.org/tools/install/) (stable)
-- Nothing else for YouTube import: Plinth downloads yt-dlp and ffmpeg into its app data the first time you use it
-- **Linux only:** the WebKit and audio libraries
-
-  ```sh
-  sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf
-  ```
-
-### Run it
-```sh
-git clone https://github.com/christufur/plinth.git
-cd plinth
-bun install
-bun run tauri dev      # dev build with hot reload
-bun run tauri build    # release installer in src-tauri/target/release/bundle
-```
-
-### Test it
-```sh
-bun run check                       # Svelte + TypeScript type check
-bun test                            # front-end unit tests (queue, selection, smart rules, tags, lyrics)
-cd src-tauri && cargo test          # Rust tests
-```
-
-CI runs all three on macOS, Linux and Windows for each pull request.
 
 ## License
 
