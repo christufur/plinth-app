@@ -5,10 +5,124 @@ export type AppleStatus = {
   message: string;
 };
 
+export type ApplePlaylist = {
+  id: string;
+  name: string;
+  smart: boolean;
+  tracks: string[];
+};
+
+export const APPLE_PLAYLIST_PREFIX = "apple-pl:";
 export const APPLE_REFRESH_MS = 60_000;
 
 export function isApplePath(path: string): boolean {
   return path.startsWith("apple:");
+}
+
+export function isApplePlaylistId(id: string): boolean {
+  return id.startsWith(APPLE_PLAYLIST_PREFIX);
+}
+
+/**
+ * Merges Plinth's own favourites with Apple Music favourites: Plinth's hearts come first in their
+ * existing order, followed by Apple favourites not already present. Never mutates inputs.
+ */
+export function mergeFavoriteTracks(
+  plinthFavorites: readonly string[],
+  appleFavorites: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const path of plinthFavorites) {
+    if (!seen.has(path)) {
+      seen.add(path);
+      out.push(path);
+    }
+  }
+  for (const path of appleFavorites) {
+    if (!seen.has(path)) {
+      seen.add(path);
+      out.push(path);
+    }
+  }
+  return out;
+}
+
+/** Whether `path` has a heart in Plinth or (for an Apple song) in Apple Music. */
+export function isMergedFavorite(
+  path: string | null,
+  plinthFavorites: readonly string[],
+  appleFavorites: readonly string[],
+): boolean {
+  if (!path) return false;
+  if (plinthFavorites.includes(path)) return true;
+  return isApplePath(path) && appleFavorites.includes(path);
+}
+
+/** Pure helper for adding or removing one track from a favourites list without duplicates. */
+export function updateFavoriteList(
+  tracks: readonly string[],
+  path: string,
+  on: boolean,
+): string[] {
+  if (on) {
+    return tracks.includes(path) ? [...tracks] : [...tracks, path];
+  }
+  return tracks.filter((t) => t !== path);
+}
+
+/** Removes any read-only / Apple Music playlist so `playlists.json` can never contain them. */
+export function stripReadOnlyPlaylists<P extends { id: string; readonly?: boolean }>(
+  list: readonly P[],
+): P[] {
+  return list.filter((p) => !isApplePlaylistId(p.id) && !p.readonly);
+}
+
+/**
+ * Builds the combined sidebar/view playlist list: Plinth's own playlists first (with Apple
+ * favourites merged into the Favorites list view without mutating `plinthPlaylists`), followed by
+ * Apple Music playlists marked `readonly: true`.
+ */
+export function buildAllPlaylists<
+  P extends { id: string; name: string; tracks: string[]; readonly?: boolean },
+>(
+  plinthPlaylists: readonly P[],
+  applePlaylists: readonly ApplePlaylist[],
+  appleFavorites: readonly string[],
+  favoritesId = "favorites",
+): (P & { readonly?: boolean })[] {
+  const own = stripReadOnlyPlaylists(plinthPlaylists);
+  let sawFavorites = false;
+  const result: (P & { readonly?: boolean })[] = own.map((p) => {
+    if (p.id === favoritesId) {
+      sawFavorites = true;
+      return {
+        ...p,
+        tracks: mergeFavoriteTracks(p.tracks, appleFavorites),
+      };
+    }
+    return p;
+  });
+
+  if (!sawFavorites && appleFavorites.length > 0) {
+    result.push({
+      id: favoritesId,
+      name: "Favorites",
+      tracks: mergeFavoriteTracks([], appleFavorites),
+    } as P);
+  }
+
+  for (const ap of applePlaylists) {
+    const id = isApplePlaylistId(ap.id) ? ap.id : `${APPLE_PLAYLIST_PREFIX}${ap.id}`;
+    result.push({
+      id,
+      name: ap.name,
+      tracks: [...ap.tracks],
+      readonly: true,
+    } as P);
+  }
+
+  return result;
 }
 
 export function shouldRefreshOnFocus(

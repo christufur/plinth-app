@@ -4,12 +4,21 @@ import { library, setAppleTracks, type Track } from "$lib/library.svelte";
 import {
   APPLE_REFRESH_MS,
   isApplePath,
+  isApplePlaylistId,
   shouldRefreshOnFocus,
+  updateFavoriteList,
+  type ApplePlaylist,
   type AppleStatus,
   type AppleStatusState,
 } from "$lib/apple";
 
-export { isApplePath, type AppleStatus, type AppleStatusState };
+export {
+  isApplePath,
+  isApplePlaylistId,
+  type ApplePlaylist,
+  type AppleStatus,
+  type AppleStatusState,
+};
 
 const STORAGE_KEY = "apple";
 
@@ -19,10 +28,17 @@ export const apple = $state({
   loading: false,
   error: null as string | null,
   favorites: [] as string[],
+  playlists: [] as ApplePlaylist[],
   count: 0,
 });
 
 let lastLoadedAt = 0;
+let loadSeq = 0;
+
+/** Optimistically updates `apple.favorites` in memory (used by `toggleFavorite` and rollback). */
+export function setAppleFavoriteLocal(path: string, on: boolean): void {
+  apple.favorites = updateFavoriteList(apple.favorites, path, on);
+}
 
 /** Queries `apple_status` without starting the Music app. */
 export async function refreshStatus(): Promise<AppleStatus> {
@@ -42,7 +58,8 @@ export async function refreshStatus(): Promise<AppleStatus> {
 
 /**
  * Loads the Apple Music library and merges it into `library.tracks`.
- * A failed load records `apple.error` and never empties local tracks.
+ * Playlists and favourites are loaded only after the library so songs appear first; an error in
+ * either leaves the loaded songs in place.
  */
 export async function loadApple(force = false): Promise<void> {
   if (!apple.enabled || apple.loading) return;
@@ -51,17 +68,24 @@ export async function loadApple(force = false): Promise<void> {
 
   apple.loading = true;
   apple.error = null;
+  const seq = ++loadSeq;
   // songs inside this folder are left out: the folder scan already lists them
   const folder = library.folder;
   try {
     const tracks = await invoke<Track[]>("apple_library", { folder });
-    if (!apple.enabled) return;
+    if (!apple.enabled || seq !== loadSeq) return;
     setAppleTracks(tracks);
     apple.count = tracks.length;
     lastLoadedAt = Date.now();
+    // Fetch favourites and playlists after songs are already shown; errors leave songs in place.
     invoke<string[]>("apple_favorites", { folder })
       .then((favs) => {
-        if (apple.enabled) apple.favorites = favs;
+        if (apple.enabled && seq === loadSeq) apple.favorites = favs;
+      })
+      .catch(() => {});
+    invoke<ApplePlaylist[]>("apple_playlists", { folder })
+      .then((pls) => {
+        if (apple.enabled && seq === loadSeq) apple.playlists = pls;
       })
       .catch(() => {});
   } catch (e) {
@@ -79,9 +103,11 @@ export async function toggleApple(): Promise<void> {
   if (apple.enabled) {
     await loadApple(true);
   } else {
+    loadSeq++;
     apple.error = null;
     apple.count = 0;
     apple.favorites = [];
+    apple.playlists = [];
     lastLoadedAt = 0;
     setAppleTracks([]);
     await refreshStatus();
