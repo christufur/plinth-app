@@ -16,9 +16,12 @@
   import Repeat from "@lucide/svelte/icons/repeat";
   import Repeat1 from "@lucide/svelte/icons/repeat-1";
   import Volume2 from "@lucide/svelte/icons/volume-2";
+  import AudioWaveform from "@lucide/svelte/icons/audio-waveform";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { fmt } from "$lib/queue";
   import "$lib/theme.svelte";
+  import Visualizer from "$lib/Visualizer.svelte";
+  import { VISUALIZER_MINI_KEY, setVisualizerEnabled, visualizerEnabled } from "$lib/visualizer";
 
   // this window must never import player.svelte or library.svelte: a second copy would skip a track at every song end
   let song = $state({
@@ -38,8 +41,17 @@
   let textW = $state(0);
   let overflow = $derived(textW > titleW);
   const send = (cmd: string) => emit("popout_cmd", cmd);
+  let visual = $state(visualizerEnabled(VISUALIZER_MINI_KEY));
+  function toggleVisual() {
+    visual = !visual;
+    setVisualizerEnabled(VISUALIZER_MINI_KEY, visual);
+  }
   // main comes back when this window goes
-  const close = () => getCurrentWindow().close();
+  const close = () => {
+    // the page dies with the window, maybe before it can say so
+    if (visual) invoke("set_visualizer", { on: false }).catch(() => {});
+    return getCurrentWindow().close();
+  };
   let playState = $state("stopped");
   let pos = $state(0);
   let duration = $state(0);
@@ -73,7 +85,7 @@
 </script>
 
 <!-- no title bar: the cover and empty areas drag the window, its edges and the grip resize it -->
-<main class:tinted={cover} data-tauri-drag-region>
+<main class:tinted={cover} class:visual data-tauri-drag-region>
   <!-- the blank part of the window takes the song's colour; dark, so the text reads on any art -->
   {#if cover}<div class="backdrop" aria-hidden="true"><img src={cover} alt="" /></div>{/if}
   <div class="cover" data-tauri-drag-region>
@@ -82,8 +94,13 @@
     {/key}
   </div>
 
+  {#if visual}
+    <div class="waves"><Visualizer {cover} playing={playState === "playing"} /></div>
+  {/if}
+
   <div class="panel" data-tauri-drag-region>
     <div class="info" data-tauri-drag-region>
+      {#if visual && cover}<img class="thumb" src={cover} alt="" />{/if}
       <div class="meta">
         <button class="title" class:idle={!song.path} class:fade={overflow} title={song.title} onclick={close} bind:clientWidth={titleW}>
           <span class="marquee" class:scrolling={overflow}>
@@ -186,6 +203,16 @@
         <input type="range" aria-label="Volume level" min="0" max="1" step="0.01" value={song.volume} oninput={(e) => emit("popout_volume", +e.currentTarget.value)} />
       {/if}
     </div>
+    <button
+      class="icon small"
+      class:on={visual}
+      aria-pressed={visual}
+      aria-label="Visualizer"
+      data-tip="Visualizer"
+      data-tip-below
+      data-tip-end
+      onclick={toggleVisual}><AudioWaveform size={14} /></button
+    >
     <button class="icon small" aria-label="Minimize mini player" data-tip="Minimize" onclick={() => getCurrentWindow().minimize()}><Minus size={14} /></button>
     <button class="icon small" aria-label="Open main window" onclick={close}><Maximize2 size={14} /></button>
     <button class="icon small" aria-label="Close mini player" onclick={close}><X size={14} /></button>
@@ -259,6 +286,7 @@
   }
   .panel {
     position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -276,7 +304,7 @@
     flex: 1;
     min-width: 0;
     /* clears the window buttons */
-    padding-right: 56px;
+    padding-right: 80px;
   }
   .title,
   .artist {
@@ -378,8 +406,54 @@
     opacity: 0.35;
     cursor: default;
   }
+  .thumb {
+    display: none;
+  }
+  /* the visualizer: a backdrop beside the art in the strips, the whole window when tall */
+  .waves {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: min(100vh, 40vw);
+    right: 0;
+    opacity: 0.5;
+    pointer-events: none;
+  }
+  .waves :global(.visualizer) {
+    height: 100%;
+  }
+  /* the message stays at full strength and may use the whole strip */
+  .waves:has(:global(.note)) {
+    z-index: 3;
+    opacity: 1;
+  }
+  .waves:has(:global(.note)) :global(canvas) {
+    opacity: 0.5;
+  }
+  .visual {
+    color-scheme: dark;
+    color: var(--text);
+  }
+  /* the waves pass behind the small text, so in the strips it needs its brightest ink for 4.5:1 */
+  .visual .meta {
+    --muted: #fff;
+    text-shadow: 0 0 4px #000c;
+  }
+  @media (max-height: 180px) {
+    .waves :global(.note) {
+      top: 0;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      align-items: center;
+      border-radius: 0;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+  }
   /* a thin line along the bottom edge that thickens under the pointer */
   .progress {
+    z-index: 1;
     position: absolute;
     left: min(100vh, 40vw);
     right: 0;
@@ -416,6 +490,7 @@
     height: 0;
   }
   .corner {
+    z-index: 4;
     position: absolute;
     top: 2px;
     right: 2px;
@@ -435,6 +510,7 @@
     accent-color: var(--accent);
   }
   .grip {
+    z-index: 4;
     position: absolute;
     right: 1px;
     bottom: 3px;
@@ -489,7 +565,10 @@
       flex-direction: row;
       align-items: center;
       gap: 8px;
-      padding: 0 56px 0 10px;
+      padding: 0 80px 0 10px;
+    }
+    .small {
+      width: 20px;
     }
     .info {
       flex: 1;
@@ -546,6 +625,30 @@
     .cover {
       position: absolute;
       inset: 0;
+    }
+    .visual .cover {
+      display: none;
+    }
+    .waves {
+      left: 0;
+      opacity: 1;
+    }
+    /* here the message has its own room above, and the title stays on top of the waves */
+    .waves:has(:global(.note)) {
+      z-index: auto;
+    }
+    .waves:has(:global(.note)) :global(canvas) {
+      opacity: 1;
+    }
+    .thumb {
+      display: block;
+      flex: none;
+      width: 40px;
+      height: 40px;
+      margin-right: 6px;
+      border-radius: var(--radius-control);
+      object-fit: cover;
+      pointer-events: none;
     }
     .panel {
       position: relative;
@@ -609,6 +712,9 @@
     }
     .corner .icon {
       background: #0006;
+    }
+    .corner .icon.on {
+      color: var(--accent);
     }
     .volume {
       display: flex;
