@@ -18,6 +18,9 @@ const TILE: u32 = 512;
 /// The Music app does not say when a cover changed, so its copies are made again after this time.
 const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// The most memory one decoded picture may take, about 9000 x 9000 px. A small file can claim any size.
+const MAX_DECODED: u64 = 256 << 20;
+
 /// The store of small copies, for one size.
 #[derive(Clone)]
 pub struct Thumbs {
@@ -75,6 +78,9 @@ pub fn shrink(thumbs: Option<&Thumbs>, key: &str, bytes: Vec<u8>) -> Vec<u8> {
 
 fn resize(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
     let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    if decoder.total_bytes() > MAX_DECODED {
+        return None;
+    }
     // without its profile, a wide-gamut cover would change colour between the list and Now Playing
     let profile = decoder.icc_profile().ok().flatten().filter(|p| p.get(16..20) == Some(b"RGB "));
     let image = DynamicImage::from_decoder(decoder).ok()?;
@@ -129,6 +135,14 @@ mod tests {
         assert_eq!(size(&shrink(Some(&tile), "c", picture(50, 9))), 50);
         assert_eq!(shrink(Some(&tile), "d", b"not a picture".to_vec()), b"not a picture");
         assert_eq!(shrink(None, "e", vec![1, 2]), [1, 2]);
+        // a small file that claims 60000 x 60000 px is not decoded: size and checksum of the PNG header
+        let mut bomb = picture(1, 9);
+        bomb[16..24].copy_from_slice(&[0, 0, 0xEA, 0x60, 0, 0, 0xEA, 0x60]);
+        let crc = bomb[12..29].iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())));
+        bomb[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        let claimed = ImageReader::new(Cursor::new(&bomb)).with_guessed_format().unwrap().into_dimensions().unwrap();
+        assert_eq!(claimed, (60_000, 60_000));
+        assert!(resize(&bomb, ROW).is_none());
         assert!(std::fs::read_dir(dir.join("thumbs")).unwrap().flatten().all(|f| !f.path().ends_with(".tmp")));
     }
 }
