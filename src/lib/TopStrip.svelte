@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Search from "@lucide/svelte/icons/search";
@@ -12,6 +13,37 @@
   let input = $state<HTMLInputElement>();
   export const focusSearch = () => input?.focus();
 
+  // the page under the strip: a hairline once it moved, its title once the large one scrolled away
+  let strip: HTMLElement;
+  let scrolled = $state(false);
+  let away = $state(false);
+  let heading = $state("");
+  function measure(el: Element) {
+    const edge = strip.getBoundingClientRect().bottom;
+    // only a page-sized box that starts at the strip counts, not a shelf or a list inside the page
+    if (el.clientHeight < window.innerHeight / 2 || Math.abs(el.getBoundingClientRect().top - edge) > 2) return;
+    scrolled = el.scrollTop > 0;
+    const h1 = el.querySelector("h1");
+    away = !!h1 && h1.getBoundingClientRect().bottom <= edge;
+    if (away) heading = h1!.textContent?.trim() ?? "";
+  }
+  $effect(() => {
+    const on = (e: Event) => e.target instanceof Element && e.target.closest("main") && measure(e.target);
+    document.addEventListener("scroll", on, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", on, { capture: true });
+  });
+  // a new page may sit at the same offset and never fire a scroll
+  $effect(() => {
+    void [nav.view, nav.sel, nav.query];
+    scrolled = away = false;
+    void tick().then(() =>
+      requestAnimationFrame(() => {
+        const main = document.querySelector("main");
+        if (main) measure(main);
+      }),
+    );
+  });
+
   const SOURCES: { id: Source; label: string }[] = [
     { id: "all", label: "All" },
     { id: "apple", label: "Apple Music" },
@@ -20,7 +52,7 @@
 </script>
 
 <!-- the empty parts drag the window; controls carry no attribute, so they stay clickable -->
-<header class="strip" data-tauri-drag-region>
+<header class="strip" class:scrolled bind:this={strip} data-tauri-drag-region>
   <div class="history" data-tauri-drag-region>
     <button type="button" class="icon" onclick={back} disabled={!canBack()} aria-label="Back" data-tip="Back (⌘[)" data-tip-below>
       <ChevronLeft size={19} />
@@ -52,7 +84,9 @@
       ⌘K
     </button>
   </div>
-  <div class="gap" data-tauri-drag-region></div>
+  <div class="gap" data-tauri-drag-region>
+    <span class="heading" class:away aria-hidden="true">{heading}</span>
+  </div>
   {#if sources}
     <div class="source" role="group" aria-label="Music source">
       {#each SOURCES as s (s.id)}
@@ -72,7 +106,12 @@
     min-width: 0;
     padding: 0 20px 0 22px;
     background: var(--ground);
+    /* drawn inside, so nothing moves when it appears */
+    box-shadow: inset 0 -1px 0 transparent;
     user-select: none;
+  }
+  .strip.scrolled {
+    box-shadow: inset 0 -1px 0 var(--rule);
   }
   .history {
     display: flex;
@@ -131,8 +170,35 @@
     color: var(--text);
   }
   .gap {
+    display: flex;
     flex: 1;
+    align-items: center;
+    justify-content: center;
     align-self: stretch;
+    min-width: 0;
+  }
+  /* clicks pass to the drag region under it */
+  .heading {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 600;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition:
+      opacity 150ms ease-out,
+      transform 150ms ease-out;
+  }
+  .heading.away {
+    opacity: 1;
+    transform: none;
+  }
+  .history .icon:active:not(:disabled),
+  .source button:active {
+    transform: scale(0.97);
   }
   .source {
     display: flex;
@@ -158,6 +224,11 @@
     background: var(--raised);
     color: var(--text);
     font-weight: 600;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .heading {
+      transition: none;
+    }
   }
   @media (max-width: 820px) {
     .strip {
