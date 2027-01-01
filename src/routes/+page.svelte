@@ -130,11 +130,11 @@
   const albumCount = (ts: Track[]) => new Set(ts.map(albumKey).filter(Boolean)).size;
   // Favorites has its own row and page, so it is not among the playlists
   // Plinth's own, then the read-only ones from Apple Music
-  let all = $derived(allPlaylists());
-  let lists = $derived(all.filter((p) => p.id !== FAVORITES));
-  let fav = $derived(all.find((p) => p.id === FAVORITES));
+  let everyList = $derived(allPlaylists());
+  let lists = $derived(everyList.filter((p) => p.id !== FAVORITES));
+  let fav = $derived(everyList.find((p) => p.id === FAVORITES));
   let favTracks = $derived(view === "favorites" && fav ? tracksOf(fav) : []);
-  let pl = $derived(sel?.kind === "playlist" ? all.find((p) => p.id === sel!.v) : undefined);
+  let pl = $derived(sel?.kind === "playlist" ? everyList.find((p) => p.id === sel!.v) : undefined);
   let plTracks = $derived(pl ? tracksOf(pl) : []);
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
@@ -180,7 +180,7 @@
         const ts = byArtist.get(pin.id);
         if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
       } else {
-        const p = all.find((x) => x.id === pin.id);
+        const p = everyList.find((x) => x.id === pin.id);
         if (p) items.push({ key, pin, kind: pin.kind, label: p.name, cover: coverPathOf(p), paths: () => tracksOf(p).map((t) => t.path) });
       }
     }
