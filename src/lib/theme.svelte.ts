@@ -266,8 +266,10 @@ export async function refreshGallery(): Promise<Theme[]> {
       }
     }
     theme.gallery = [...BUILTIN_THEMES, ...parsed];
-  } catch {
+  } catch (e) {
+    // the built-in themes stay usable, and the page says that the download failed
     theme.gallery = [...BUILTIN_THEMES];
+    throw e;
   } finally {
     clearTimeout(timer);
   }
