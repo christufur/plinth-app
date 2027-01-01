@@ -8,8 +8,16 @@
   import { library, pick, removeFolder } from "$lib/library.svelte";
   import { folderName, inFolder } from "$lib/folders";
   import { confirm } from "@tauri-apps/plugin-dialog";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import { apple, refreshStatus, toggleApple } from "$lib/apple.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
+  import { LISTENBRAINZ_SETTINGS_URL } from "$lib/listenbrainz";
+  import {
+    listenbrainz,
+    refreshListenBrainz,
+    connectListenBrainz,
+    disconnectListenBrainz,
+  } from "$lib/listenbrainz.svelte";
   import { theme, isBuiltin, applyTheme, install, previewTheme } from "$lib/theme.svelte";
   import {
     KEYBOARD_SHORTCUTS,
@@ -39,6 +47,7 @@
 
   let appName = $state("Plinth");
   let appVersion = $state<string | null>(null);
+  let lbToken = $state("");
 
   const sectionIcons = {
     appearance: Palette,
@@ -49,6 +58,7 @@
 
   onMount(async () => {
     void refreshStatus();
+    void refreshListenBrainz();
     try {
       const name = await getName();
       if (typeof name === "string" && name.trim()) appName = name.trim();
@@ -72,6 +82,27 @@
   function toggleMovingColours() {
     movingColours = !movingColours;
     setAmbientEnabled(movingColours);
+  }
+
+  async function handleLbConnect(e: SubmitEvent) {
+    e.preventDefault();
+    if (listenbrainz.connecting) return;
+    const ok = await connectListenBrainz(lbToken);
+    if (ok) lbToken = "";
+  }
+
+  async function handleLbDisconnect() {
+    if (listenbrainz.disconnecting) return;
+    await disconnectListenBrainz();
+    lbToken = "";
+  }
+
+  async function openListenBrainzSettings() {
+    try {
+      await openUrl(LISTENBRAINZ_SETTINGS_URL);
+    } catch {
+      // ignore outside Tauri shell
+    }
   }
 
   const songsIn = (folder: string) => library.tracks.filter((t) => inFolder(t.path, folder)).length;
@@ -229,6 +260,83 @@
             >
               <span class="thumb"></span>
             </button>
+          </div>
+
+          <div class="setting-row lb-row">
+            <div class="row-info">
+              <div class="row-label">ListenBrainz</div>
+              <p class="row-help">
+                Sends the songs you play to your ListenBrainz profile. Only title, artist, album, length and time are sent.
+              </p>
+            </div>
+
+            {#if listenbrainz.connected && !listenbrainz.authFailed}
+              <div class="lb-connected">
+                <span class="lb-status">Connected as <strong>{listenbrainz.userName}</strong></span>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={listenbrainz.disconnecting}
+                  onclick={handleLbDisconnect}
+                >
+                  Disconnect
+                </button>
+              </div>
+              {#if !online.enabled}
+                <p class="row-help lb-full">
+                  Online lookups are off. Counted plays wait until you turn Online lookups back on.
+                </p>
+              {/if}
+            {:else}
+              <form class="lb-form" onsubmit={handleLbConnect}>
+                <label class="lb-label" for="lb-token">User token</label>
+                <div class="lb-input-row">
+                  <input
+                    id="lb-token"
+                    type="password"
+                    class="lb-input"
+                    autocomplete="off"
+                    spellcheck="false"
+                    disabled={listenbrainz.connecting}
+                    bind:value={lbToken}
+                    oninput={() => {
+                      if (listenbrainz.error) listenbrainz.error = null;
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    class="btn"
+                    disabled={listenbrainz.connecting}
+                  >
+                    {listenbrainz.connecting ? "Connecting…" : "Connect"}
+                  </button>
+                  {#if listenbrainz.authFailed}
+                    <button
+                      type="button"
+                      class="btn"
+                      disabled={listenbrainz.disconnecting}
+                      onclick={handleLbDisconnect}
+                    >
+                      Disconnect
+                    </button>
+                  {/if}
+                </div>
+                <p class="lb-hint">
+                  Find your user token at
+                  <button type="button" class="lb-link" onclick={openListenBrainzSettings}>
+                    listenbrainz.org/settings
+                  </button>.
+                </p>
+              </form>
+            {/if}
+
+            {#if listenbrainz.error}
+              <p class="lb-error lb-full" role="alert">{listenbrainz.error}</p>
+            {:else if listenbrainz.authFailed}
+              <p class="lb-error lb-full" role="alert">
+                Your ListenBrainz token no longer works. Waiting plays are kept. Paste a new user token from listenbrainz.org/settings and connect again, or disconnect.
+              </p>
+            {/if}
           </div>
 
           <div class="setting-row">
@@ -551,6 +659,83 @@
     height: 30px;
     padding: 0 12px;
     font-size: var(--fs-small);
+  }
+
+  .lb-row {
+    align-items: center;
+  }
+  .lb-connected {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    flex: none;
+  }
+  .lb-status {
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+  .lb-status strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .lb-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1 0 100%;
+    max-width: 30rem;
+  }
+  .lb-label {
+    font-size: var(--fs-small);
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .lb-input-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .lb-input {
+    flex: 1 1 14rem;
+    min-width: 0;
+    box-sizing: border-box;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--control);
+    border-radius: var(--radius-control);
+    background: var(--ground);
+    color: var(--text);
+  }
+  .lb-input:disabled {
+    opacity: 0.6;
+  }
+  .lb-hint {
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+  .lb-link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .lb-link:hover {
+    opacity: 0.8;
+  }
+  .lb-error {
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--negative);
+  }
+  .lb-full {
+    flex: 1 0 100%;
   }
 
   /* Collapse the section list into a top strip in compact windows (such as 720x480 with the app sidebar). */
