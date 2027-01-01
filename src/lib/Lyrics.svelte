@@ -1,9 +1,19 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import { player, seek } from "$lib/player.svelte";
   import { lyricsOf, online, type FetchedLyrics } from "$lib/online.svelte";
-  import { lineAt, parseLrc } from "$lib/lrc";
-  import { SCROLL_KEYS, centeredScrollTop, isManualScroll } from "$lib/lyricsFollow";
+  import { lineAt, parseSynced, type Line } from "$lib/lrc";
+  import {
+    SCROLL_KEYS,
+    centeredScrollTop,
+    gapWindow,
+    hasWordTimes,
+    interpPos,
+    isManualScroll,
+    lineOpacity,
+    wordFill,
+  } from "$lib/lyricsFollow";
 
   let { track }: { track: string | null } = $props();
 
@@ -39,12 +49,17 @@
     return () => clearTimeout(wait);
   });
 
-  let lines = $derived(lyrics?.synced ? parseLrc(lyrics.synced) : []);
+  let lines = $derived(lyrics?.synced ? parseSynced(lyrics.synced) : []);
   // Memoized by value in Svelte 5: position ticks inside the same line produce no downstream updates.
   let active = $derived(lines.length ? lineAt(lines, player.pos) : -1);
+  let worded = $derived(hasWordTimes(lines));
+
+  function lineEls(box: HTMLElement): HTMLElement[] {
+    return [...box.querySelectorAll<HTMLElement>(":scope > .line")];
+  }
 
   function scrollToIndex(box: HTMLElement, idx: number, smooth: boolean) {
-    const el = box.children[idx] as HTMLElement | undefined;
+    const el = lineEls(box)[idx];
     if (!el) return;
     const allowSmooth = smooth && !matchMedia("(prefers-reduced-motion: reduce)").matches;
     programmaticUntil = performance.now() + (allowSmooth ? 700 : 100);
@@ -52,6 +67,59 @@
       top: centeredScrollTop(el.offsetTop, el.clientHeight, box.clientHeight),
       behavior: allowSmooth ? "smooth" : "auto",
     });
+  }
+
+  function paintLines(box: HTMLElement, idx: number) {
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const els = lineEls(box);
+    const pos = player.pos;
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      const line = lines[i];
+      const d = idx < 0 ? i + 1 : i - idx;
+      const bgOn = !!line?.background && pos >= line.time && pos < (line.end ?? line.time + 4);
+      el.style.opacity = String(bgOn ? 0.7 : lineOpacity(d));
+      el.classList.toggle("active", i === idx || bgOn);
+      el.classList.toggle("far", Math.abs(d) >= 4 && !reduce && i !== idx && !bgOn);
+      if (i === idx) el.setAttribute("aria-current", "true");
+      else el.removeAttribute("aria-current");
+      const fill = i === idx || bgOn ? null : i < idx ? 1 : 0;
+      if (fill != null) {
+        for (const w of el.querySelectorAll<HTMLElement>(".word")) w.style.setProperty("--fill", String(fill));
+      }
+    }
+  }
+
+  function paintWords(box: HTMLElement, idx: number, pos: number) {
+    const els = lineEls(box);
+    const paint = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      for (const w of el.querySelectorAll<HTMLElement>(".word")) {
+        w.style.setProperty("--fill", String(wordFill(pos, Number(w.dataset.t), Number(w.dataset.e))));
+      }
+    };
+    paint(els[idx]);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.background && pos >= line.time && pos < (line.end ?? line.time + 4)) paint(els[i]);
+    }
+  }
+
+  function paintGap(box: HTMLElement, pos: number) {
+    for (const gap of box.querySelectorAll<HTMLElement>(":scope > .gap")) {
+      const start = Number(gap.dataset.start);
+      const end = Number(gap.dataset.end);
+      const on = pos >= start && pos < end;
+      gap.hidden = !on;
+      if (!on) continue;
+      const p = wordFill(pos, start, end);
+      const dots = gap.querySelectorAll<HTMLElement>(".dot");
+      dots.forEach((dot, i) => {
+        const a = i / dots.length;
+        const b = (i + 1) / dots.length;
+        dot.style.setProperty("--fill", String(p <= a ? 0 : p >= b ? 1 : (p - a) / (b - a)));
+      });
+    }
   }
 
   // Track previous active index in plain JS so line transitions mutate only O(1) DOM nodes
@@ -72,30 +140,64 @@
       box.scrollTop = 0;
     }
 
-    if (prevActive >= 0 && prevActive !== idx) {
-      const old = box.children[prevActive] as HTMLElement | undefined;
-      old?.classList.remove("active");
-      old?.removeAttribute("aria-current");
-      for (let d = 1; d <= 2; d++) {
-        (box.children[prevActive + d] as HTMLElement | undefined)?.classList.remove("upcoming");
-      }
-    }
+    paintLines(box, idx);
+    paintGap(box, untrack(() => player.pos));
 
-    if (idx >= 0) {
-      const cur = box.children[idx] as HTMLElement | undefined;
-      if (cur) {
-        cur.classList.add("active");
-        cur.setAttribute("aria-current", "true");
-        for (let d = 1; d <= 2; d++) {
-          (box.children[idx + d] as HTMLElement | undefined)?.classList.add("upcoming");
-        }
-        if (following) {
-          scrollToIndex(box, idx, prevActive >= 0);
-        }
-      }
+    if (idx >= 0 && following && idx !== prevActive) {
+      scrollToIndex(box, idx, prevActive >= 0);
     }
 
     prevActive = idx;
+  });
+
+  // One rAF clock between 250 ms position events, only while words can fill.
+  $effect(() => {
+    const box = listEl;
+    const currentLines = lines;
+    const playing = player.state === "playing";
+    const pos = player.pos;
+    if (!box || !worded || !currentLines.length) return;
+
+    let eventPos = pos;
+    let eventAt = performance.now();
+    let raf = 0;
+    let stopped = false;
+
+    const tick = (now: number) => {
+      if (stopped) return;
+      if (document.visibilityState !== "visible" || player.state !== "playing") return;
+      const t = interpPos(eventPos, eventAt, now, true);
+      const idx = lineAt(currentLines, t);
+      paintWords(box, idx, t);
+      paintGap(box, t);
+      raf = requestAnimationFrame(tick);
+    };
+
+    const onVis = () => {
+      if (document.visibilityState === "visible" && player.state === "playing" && !raf) {
+        eventAt = performance.now();
+        eventPos = player.pos;
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+
+    paintWords(box, lineAt(currentLines, pos), pos);
+    paintGap(box, pos);
+    if (playing && document.visibilityState === "visible") raf = requestAnimationFrame(tick);
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  });
+
+  $effect(() => {
+    const pos = player.pos;
+    const box = listEl;
+    if (!box || worded) return;
+    paintGap(box, pos);
   });
 
   function pauseFollow() {
@@ -127,6 +229,10 @@
   function seekToLine(time: number) {
     following = true;
     seek(time);
+  }
+
+  function gapAfter(i: number, sheet: Line[]) {
+    return gapWindow(sheet, i);
   }
 </script>
 
@@ -164,10 +270,37 @@
     {:else if loading}
       <p class="status">Looking up lyrics…</p>
     {:else if lines.length}
+      {@const intro = gapAfter(-1, lines)}
+      {#if intro}
+        <div class="gap" data-start={intro.start} data-end={intro.end} hidden>
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        </div>
+      {/if}
       {#each lines as line, i (i)}
-        <button type="button" class="line" tabindex="-1" onclick={() => seekToLine(line.time)}>
-          {line.text}
+        <button
+          type="button"
+          class="line"
+          class:second={line.agent === "second"}
+          class:bg={line.background}
+          tabindex="-1"
+          onclick={() => seekToLine(line.time)}
+        >
+          {#if line.words?.length}
+            {#each line.words as word, wi (wi)}
+              <span class="word" data-t={word.time} data-e={word.end}
+                ><span class="w-base">{word.text}</span><span class="w-fill" aria-hidden="true">{word.text}</span></span
+              >{wi < line.words.length - 1 ? " " : ""}
+            {/each}
+          {:else}
+            {line.text}
+          {/if}
         </button>
+        {@const gap = gapAfter(i, lines)}
+        {#if gap}
+          <div class="gap" data-start={gap.start} data-end={gap.end} hidden>
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          </div>
+        {/if}
       {/each}
     {:else if lyrics?.plain ?? lyrics?.synced}
       <!-- synced lines that didn't parse still read better than nothing -->
@@ -236,20 +369,72 @@
     font-family: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
     font-size: 22px;
     line-height: 1.45;
-    color: var(--faint);
+    color: var(--text);
     cursor: pointer;
     overflow-wrap: anywhere;
   }
   .line:hover {
-    color: var(--muted);
-  }
-  .line:global(.upcoming) {
-    color: var(--muted);
+    opacity: 1;
   }
   .line:global(.active) {
     border-left-color: var(--accent);
     color: var(--text);
     font-weight: 600;
+  }
+  .line:global(.far) {
+    filter: blur(1.2px);
+  }
+  .line.second {
+    text-align: right;
+    padding: 4px 18px 4px 8px;
+    border-left: none;
+    border-right: 2px solid transparent;
+    border-radius: var(--radius-small) 0 0 var(--radius-small);
+  }
+  .line.second:global(.active) {
+    border-right-color: var(--accent);
+  }
+  .line.bg {
+    font-size: 16px;
+    font-weight: 500;
+  }
+  .word {
+    position: relative;
+    display: inline-block;
+  }
+  .line:global(.active) .w-base {
+    color: var(--muted);
+  }
+  .line:global(.active) .w-fill {
+    color: var(--text);
+  }
+  .w-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: calc(var(--fill, 0) * 100%);
+    overflow: hidden;
+    white-space: nowrap;
+    color: var(--text);
+    pointer-events: none;
+  }
+  .line:not(:global(.active)) .w-fill {
+    width: 0;
+  }
+  .gap {
+    display: flex;
+    gap: 8px;
+    padding: 8px 18px;
+  }
+  .gap[hidden] {
+    display: none;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--faint);
+    opacity: calc(0.25 + 0.55 * var(--fill, 0));
   }
   .plain {
     white-space: pre-wrap;
@@ -304,6 +489,9 @@
       line-height: 1.4;
       padding: 3px 6px 3px 14px;
     }
+    .line.bg {
+      font-size: 14px;
+    }
     .plain {
       font-size: 16px;
       line-height: 1.55;
@@ -312,6 +500,9 @@
   @media (prefers-reduced-motion: reduce) {
     .follow-btn {
       transition: none;
+    }
+    .line:global(.far) {
+      filter: none;
     }
   }
 </style>

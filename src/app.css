@@ -45,6 +45,7 @@
   --pad: 28px;
   --fs-title: 26px;
   --fs-small: 12px;
+  --ambient-blur: 42px;
 }
 body {
   margin: 0;

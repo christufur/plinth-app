@@ -1,7 +1,50 @@
+import { parseTtml } from "./ttml";
+
 // LRC time tags: [mm:ss], [mm:ss.xx] or [mm:ss.xxx]; a line can carry several, one per repeat
 const TIME = /\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+// Enhanced LRC word tags: <mm:ss.xx> before each word
+const WORD = /<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>/g;
 
-export type Line = { time: number; text: string };
+export type Word = { time: number; end: number; text: string };
+export type Line = {
+  time: number;
+  end?: number;
+  text: string;
+  words?: Word[];
+  agent?: "first" | "second";
+  background?: boolean;
+};
+
+function fracOf(raw: string | undefined): number {
+  return raw ? Number(raw.padEnd(3, "0")) / 1000 : 0;
+}
+
+function stamp(min: string, sec: string, frac?: string): number {
+  return Number(min) * 60 + Number(sec) + fracOf(frac);
+}
+
+function wordsOf(body: string): { text: string; words?: Word[] } {
+  WORD.lastIndex = 0;
+  if (!WORD.test(body)) return { text: body.replace(WORD, "").trim() };
+  WORD.lastIndex = 0;
+  const words: Word[] = [];
+  let last = 0;
+  let pending: { time: number; from: number } | null = null;
+  for (let m = WORD.exec(body); m; m = WORD.exec(body)) {
+    if (pending) {
+      const chunk = body.slice(pending.from, m.index).replace(/\s+/g, " ").trim();
+      if (chunk) words.push({ time: pending.time, end: stamp(m[1], m[2], m[3]), text: chunk });
+    }
+    pending = { time: stamp(m[1], m[2], m[3]), from: m.index + m[0].length };
+    last = m.index + m[0].length;
+  }
+  if (pending) {
+    const chunk = body.slice(pending.from).replace(/\s+/g, " ").trim();
+    if (chunk) words.push({ time: pending.time, end: pending.time, text: chunk });
+  }
+  const text = (words.length ? words.map((w) => w.text).join(" ") : body.slice(last).replace(WORD, "")).trim();
+  return words.length ? { text, words } : { text };
+}
 
 /** A synced lyrics sheet as sorted lines. Metadata tags ([ar:..], [offset:..]) and blank text drop out. */
 export function parseLrc(text: string): Line[] {
@@ -10,20 +53,45 @@ export function parseLrc(text: string): Line[] {
     const times: number[] = [];
     TIME.lastIndex = 0;
     for (let m = TIME.exec(raw); m; m = TIME.exec(raw)) {
-      // two digits are hundredths, three are milliseconds
-      const frac = m[3] ? Number(m[3].padEnd(3, "0")) / 1000 : 0;
-      times.push(Number(m[1]) * 60 + Number(m[2]) + frac);
+      times.push(stamp(m[1], m[2], m[3]));
     }
     if (!times.length) continue;
     const body = raw.replace(TIME, "").trim();
     // an instrumental gap, not a line to show
     if (!body) continue;
-    for (const time of times) lines.push({ time, text: body });
+    const parsed = wordsOf(body);
+    if (!parsed.text) continue;
+    for (const time of times) {
+      const line: Line = { time, text: parsed.text };
+      if (parsed.words && times.length === 1) {
+        line.words = parsed.words;
+        const last = parsed.words[parsed.words.length - 1];
+        if (last.end > last.time) line.end = last.end;
+      }
+      lines.push(line);
+    }
   }
-  return lines.sort((a, b) => a.time - b.time);
+  const sorted = lines.sort((a, b) => a.time - b.time);
+  for (let i = 0; i < sorted.length; i++) {
+    const line = sorted[i];
+    if (!line.words?.length) continue;
+    const next = sorted[i + 1];
+    const last = line.words[line.words.length - 1];
+    if (last.end <= last.time) last.end = next ? next.time : last.time + 0.4;
+    if (line.end == null) line.end = last.end;
+  }
+  return sorted;
 }
 
-/** Index of the line playing at `pos`, or -1 before the first one. */
+/** LRC, enhanced LRC, or TTML (starts with `<`). Bad input gives no lines. */
+export function parseSynced(text: string): Line[] {
+  const t = text.trim();
+  if (!t) return [];
+  if (t.startsWith("<")) return parseTtml(t);
+  return parseLrc(t);
+}
+
+/** Index of the line playing at `pos`, or -1 before the first one. Background vocals do not steal the sung line. */
 export function lineAt(lines: Line[], pos: number): number {
   let lo = 0;
   let hi = lines.length - 1;
@@ -35,5 +103,6 @@ export function lineAt(lines: Line[], pos: number): number {
       lo = mid + 1;
     } else hi = mid - 1;
   }
+  while (found >= 0 && lines[found].background) found--;
   return found;
 }
