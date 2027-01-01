@@ -400,9 +400,15 @@ describe("buildHomeShelves", () => {
     const albums = groupByAlbum(tracks);
     const plays: Play[] = new Array(PLAY_COUNT);
     for (let i = 0; i < PLAY_COUNT; i++) {
-      // Spread plays across 10,000 tracks over 120 days
-      const t = tracks[(i * 7) % 10_000];
-      plays[i] = { path: t.path, at: NOW - Math.floor(((PLAY_COUNT - i) / PLAY_COUNT) * 120 * 86_400) };
+      // Older half covers 10,000 tracks; the newer half only the first 5,000, so tracks
+      // 5,000–9,999 stay often played with a last play older than 30 days.
+      const pool = i < PLAY_COUNT / 2 ? 10_000 : 5_000;
+      const t = tracks[(i * 7) % pool];
+      const ageDays =
+        i < PLAY_COUNT / 2
+          ? 40 + ((PLAY_COUNT / 2 - i) / (PLAY_COUNT / 2)) * 80
+          : ((PLAY_COUNT - i) / (PLAY_COUNT / 2)) * 40;
+      plays[i] = { path: t.path, at: NOW - Math.floor(ageDays * 86_400) };
     }
     const favorites = new Set<string>();
     for (let i = 0; i < 500; i++) favorites.add(tracks[i * 50].path);

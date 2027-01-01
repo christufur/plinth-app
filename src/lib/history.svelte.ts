@@ -34,13 +34,18 @@ export const history = {
 export const playCountOf = (path: string) => stats.counts.get(path) ?? 0;
 export const lastPlayedOf = (path: string) => stats.lastPlayed.get(path);
 
+// plays counted before load_plays returns; merged without duplicating a play already on disk
+let early: Play[] = [];
+
 async function load() {
   try {
     const saved = await invoke<Play[]>("load_plays");
-    // Preserve any play counted before the initial load finished
-    const merged = plays.length ? [...saved, ...plays] : saved;
+    const seen = new Set(saved.map((p) => `${p.path}\t${p.at}`));
+    const extra = early.filter((p) => !seen.has(`${p.path}\t${p.at}`));
+    const merged = extra.length ? [...saved, ...extra] : saved;
     plays = merged;
     stats = summarizePlays(merged);
+    early = [];
     loaded = true;
     error = null;
   } catch (e) {
@@ -50,6 +55,7 @@ async function load() {
 load();
 
 function recordPlay(play: Play) {
+  if (!loaded) early.push(play);
   plays = [...plays, play];
   stats = applyPlayStat(stats, play);
   invoke("log_play", { path: play.path, at: play.at }).catch((e) => {
@@ -61,6 +67,7 @@ export async function clearPlays(): Promise<boolean> {
   try {
     await invoke("clear_plays");
     plays = [];
+    early = [];
     stats = summarizePlays([]);
     error = null;
     return true;

@@ -142,10 +142,12 @@ export function summarizePlays(plays: readonly Play[]): PlayStats {
 
 // Incremental O(1) update when a new play is logged in memory.
 export function applyPlayStat(stats: PlayStats, play: Play): PlayStats {
-  stats.counts.set(play.path, (stats.counts.get(play.path) ?? 0) + 1);
-  const prev = stats.lastPlayed.get(play.path);
-  if (prev === undefined || play.at > prev) stats.lastPlayed.set(play.path, play.at);
-  return { counts: stats.counts, lastPlayed: stats.lastPlayed };
+  const counts = new Map(stats.counts);
+  const lastPlayed = new Map(stats.lastPlayed);
+  counts.set(play.path, (counts.get(play.path) ?? 0) + 1);
+  const prev = lastPlayed.get(play.path);
+  if (prev === undefined || play.at > prev) lastPlayed.set(play.path, play.at);
+  return { counts, lastPlayed };
 }
 
 export type RecentTrack<T extends { path: string }> = {
