@@ -1196,6 +1196,17 @@ mod macos {
             let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
             return Some(n.unsignedIntValue());
         }
+        if let Some(aed_cls) = AnyClass::get(c"NSAppleEventDescriptor") {
+            let is_aed: Bool = unsafe { msg_send![obj, isKindOfClass: aed_cls] };
+            if is_aed.as_bool() {
+                let code: u32 = unsafe { msg_send![obj, enumCodeValue] };
+                if code != 0 {
+                    return Some(code);
+                }
+                let int_val: i32 = unsafe { msg_send![obj, int32Value] };
+                return Some(int_val as u32);
+            }
+        }
         None
     }
 
@@ -1234,6 +1245,15 @@ mod macos {
         if is_url.as_bool() {
             let u = unsafe { &*(obj as *const AnyObject as *const NSURL) };
             return u.path().map(|p| p.to_string());
+        }
+        if let Some(aed_cls) = AnyClass::get(c"NSAppleEventDescriptor") {
+            let is_aed: Bool = unsafe { msg_send![obj, isKindOfClass: aed_cls] };
+            if is_aed.as_bool() {
+                let url: Option<Retained<NSURL>> = unsafe { msg_send![obj, fileURLValue] };
+                if let Some(u) = url {
+                    return u.path().map(|p| p.to_string());
+                }
+            }
         }
         None
     }
@@ -2452,5 +2472,133 @@ mod tests {
         assert!(!sm.has_active());
         // Saved position so explicit Resume in Plinth can recover cleanly.
         assert_eq!(sm.take_detached(), Some((format!("apple:{ID_A}"), 42.0)));
+    }
+
+    /// Live Music.app smoke test (never prints track/artist names, restores volume).
+    /// Run manually with: `cargo test -j2 -- --ignored live_apple_engine --nocapture`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_apple_engine() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let handle = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            println!("[+{ms}ms] event: {:?}", ev);
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        let (st_tx, st_rx) = mpsc::channel();
+        handle.send(Cmd::Status(st_tx));
+        let st = st_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        println!("status: {:?}", st);
+        assert_eq!(st.state, AppleStatusState::Ready);
+
+        let t_lib = Instant::now();
+        let (lib_tx, lib_rx) = mpsc::channel();
+        handle.send(Cmd::Library {
+            local_folder: None,
+            reply: lib_tx,
+        });
+        let tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let lib_ms = t_lib.elapsed().as_millis();
+        println!("library: {} songs in {} ms", tracks.len(), lib_ms);
+        assert!(!tracks.is_empty(), "expected at least one song in Music library");
+
+        let t_fav = Instant::now();
+        let (fav_tx, fav_rx) = mpsc::channel();
+        handle.send(Cmd::Favorites {
+            local_folder: None,
+            reply: fav_tx,
+        });
+        let favs = fav_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        println!("favorites: {} songs in {} ms", favs.len(), t_fav.elapsed().as_millis());
+
+        // Pick a song with duration >= 20s for playback test (never log title or artist).
+        let sample = tracks
+            .iter()
+            .find(|t| t.secs >= 20.0)
+            .unwrap_or(&tracks[0]);
+        let path = sample.path.clone();
+        let dur = sample.secs;
+        println!(
+            "selected track: {} dur={:.2}s added={} has_artist={} has_album={}",
+            path,
+            dur,
+            sample.added,
+            sample.artist.is_some(),
+            sample.album.is_some()
+        );
+
+        // Cover art test.
+        let t_cov = Instant::now();
+        let (cov_tx, cov_rx) = mpsc::channel();
+        handle.send(Cmd::CoverArt {
+            path: path.clone(),
+            reply: cov_tx,
+        });
+        let cov = cov_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        println!(
+            "cover_art: {} bytes in {} ms",
+            cov.as_ref().map_or(0, Vec::len),
+            t_cov.elapsed().as_millis()
+        );
+        if let Some(b) = &cov {
+            assert!(
+                b.starts_with(&[0xFF, 0xD8]) || b.starts_with(&[0x89, b'P', b'N', b'G']),
+                "cover art should be JPEG or PNG"
+            );
+        }
+
+        // Play at low volume (0.2), then pause, resume, seek near end, wait for natural TrackEnded.
+        let t_play = Instant::now();
+        handle.send(Cmd::Play {
+            gen: 1,
+            path: path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        println!("after play (2s): elapsed={}ms", t_play.elapsed().as_millis());
+
+        // Pause
+        handle.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(800));
+
+        // Resume
+        handle.send(Cmd::Resume { gen: 1, volume: 0.2 });
+        std::thread::sleep(Duration::from_millis(800));
+
+        // Seek near end (3 seconds before end) and wait for natural end.
+        let seek_target = (dur - 3.0).max(0.0);
+        println!("seeking to {:.2}s of {:.2}s", seek_target, dur);
+        handle.send(Cmd::Seek {
+            gen: 1,
+            secs: seek_target,
+        });
+        std::thread::sleep(Duration::from_secs(6));
+
+        // Restore original volume (1.0 = 100) and stop cleanly.
+        handle.send(Cmd::Volume { vol: 1.0 });
+        std::thread::sleep(Duration::from_millis(300));
+        handle.send(Cmd::Stop { gen: 2 });
+        std::thread::sleep(Duration::from_millis(300));
+
+        let evs = events.lock().unwrap();
+        let ended_count = evs
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        let pos_count = evs
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        println!("summary: total_events={} pos_events={} track_ended={}", evs.len(), pos_count, ended_count);
+        assert!(pos_count >= 2, "expected position polls while playing");
+        assert_eq!(ended_count, 1, "expected exactly one TrackEnded");
     }
 }
