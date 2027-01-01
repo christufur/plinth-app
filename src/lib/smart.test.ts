@@ -157,3 +157,39 @@ describe("sort and limit", () => {
     expect(titles(lib)).toEqual(before);
   });
 });
+
+describe("plays and last played", () => {
+  const NOW = Date.UTC(2026, 0, 15, 12) / 1000;
+  const daysAgo = (n: number) => Math.floor(NOW - n * 86_400);
+  const plays = {
+    counts: new Map([
+      ["Blue.mp3", 4],
+      ["A Case of You.mp3", 1],
+    ]),
+    lastPlayed: new Map([
+      ["Blue.mp3", daysAgo(2)],
+      ["A Case of You.mp3", daysAgo(40)],
+    ]),
+  };
+  const got = (rs: Rule[], more: Partial<SmartRules> = {}) =>
+    titles(smartTracks(rules(rs, more), lib, undefined, NOW, plays));
+
+  test("never-played songs count as 0 plays", () => {
+    expect(got([rule("plays", "is", "0")])).toEqual(["So What", "Untagged"]);
+    expect(got([rule("plays", "at least", "1")])).toEqual(["Blue", "A Case of You"]);
+    expect(got([rule("plays", "at most", "1")])).toEqual(["A Case of You", "So What", "Untagged"]);
+  });
+  test("never-played songs are in no last played range", () => {
+    expect(got([rule("last played", "in the last", "7")])).toEqual(["Blue"]);
+    expect(got([rule("last played", "before", "2026-01-01")])).toEqual(["A Case of You"]);
+    expect(got([rule("last played", "after", "2025-01-01")])).toEqual(["Blue", "A Case of You"]);
+    expect(got([rule("last played", "in the last", "")])).toEqual(["Blue", "A Case of You"]);
+  });
+  test("sort by plays is most first, never played last with the zeros; last played is newest first", () => {
+    expect(got([], { sort: "plays" })).toEqual(["Blue", "A Case of You", "So What", "Untagged"]);
+    expect(got([], { sort: "last played" })).toEqual(["Blue", "A Case of You", "So What", "Untagged"]);
+  });
+  test("old saved rules still load without play fields", () => {
+    expect(titles(smartTracks(rules([rule("year", "is", "1971")]), lib))).toEqual(["Blue", "A Case of You"]);
+  });
+});
