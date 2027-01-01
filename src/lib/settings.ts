@@ -72,6 +72,7 @@ export const KEYBOARD_SHORTCUTS: readonly ShortcutItem[] = [
   { keys: ["↑", "↓"], action: "Move track selection, or adjust volume when no list is open" },
   { keys: ["Shift+↑", "Shift+↓"], action: "Adjust volume anywhere" },
   { keys: ["Ctrl/⌘+F"], action: "Focus library search" },
+  { keys: ["F"], action: "Full screen on Now Playing" },
   { keys: ["Ctrl/⌘+1"], action: "Open Tracks" },
   { keys: ["Ctrl/⌘+2"], action: "Open Albums" },
   { keys: ["Ctrl/⌘+3"], action: "Open Artists" },

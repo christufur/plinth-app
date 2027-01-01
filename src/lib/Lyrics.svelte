@@ -78,7 +78,7 @@
       const line = lines[i];
       const d = idx < 0 ? i + 1 : i - idx;
       const bgOn = !!line?.background && pos >= line.time && pos < (line.end ?? line.time + 4);
-      el.style.opacity = String(bgOn ? 0.7 : lineOpacity(d));
+      el.style.opacity = String(bgOn || line?.background ? Math.max(0.78, lineOpacity(d)) : lineOpacity(d));
       el.classList.toggle("active", i === idx || bgOn);
       el.classList.toggle("far", Math.abs(d) >= 4 && !reduce && i !== idx && !bgOn);
       if (i === idx) el.setAttribute("aria-current", "true");
@@ -367,7 +367,7 @@
     border-left: 2px solid transparent;
     border-radius: 0 var(--radius-small) var(--radius-small) 0;
     font-family: ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-    font-size: 22px;
+    font-size: var(--lyric-size, 22px);
     line-height: 1.45;
     color: var(--text);
     cursor: pointer;
@@ -395,7 +395,7 @@
     border-right-color: var(--accent);
   }
   .line.bg {
-    font-size: 16px;
+    font-size: 0.75em;
     font-weight: 500;
   }
   .word {

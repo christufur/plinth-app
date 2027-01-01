@@ -1,7 +1,7 @@
 <script lang="ts">
   import { player } from "$lib/player.svelte";
   import { theme } from "$lib/theme.svelte";
-  import { parseCssColor, scrimStrength, tintForTheme, type Rgb } from "$lib/ambient";
+  import { parseCssColor, SATURATE, saturate, scrimStrength, tintForTheme, type Rgb } from "$lib/ambient";
 
   let { src, enabled }: { src: string | null; enabled: boolean } = $props();
 
@@ -57,7 +57,7 @@
         ctx.drawImage(img, 0, 0, 8, 8);
         const data = ctx.getImageData(0, 0, 8, 8).data;
         const samples: Rgb[] = [];
-        for (let i = 0; i < data.length; i += 4) samples.push([data[i], data[i + 1], data[i + 2]]);
+        for (let i = 0; i < data.length; i += 4) samples.push(saturate([data[i], data[i + 1], data[i + 2]]));
         const ink = readInk(el);
         if (!ink) {
           scrim = 1;
@@ -104,12 +104,14 @@
     bind:this={root}
     aria-hidden="true"
     style:--scrim={String(scrim)}
+    style:--saturate={SATURATE}
   >
     {#if prev}
       <img class="layer out" class:fade src={prev} alt="" />
     {/if}
     {#if shown}
       <img class="layer in" class:fade src={shown} alt="" />
+      <img class="layer turn" src={shown} alt="" />
     {/if}
     <div class="scrim"></div>
   </div>
@@ -129,12 +131,33 @@
     width: 124%;
     height: 124%;
     object-fit: cover;
-    filter: blur(var(--ambient-blur));
+    filter: blur(var(--ambient-blur)) saturate(var(--saturate));
+    /* keeps the blurred picture as one GPU layer, so moving it does not blur it again */
+    will-change: transform;
     transform: scale(1.08);
     opacity: 1;
   }
+  /* the same cover turned around and half clear: two slow layers never line up the same way twice */
+  .layer.turn {
+    transform: rotate(180deg) scale(1.5);
+    opacity: 0.5;
+  }
   .light .layer {
     opacity: 0.45;
+  }
+  .light .layer.turn {
+    opacity: 0.25;
+  }
+  .moving .layer.turn {
+    animation: turn 46s ease-in-out infinite alternate;
+  }
+  @keyframes turn {
+    from {
+      transform: rotate(180deg) scale(1.5) translate3d(-8%, 5%, 0);
+    }
+    to {
+      transform: rotate(215deg) scale(1.7) translate3d(8%, -6%, 0);
+    }
   }
   .layer.out.fade {
     opacity: 0;
@@ -158,10 +181,10 @@
   }
   @keyframes drift {
     from {
-      transform: scale(1.08) translate3d(-2%, -1%, 0);
+      transform: scale(1.15) translate3d(-5%, -3%, 0);
     }
     to {
-      transform: scale(1.14) translate3d(2%, 1.5%, 0);
+      transform: scale(1.35) translate3d(5%, 4%, 0);
     }
   }
   .scrim {
@@ -172,6 +195,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .layer,
+    .moving .layer.turn,
     .moving .layer.in,
     .moving .layer.in.fade,
     .layer.out.fade {

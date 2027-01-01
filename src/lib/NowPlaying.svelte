@@ -84,6 +84,8 @@
   }
 
   function onWinKey(e: KeyboardEvent) {
+    // an open dialog owns the keyboard
+    if ((e.target as HTMLElement | null)?.closest?.("dialog")) return;
     if (e.key === "Escape" && full) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -105,11 +107,21 @@
       colours = ambientEnabled();
     };
     window.addEventListener("storage", onStore);
+    // the system can leave full screen without us (the green button, a gesture)
+    const onResize = async () => {
+      const on = await getCurrentWindow().isFullscreen().catch(() => null);
+      if (on === false && full) {
+        full = false;
+        idle = false;
+      }
+    };
+    window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("keydown", onWinKey, true);
       window.removeEventListener("pointermove", bumpIdle);
       window.removeEventListener("pointerdown", bumpIdle);
       window.removeEventListener("storage", onStore);
+      window.removeEventListener("resize", onResize);
       if (idleTimer) clearTimeout(idleTimer);
     };
   });
@@ -382,8 +394,26 @@
     outline: none;
     overflow: hidden;
   }
+  /* over colour the quiet greys move closer to the text, which leaves room for a brighter field */
   .now-playing.ambient {
+    --muted: color-mix(in srgb, var(--text) 76%, var(--ground));
+    --faint: var(--muted);
+    --rule: color-mix(in srgb, var(--text) 16%, transparent);
+    --lyric-size: 24px;
+  }
+  .now-playing.ambient .np-bar {
     background: transparent;
+  }
+  .now-playing.ambient .fmt-tag {
+    color: var(--muted);
+  }
+  /* full screen covers the sidebar too: only the cover, the words and the colours */
+  .now-playing.full {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    --lyric-size: clamp(24px, 3cqw, 44px);
+    --sleeve: min(40cqw, 58cqh);
   }
   .now-playing > :not(.ambient) {
     position: relative;
@@ -487,7 +517,7 @@
 
   .np-body {
     display: grid;
-    grid-template-columns: minmax(220px, min(38cqw, 400px)) minmax(0, 1fr);
+    grid-template-columns: minmax(220px, var(--sleeve, min(38cqw, 400px))) minmax(0, 1fr);
     gap: 44px;
     align-items: stretch;
     padding: 28px 36px;

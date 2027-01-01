@@ -14,6 +14,9 @@ export function parseCssColor(raw: string): Rgb | null {
   }
   const rgb = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(s);
   if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  // what a color-mix() computes to
+  const srgb = /^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)/i.exec(s);
+  if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255];
   return null;
 }
 
@@ -66,6 +69,16 @@ export function scrimStrength(samples: Rgb[], inks: Rgb[], scrim: Rgb): number {
     else lo = mid;
   }
   return hi;
+}
+
+/** Same strength as the CSS filter on the field, so the scrim is measured on what is really shown. */
+export const SATURATE = 1.4;
+
+/** The CSS `saturate()` filter for one colour. */
+export function saturate([r, g, b]: Rgb, s = SATURATE): Rgb {
+  const grey = 0.213 * r + 0.715 * g + 0.072 * b;
+  const clamp = (c: number) => Math.min(255, Math.max(0, grey + s * (c - grey)));
+  return [clamp(r), clamp(g), clamp(b)];
 }
 
 /** Light theme: lift cover samples toward white so the field stays a pale tint. */

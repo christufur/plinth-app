@@ -4,6 +4,7 @@ import {
   contrastRatio,
   mix,
   parseCssColor,
+  saturate,
   scrimStrength,
   tintForTheme,
   type Rgb,
@@ -38,7 +39,15 @@ describe("parseCssColor", () => {
     expect(parseCssColor("#fff")).toEqual([255, 255, 255]);
     expect(parseCssColor("#121212")).toEqual([18, 18, 18]);
     expect(parseCssColor("rgb(1, 2, 3)")).toEqual([1, 2, 3]);
+    expect(parseCssColor("color(srgb 1 0 0.2)")).toEqual([255, 0, 51]);
   });
+});
+
+test("saturate leaves greys alone and pushes colours apart", () => {
+  expect(saturate([90, 90, 90]).map(Math.round)).toEqual([90, 90, 90]);
+  const [r, g] = saturate([200, 100, 100]);
+  expect(r).toBeGreaterThan(200);
+  expect(g).toBeLessThan(100);
 });
 
 describe("scrimStrength", () => {
