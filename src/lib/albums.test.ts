@@ -131,4 +131,11 @@ describe("buildTrackEntries", () => {
     expect(entries.map((e) => (e.kind === "disc" ? `D${e.disc}` : e.index))).toEqual(["D1", 0, 1, "D2", 2, 3]);
     expect(buildTrackEntries(multiDisc, false, false).map((e) => e.kind)).toEqual(["track", "track", "track", "track"]);
   });
+
+  test("gives each row its own key when a list holds the same song twice", () => {
+    const twice = [track({ path: "/1.flac" }), track({ path: "/2.flac" }), track({ path: "/1.flac" }), track({ path: "/1.flac" })];
+    const keys = buildTrackEntries(twice, false, false).map((e) => e.key);
+    expect(new Set(keys).size).toBe(4);
+    expect(keys[0]).toBe("/1.flac");
+  });
 });
