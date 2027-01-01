@@ -183,6 +183,8 @@ pub enum Cmd {
     Pause,
     /// Resume after [`Cmd::Pause`].
     Resume,
+    /// Stop playback immediately and drop any staged track without emitting `track_ended`.
+    Stop,
     /// Jump to this many seconds into the current track, clamped to its length.
     Seek(f64),
     /// Set the output volume, clamped to `0.0..=1.0`.
@@ -620,6 +622,21 @@ impl Engine {
         let _ = self.app.emit("state_changed", "paused");
     }
 
+    fn stop(&mut self) {
+        if let Some(old) = self.preloaded.take() {
+            old.cancel.store(true, Ordering::SeqCst);
+        }
+        if let Some(out) = &self.output {
+            out.player.clear();
+        }
+        self.current_path = None;
+        self.duration = 0.0;
+        self.pos_offset = 0.0;
+        self.last_pos = 0.0;
+        self.paused = false;
+        self.was_playing = false;
+    }
+
     fn resume(&mut self) {
         // an empty player with a track still set is one held while no device was open
         if self.output.as_ref().is_none_or(|o| o.player.empty()) {
@@ -756,13 +773,19 @@ pub fn spawn(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainSta
         loop {
             let cmd = rx.recv_timeout(Duration::from_millis(100));
             // a staged track that already began is the one playing now, so report it before the
-            // command changes anything: the frontend may be about to move the queue under it
-            let switched = engine.announce_switch();
+            // command changes anything: the frontend may be about to move the queue under it.
+            // Stop means another engine is taking over, so drop any staged switch quietly.
+            let switched = if matches!(cmd, Ok(Cmd::Stop)) {
+                false
+            } else {
+                engine.announce_switch()
+            };
             match cmd {
                 Ok(Cmd::Play(path, start)) => engine.play(path, start),
                 Ok(Cmd::Preload(path)) => engine.preload(path),
                 Ok(Cmd::Pause) => engine.pause(),
                 Ok(Cmd::Resume) => engine.resume(),
+                Ok(Cmd::Stop) => engine.stop(),
                 Ok(Cmd::Seek(s)) => engine.seek(s),
                 Ok(Cmd::Volume(v)) => engine.set_volume(v),
                 Ok(Cmd::SetDevice(id)) => engine.set_device(id),
