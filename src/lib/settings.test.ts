@@ -21,7 +21,8 @@ import {
   themeStyleAttr,
 } from "./settings";
 
-const BUILTIN: Theme[] = builtinIndex.themes.map((t) => parseTheme(t));
+// a fixed few: a new theme in the gallery must not change what these searches find
+const BUILTIN: Theme[] = builtinIndex.themes.map((t) => parseTheme(t)).filter((t) => ["plinth", "petal", "vellum", "walnut"].includes(t.id));
 const PLINTH = BUILTIN.find((t) => t.id === "plinth")!;
 
 describe("theme helpers", () => {

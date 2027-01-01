@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "lagoon",
+  "name": "Lagoon",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Deep teal water and pale shell, with coral on everything that plays.",
+  "tags": ["cool", "vivid"],
+  "colors": {
+    "ground": { "light": "#f1f8f8", "dark": "#08191d" },
+    "surface": { "light": "#e3efef", "dark": "#0f252a" },
+    "raised": { "light": "#d2e3e4", "dark": "#18343a" },
+    "overlay": { "light": "#fafdfd", "dark": "#122c31" },
+    "rule": { "light": "#d2e2e3", "dark": "#17333a" },
+    "control": { "light": "#8fabae", "dark": "#35585f" },
+    "text": { "light": "#0c2023", "dark": "#e4f3f3" },
+    "muted": { "light": "#37565b", "dark": "#9fbec2" },
+    "faint": { "light": "#456368", "dark": "#88a8ad" },
+    "accent": { "light": "#b0371f", "dark": "#ff8a6b" },
+    "primary": { "light": "#0f2c30", "dark": "#e4f3f3" },
+    "onPrimary": { "light": "#f1f8f8", "dark": "#08191d" },
+    "negative": { "light": "#b3202c", "dark": "#ff6b73" }
+  },
+  "radius": "round",
+  "density": "roomy",
+  "font": "figtree",
+  "display": "bricolage"
+}

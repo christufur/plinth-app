@@ -143,6 +143,219 @@
     },
     {
       "format": 1,
+      "id": "citrine",
+      "name": "Citrine",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f8f9f2",
+          "dark": "#12140e"
+        },
+        "surface": {
+          "light": "#eaecdf",
+          "dark": "#1b1e15"
+        },
+        "raised": {
+          "light": "#daddc9",
+          "dark": "#2a2e20"
+        },
+        "overlay": {
+          "light": "#fdfdf9",
+          "dark": "#222619"
+        },
+        "rule": {
+          "light": "#dadcca",
+          "dark": "#282c1e"
+        },
+        "control": {
+          "light": "#a0a489",
+          "dark": "#4b5138"
+        },
+        "text": {
+          "light": "#171a0d",
+          "dark": "#f1f4e2"
+        },
+        "muted": {
+          "light": "#454a33",
+          "dark": "#b2b89c"
+        },
+        "faint": {
+          "light": "#545942",
+          "dark": "#989e82"
+        },
+        "accent": {
+          "light": "#5c6300",
+          "dark": "#dbe04a"
+        },
+        "primary": {
+          "light": "#1c2010",
+          "dark": "#f1f4e2"
+        },
+        "onPrimary": {
+          "light": "#f8f9f2",
+          "dark": "#12140e"
+        },
+        "negative": {
+          "light": "#b02318",
+          "dark": "#f0675a"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "atkinson",
+      "display": "atkinson",
+      "description": "Graphite green with a sharp yellow, made for easy reading.",
+      "tags": [
+        "vivid",
+        "retro"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "dusk",
+      "name": "Dusk",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f8f5fc",
+          "dark": "#151024"
+        },
+        "surface": {
+          "light": "#ece7f5",
+          "dark": "#1e1833"
+        },
+        "raised": {
+          "light": "#ddd5ec",
+          "dark": "#2c2447"
+        },
+        "overlay": {
+          "light": "#fdfbff",
+          "dark": "#251e3d"
+        },
+        "rule": {
+          "light": "#ded6eb",
+          "dark": "#2b2345"
+        },
+        "control": {
+          "light": "#a99cc2",
+          "dark": "#51467a"
+        },
+        "text": {
+          "light": "#1c1330",
+          "dark": "#efe9fb"
+        },
+        "muted": {
+          "light": "#4c4069",
+          "dark": "#b7abd3"
+        },
+        "faint": {
+          "light": "#5b4e78",
+          "dark": "#9d90bd"
+        },
+        "accent": {
+          "light": "#6a35b5",
+          "dark": "#ffb088"
+        },
+        "primary": {
+          "light": "#241840",
+          "dark": "#efe9fb"
+        },
+        "onPrimary": {
+          "light": "#f8f5fc",
+          "dark": "#151024"
+        },
+        "negative": {
+          "light": "#b5213f",
+          "dark": "#ff6f86"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "figtree",
+      "display": "fraunces",
+      "description": "Violet evening sky with a warm peach light and soft serif titles.",
+      "tags": [
+        "vivid",
+        "pastel"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "ember",
+      "name": "Ember",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f7f6f5",
+          "dark": "#100f0f"
+        },
+        "surface": {
+          "light": "#eae8e6",
+          "dark": "#1a1918"
+        },
+        "raised": {
+          "light": "#dbd7d4",
+          "dark": "#292625"
+        },
+        "overlay": {
+          "light": "#fdfcfc",
+          "dark": "#211f1e"
+        },
+        "rule": {
+          "light": "#dcd8d5",
+          "dark": "#272423"
+        },
+        "control": {
+          "light": "#a39c97",
+          "dark": "#4d4744"
+        },
+        "text": {
+          "light": "#171412",
+          "dark": "#f3efec"
+        },
+        "muted": {
+          "light": "#4b4541",
+          "dark": "#b5aca7"
+        },
+        "faint": {
+          "light": "#5a534f",
+          "dark": "#9a918b"
+        },
+        "accent": {
+          "light": "#b23600",
+          "dark": "#ff7a33"
+        },
+        "primary": {
+          "light": "#1d1917",
+          "dark": "#f3efec"
+        },
+        "onPrimary": {
+          "light": "#f7f6f5",
+          "dark": "#100f0f"
+        },
+        "negative": {
+          "light": "#b01030",
+          "dark": "#ff5c72"
+        }
+      },
+      "radius": "square",
+      "density": "compact",
+      "font": "bricolage",
+      "display": "bricolage",
+      "description": "Charcoal and hot orange with square corners and close rows.",
+      "tags": [
+        "warm",
+        "vivid"
+      ]
+    },
+    {
+      "format": 1,
       "id": "fjord",
       "name": "Fjord",
       "author": "christufur",
@@ -209,6 +422,77 @@
       "description": "Cold blue-slate surfaces with steel cerulean accents and Figtree type.",
       "tags": [
         "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "lagoon",
+      "name": "Lagoon",
+      "author": "christufur",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f1f8f8",
+          "dark": "#08191d"
+        },
+        "surface": {
+          "light": "#e3efef",
+          "dark": "#0f252a"
+        },
+        "raised": {
+          "light": "#d2e3e4",
+          "dark": "#18343a"
+        },
+        "overlay": {
+          "light": "#fafdfd",
+          "dark": "#122c31"
+        },
+        "rule": {
+          "light": "#d2e2e3",
+          "dark": "#17333a"
+        },
+        "control": {
+          "light": "#8fabae",
+          "dark": "#35585f"
+        },
+        "text": {
+          "light": "#0c2023",
+          "dark": "#e4f3f3"
+        },
+        "muted": {
+          "light": "#37565b",
+          "dark": "#9fbec2"
+        },
+        "faint": {
+          "light": "#456368",
+          "dark": "#88a8ad"
+        },
+        "accent": {
+          "light": "#b0371f",
+          "dark": "#ff8a6b"
+        },
+        "primary": {
+          "light": "#0f2c30",
+          "dark": "#e4f3f3"
+        },
+        "onPrimary": {
+          "light": "#f1f8f8",
+          "dark": "#08191d"
+        },
+        "negative": {
+          "light": "#b3202c",
+          "dark": "#ff6b73"
+        }
+      },
+      "radius": "round",
+      "density": "roomy",
+      "font": "figtree",
+      "display": "bricolage",
+      "description": "Deep teal water and pale shell, with coral on everything that plays.",
+      "tags": [
+        "cool",
+        "vivid"
       ]
     },
     {

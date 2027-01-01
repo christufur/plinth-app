@@ -1,0 +1,2 @@
+# the tests compare the index byte for byte, also on Windows
+themes/*.json text eol=lf
