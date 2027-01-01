@@ -50,6 +50,8 @@
   });
 
   let lines = $derived(lyrics?.synced ? parseSynced(lyrics.synced) : []);
+  // lines that did not parse still read better than nothing, but raw XML does not
+  let plain = $derived(lyrics?.plain ?? (lyrics?.synced?.startsWith("<") ? null : lyrics?.synced));
   // Memoized by value in Svelte 5: position ticks inside the same line produce no downstream updates.
   let active = $derived(lines.length ? lineAt(lines, player.pos) : -1);
   let worded = $derived(hasWordTimes(lines));
@@ -241,7 +243,7 @@
     <span>
       {#if lines.length}
         Synced lyrics
-      {:else if lyrics?.plain ?? lyrics?.synced}
+      {:else if plain}
         Plain lyrics
       {:else}
         Lyrics
@@ -302,9 +304,8 @@
           </div>
         {/if}
       {/each}
-    {:else if lyrics?.plain ?? lyrics?.synced}
-      <!-- synced lines that didn't parse still read better than nothing -->
-      <div class="plain">{lyrics.plain ?? lyrics.synced}</div>
+    {:else if plain}
+      <div class="plain">{plain}</div>
     {:else}
       <p class="status">{online.enabled ? "No lyrics found." : "Online lookups are off."}</p>
     {/if}

@@ -761,7 +761,12 @@ fn own_lyrics(path: &Path) -> Option<online::Lyrics> {
     if text.is_empty() {
         return None;
     }
-    let timed = text.starts_with('<')
+    let ttml = text.starts_with("<?xml") || text.starts_with("<tt");
+    // markup without one timed line is no use as either kind of sheet
+    if ttml && !text.contains("begin=") {
+        return None;
+    }
+    let timed = ttml
         || text.lines().any(|l| {
             // "[01:" starts a timed line; "[Chorus: x]" and "[2 times]" do not
             l.trim_start().strip_prefix('[').and_then(|r| r.split_once(':')).is_some_and(|(min, _)| {
@@ -770,6 +775,25 @@ fn own_lyrics(path: &Path) -> Option<online::Lyrics> {
         });
     let text = Some(text.to_owned());
     Some(if timed { online::Lyrics { synced: text, plain: None } } else { online::Lyrics { synced: None, plain: text } })
+}
+
+/// **Command.** Asks where to save an exported theme and writes it there. `Ok(None)` means the user
+/// cancelled. The dialog runs here, so the web view never names a path to write to.
+///
+/// # Errors
+///
+/// When the chosen file cannot be written.
+#[tauri::command]
+async fn save_theme_file(app: AppHandle, name: String, json: String) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(file) =
+        app.dialog().file().set_file_name(name).add_filter("Plinth theme", &["json"]).blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
 }
 
 /// The sheet to show out of the user's own and the looked-up one. The user's own wins, except that
@@ -1357,6 +1381,7 @@ pub fn run() {
             cover_art,
             fetch_lyrics,
             cached_lyrics,
+            save_theme_file,
             fetch_cover,
             cached_online,
             save_online_tags,
@@ -1750,8 +1775,12 @@ mod tests {
         // then the sheets beside it, word-timed first
         std::fs::write(dir.join("tone.lrc"), "\u{feff}[ar:x]\n[00:01.00]hi").unwrap();
         assert_eq!(own_lyrics(&song).unwrap().synced.as_deref(), Some("[ar:x]\n[00:01.00]hi"));
+        let sheet = r#"<tt><p begin="1">hi</p></tt>"#;
+        std::fs::write(dir.join("tone.ttml"), sheet).unwrap();
+        assert_eq!(own_lyrics(&song).unwrap().synced.as_deref(), Some(sheet));
+        // markup with no times must not hide the looked-up lyrics
         std::fs::write(dir.join("tone.ttml"), "<tt></tt>").unwrap();
-        assert_eq!(own_lyrics(&song).unwrap().synced.as_deref(), Some("<tt></tt>"));
+        assert!(own_lyrics(&song).is_none());
 
         // a fetched timed sheet beats the user's plain one, and being offline does not hide it
         let plain = || Some(online::Lyrics { synced: None, plain: Some("mine".into()) });

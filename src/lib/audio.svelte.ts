@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { EQ_BANDS, type AudioDevice, type ReplayGainMode } from "./settings";
+import { EQ_BANDS, recommendedPreamp, type AudioDevice, type ReplayGainMode } from "./settings";
 
 
 export type EqSettings = {
   enabled: boolean;
   preamp: number;
-  // when true, preamp tracks minus the largest positive band boost to prevent clipping
+  // when true, preamp follows recommendedPreamp to prevent clipping
   autoPreamp: boolean;
   gains: number[];
 };
@@ -30,12 +30,6 @@ const MAX_PREAMP = 24;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
-}
-
-// minus the largest boost so boosted bands do not clip, and 0 when nothing is boosted
-export function autoPreamp(gains: readonly number[]): number {
-  const peak = Math.max(0, ...gains);
-  return peak > 0 ? -peak : 0;
 }
 
 function defaultGains(): number[] {
@@ -96,7 +90,7 @@ function loadSaved() {
         audio.eq.autoPreamp = saved.eq.autoPreamp;
       }
       if (audio.eq.autoPreamp) {
-        audio.eq.preamp = autoPreamp(audio.eq.gains);
+        audio.eq.preamp = recommendedPreamp(audio.eq.gains);
       } else if (typeof saved.eq.preamp === "number" && Number.isFinite(saved.eq.preamp)) {
         audio.eq.preamp = clamp(saved.eq.preamp, MIN_PREAMP, MAX_PREAMP);
       }
@@ -181,7 +175,7 @@ export function setEq(patch: Partial<EqSettings>) {
     audio.eq.preamp = clamp(patch.preamp, MIN_PREAMP, MAX_PREAMP);
   }
   if (audio.eq.autoPreamp) {
-    audio.eq.preamp = autoPreamp(audio.eq.gains);
+    audio.eq.preamp = recommendedPreamp(audio.eq.gains);
   }
   save();
   return syncEq();

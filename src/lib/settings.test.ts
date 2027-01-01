@@ -111,11 +111,14 @@ describe("sound helpers", () => {
     expect(defaultEqState().gains).toHaveLength(EQ_BANDS.length);
   });
 
-  test("recommendedPreamp offsets the largest positive boost", () => {
+  test("recommendedPreamp offsets the highest point of all bands together", () => {
     expect(recommendedPreamp([0, 0, 0])).toBe(0);
     expect(recommendedPreamp([-4, -2, 0])).toBe(0);
-    expect(recommendedPreamp([6, 4, 2, 0])).toBe(-6);
-    expect(recommendedPreamp([15, 3])).toBe(-12);
+    expect(recommendedPreamp([0, 0, 0, 0, 0, 6])).toBe(-6);
+    // overlapping bands go above the largest slider
+    expect(recommendedPreamp(EQ_PRESETS.find((p) => p.id === "vocal")!.gains)).toBe(-5.5);
+    expect(recommendedPreamp(EQ_BANDS.map(() => 12))).toBe(-18.5);
+    expect(formatDb(-18.5)).toBe("-18.5 dB");
   });
 
   test("matchEqPreset identifies exact preset curves", () => {

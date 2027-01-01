@@ -212,6 +212,11 @@ describe("sample formats", () => {
     expect(pls[1].tracks.map((t) => t.title)).toEqual(["Violence"]);
   });
 
+  test("a quote in an Apple Music TXT title is only a character", () => {
+    const txt = 'Name\tArtist\tAlbum\tTime\n"Heroes"\tDavid Bowie\tA\t1:00\n"Weird Al\tX\tB\t1:00\nLast\tY\tC\t1:00\n';
+    expect(parseExport("list.txt", enc(txt))[0].tracks.map((t) => t.title)).toEqual(['"Heroes"', '"Weird Al', "Last"]);
+  });
+
   test("Apple Music TXT UTF-8 and UTF-16LE with CR line endings parse identically", () => {
     const utf8 = parseExport("Music_playlist_utf8.txt", readFixture("Music_playlist_utf8.txt"));
     const utf16 = parseExport("Music_playlist_utf16le.txt", readFixture("Music_playlist_utf16le.txt"));

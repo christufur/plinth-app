@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { ask } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import Search from "@lucide/svelte/icons/search";
@@ -180,18 +181,13 @@
     }
   }
 
-  function handleExport(t: Theme) {
+  async function handleExport(t: Theme) {
     importError = null;
+    notice = null;
     try {
-      const json = exportTheme(t.id);
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${t.id}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      notice = `Exported "${t.name}" to ${t.id}.json.`;
+      // the web view on a Mac ignores download links, so Rust asks where to save and writes the file
+      const saved = await invoke<string | null>("save_theme_file", { name: `${t.id}.json`, json: exportTheme(t.id) });
+      if (saved) notice = `Exported "${t.name}" to ${saved}.`;
     } catch (err) {
       importError = errorMessage(err, `Could not export "${t.name}".`);
     }

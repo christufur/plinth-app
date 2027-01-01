@@ -871,7 +871,8 @@ function headerIndex(headers: string[]): Map<string, number> {
 // --- Apple Music TXT ---
 
 function parseAppleTxt(text: string, fileName: string): ImportedPlaylist[] {
-  const rows = parseDelimitedTable(text, "\t");
+  // Apple never quotes a field: a quote is part of the title
+  const rows = text.split(/\r\n|\r|\n/).filter(Boolean).map((line) => line.split("\t"));
   if (rows.length < 1) {
     throw new Error("This file is empty. Export a playlist from Apple Music and try again.");
   }

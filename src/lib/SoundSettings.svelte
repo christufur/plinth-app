@@ -9,6 +9,7 @@
     EQ_LABELS,
     EQ_MAX,
     EQ_MIN,
+    PREAMP_MIN,
     EQ_PRESETS,
     REPLAYGAIN_MODES,
     clampDb,
@@ -46,7 +47,7 @@
     error?: string | null;
     onrefreshdevices?: () => void;
     ondevice?: (id: string | null) => void;
-    oneq?: (next: EqState) => void;
+    oneq?: (patch: Partial<EqState>) => void;
     onreplaygain?: (next: ReplayGainState) => void;
     ondismisserror?: () => void;
   } = $props();
@@ -59,11 +60,8 @@
   );
 
   function emitEq(patch: Partial<EqState>) {
-    oneq?.({
-      enabled: patch.enabled ?? eq.enabled,
-      preamp: clampDb(patch.preamp ?? eq.preamp),
-      gains: normalizeGains(patch.gains ?? gains),
-    });
+    // only what changed: a preamp in here counts as set by hand and stops it following the bands
+    oneq?.(patch);
   }
 
   function setBand(index: number, value: number) {
@@ -200,7 +198,7 @@
           id="eq-preamp"
           class="hslider"
           type="range"
-          min={EQ_MIN}
+          min={PREAMP_MIN}
           max={EQ_MAX}
           step="0.5"
           value={eq.preamp}

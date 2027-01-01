@@ -13,8 +13,9 @@
     SETTINGS_SECTIONS,
     themeStatus,
     type SettingsSection,
+    recommendedPreamp,
   } from "$lib/settings";
-  import { audio, autoPreamp, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
+  import { audio, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
   import { ambientEnabled, setAmbientEnabled } from "$lib/ambient";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
   import SoundSettings from "$lib/SoundSettings.svelte";
@@ -152,7 +153,7 @@
           error={audio.error}
           onrefreshdevices={refreshDevices}
           ondevice={setDevice}
-          oneq={(next) => setEq(next.preamp === autoPreamp(next.gains) ? { ...next, autoPreamp: true } : next)}
+          oneq={(next) => setEq(next.gains && next.preamp === recommendedPreamp(next.gains) ? { ...next, autoPreamp: true } : next)}
           onreplaygain={setReplaygain}
           ondismisserror={() => (audio.error = null)}
         />

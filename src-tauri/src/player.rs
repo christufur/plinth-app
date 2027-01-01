@@ -95,11 +95,13 @@ pub fn resolve_device_target(preferred: Option<&str>, devices: &[AudioDevice]) -
 ///
 /// Reopens when the active stream errored, when the chosen device vanished, when playback is on
 /// fallback (or disconnected) and the preferred device returned, or when following system default
-/// with no open sink and a device becomes available.
+/// with no open sink and a device becomes available. A preferred device that is listed but would not
+/// open (`refused`) is left alone, or every check would interrupt the fallback that plays.
 pub fn needs_reopen(
     preferred: Option<&str>,
     active: Option<&str>,
     fallback: bool,
+    refused: bool,
     stream_failed: bool,
     devices: &[AudioDevice],
 ) -> bool {
@@ -107,7 +109,7 @@ pub fn needs_reopen(
         return true;
     }
     match (preferred, active) {
-        (Some(wanted), _) if (fallback || active.is_none()) && devices.iter().any(|d| d.id == wanted) => true,
+        (Some(wanted), _) if ((fallback && !refused) || active.is_none()) && devices.iter().any(|d| d.id == wanted) => true,
         (Some(wanted), Some(act)) if act == wanted && !devices.iter().any(|d| d.id == wanted) => true,
         (None, None) if !devices.is_empty() => true,
         _ => false,
@@ -292,6 +294,9 @@ struct AudioOutput {
     active_id: Option<String>,
     /// `true` when the user preferred another device and this sink is the system default fallback.
     fallback: bool,
+    /// `true` when the preferred device was there but would not open. Cleared when it leaves the list,
+    /// so plugging it in again gives it a new try.
+    refused: bool,
     /// Set by the cpal stream error callback when the device disconnects or fails.
     stream_error: Arc<AtomicBool>,
 }
@@ -342,6 +347,7 @@ fn open_output(preferred: Option<&str>, volume: f32) -> Option<AudioOutput> {
     let devices = list_devices();
     let target = resolve_device_target(preferred, &devices);
     let err_flag = Arc::new(AtomicBool::new(false));
+    let refused = matches!(target, DeviceTarget::Preferred(_));
     let (sink, active_id, fallback) = match target {
         DeviceTarget::Unavailable => return None,
         DeviceTarget::Preferred(wanted) => {
@@ -375,6 +381,7 @@ fn open_output(preferred: Option<&str>, volume: f32) -> Option<AudioOutput> {
         player,
         active_id,
         fallback,
+        refused: refused && fallback,
         stream_error: err_flag,
     })
 }
@@ -698,6 +705,10 @@ impl Engine {
         };
         if should_check {
             let devices = list_devices();
+            if let Some(out) = &mut self.output {
+                out.refused &= devices.iter().any(|d| Some(&d.id) == self.preferred_device.as_ref());
+            }
+            let refused = self.output.as_ref().is_some_and(|o| o.refused);
             let active = self.output.as_ref().and_then(|o| o.active_id.as_deref());
             let fallback = self
                 .output
@@ -707,6 +718,7 @@ impl Engine {
                 self.preferred_device.as_deref(),
                 active,
                 fallback,
+                refused,
                 stream_failed,
                 &devices,
             ) {
@@ -856,18 +868,20 @@ mod tests {
         assert_eq!(resolve_device_target(Some("alsa:usb"), &none), DeviceTarget::Unavailable);
 
         // while healthy on preferred device, no reopen needed
-        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, &both));
+        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, false, &both));
         // stream error always triggers reopen
-        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, true, &both));
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, true, &both));
         // preferred device disappeared -> reopen to fall back to default
-        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, &only_default));
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, false, &only_default));
         // already on fallback while preferred is still away -> stay put
-        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, &only_default));
+        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, false, &only_default));
         // preferred device came back while on fallback -> reopen to return to it
-        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, &both));
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, false, &both));
+        // listed but it would not open -> keep the fallback playing
+        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, true, false, &both));
         // started with no device -> reopen once any device appears
-        assert!(!needs_reopen(None, None, false, false, &none));
-        assert!(needs_reopen(None, None, false, false, &only_default));
+        assert!(!needs_reopen(None, None, false, false, false, &none));
+        assert!(needs_reopen(None, None, false, false, false, &only_default));
 
         // fallback state keeps the user's preferred choice while reporting active + fallback
         let fb = device_changed_state(Some("alsa:usb"), Some("alsa:default"), false);

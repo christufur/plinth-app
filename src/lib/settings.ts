@@ -34,6 +34,8 @@ export const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] a
 export const EQ_LABELS = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"] as const;
 export const EQ_MIN = -12;
 export const EQ_MAX = 12;
+// neighbouring boosts add up, so the preamp must be able to go below one band's limit
+export const PREAMP_MIN = -24;
 
 export type EqPreset = {
   id: string;
@@ -90,9 +92,9 @@ export function defaultReplayGainState(): ReplayGainState {
   return { mode: "off", preamp: 0 };
 }
 
-export function clampDb(value: number): number {
+export function clampDb(value: number, min = EQ_MIN): number {
   if (!Number.isFinite(value)) return 0;
-  const clamped = Math.min(EQ_MAX, Math.max(EQ_MIN, value));
+  const clamped = Math.min(EQ_MAX, Math.max(min, value));
   const rounded = Math.round(clamped * 2) / 2;
   return rounded === 0 ? 0 : rounded;
 }
@@ -101,13 +103,29 @@ export function normalizeGains(gains: readonly number[]): number[] {
   return Array.from({ length: EQ_BANDS.length }, (_, i) => clampDb(gains[i] ?? 0));
 }
 
-// Lowering the preamp by the largest boost keeps EQ boosts from clipping.
+// The same peaking filter as eq.rs (Audio EQ Cookbook, Q = sqrt 2), as its gain in dB at one frequency.
+function bandDb(center: number, gain: number, hz: number): number {
+  const fs = 44100;
+  const a = 10 ** (gain / 40);
+  const w0 = (2 * Math.PI * center) / fs;
+  const alpha = Math.sin(w0) / (2 * Math.SQRT2);
+  const w = (2 * Math.PI * hz) / fs;
+  const power = (b0: number, b1: number, b2: number) =>
+    (b0 + b1 * Math.cos(w) + b2 * Math.cos(2 * w)) ** 2 + (b1 * Math.sin(w) + b2 * Math.sin(2 * w)) ** 2;
+  const mid = -2 * Math.cos(w0);
+  return 10 * Math.log10(power(1 + alpha * a, mid, 1 - alpha * a) / power(1 + alpha / a, mid, 1 - alpha / a));
+}
+
+// Minus the highest point of all bands together, so boosts do not clip. Bands overlap: the sum is
+// higher than the largest slider.
 export function recommendedPreamp(gains: readonly number[]): number {
-  let maxBoost = 0;
-  for (const g of gains) {
-    if (Number.isFinite(g) && g > maxBoost) maxBoost = g;
+  const bands = normalizeGains(gains);
+  if (!bands.some((g) => g > 0)) return 0;
+  let peak = 0;
+  for (let hz = 20; hz < 20000; hz *= 2 ** (1 / 12)) {
+    peak = Math.max(peak, bands.reduce((sum, g, i) => sum + (g ? bandDb(EQ_BANDS[i], g, hz) : 0), 0));
   }
-  return maxBoost > 0 ? clampDb(-maxBoost) : 0;
+  return clampDb(-Math.ceil((peak - 0.05) * 2) / 2, PREAMP_MIN);
 }
 
 export function matchEqPreset(gains: readonly number[]): string | null {
@@ -119,7 +137,7 @@ export function matchEqPreset(gains: readonly number[]): string | null {
 }
 
 export function formatDb(value: number, compact = false): string {
-  const v = clampDb(value);
+  const v = clampDb(value, PREAMP_MIN);
   const sign = v > 0 ? "+" : "";
   if (compact) {
     return `${sign}${Number.isInteger(v) ? v : v.toFixed(1)}`;
