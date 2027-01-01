@@ -496,12 +496,40 @@ struct Router {
 /// Tauri-managed state: channels to both playback engines, router state, Apple library metadata
 /// cache, and the shared live DSP settings.
 struct Audio {
-    tx: Mutex<Sender<player::Cmd>>,
+    tx: Arc<Mutex<Sender<player::Cmd>>>,
     apple: apple::AppleHandle,
-    router: Mutex<Router>,
+    router: Arc<Mutex<Router>>,
     apple_tracks: Mutex<std::collections::HashMap<String, Track>>,
     eq: Arc<eq::EqState>,
     rg: Arc<replaygain::ReplayGainState>,
+}
+
+/// How long an Apple -> local switch waits for Music.app to confirm stopping before starting the
+/// local file anyway.
+const APPLE_STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether a pending local start for `expected_gen` is still the latest requested playback.
+fn should_commit_local_start(expected_gen: u64, router: &Router) -> bool {
+    router.gen == expected_gen && router.active == ActiveEngine::Local
+}
+
+/// Completes an Apple -> local handoff off the main thread without holding `router` while waiting
+/// for Music.app to confirm stop. Drops the start if a newer `play` superseded `expected_gen`.
+fn finish_apple_to_local<F>(
+    expected_gen: u64,
+    path: String,
+    start: f64,
+    router: Arc<Mutex<Router>>,
+    local_tx: Arc<Mutex<Sender<player::Cmd>>>,
+    wait_stop: F,
+) where
+    F: FnOnce(u64, Duration) -> bool,
+{
+    let _confirmed = wait_stop(expected_gen, APPLE_STOP_WAIT_TIMEOUT);
+    let commit = should_commit_local_start(expected_gen, &router.lock().unwrap());
+    if commit {
+        let _ = local_tx.lock().unwrap().send(player::Cmd::Play(path, start));
+    }
 }
 
 /// Sends a command to the audio thread. If the thread is gone it is dropped.
@@ -1318,10 +1346,16 @@ fn play(path: String, start_at: Option<f64>, a: State<Audio>) {
             start_at: start,
             volume,
         });
+    } else if prev == ActiveEngine::Apple {
+        let apple = a.apple.clone();
+        let router = Arc::clone(&a.router);
+        let local_tx = Arc::clone(&a.tx);
+        tauri::async_runtime::spawn_blocking(move || {
+            finish_apple_to_local(gen, path, start, router, local_tx, |g, timeout| {
+                apple.stop_and_wait(g, timeout)
+            });
+        });
     } else {
-        if prev == ActiveEngine::Apple {
-            a.apple.send(apple::Cmd::Stop { gen, ack: None });
-        }
         send(&a, player::Cmd::Play(path, start));
     }
 }
@@ -1643,14 +1677,14 @@ pub fn run() {
             let tx = player::spawn(app.handle().clone(), Arc::clone(&eq), Arc::clone(&rg));
             let apple = apple::spawn(app.handle().clone());
             app.manage(Audio {
-                tx: Mutex::new(tx),
+                tx: Arc::new(Mutex::new(tx)),
                 apple,
-                router: Mutex::new(Router {
+                router: Arc::new(Mutex::new(Router {
                     active: ActiveEngine::None,
                     gen: 0,
                     volume: 1.0,
                     local_folder: None,
-                }),
+                })),
                 apple_tracks: Mutex::new(std::collections::HashMap::new()),
                 eq,
                 rg,
@@ -2207,5 +2241,74 @@ mod tests {
         assert_eq!(fallback.artist.as_deref(), Some("Row Artist"));
         assert_eq!(fallback.album.as_deref(), Some("Row Album"));
         assert_eq!(fallback.secs, 195.5);
+    }
+
+    #[test]
+    fn apple_to_local_handoff_waits_for_stop_and_respects_newer_gen_and_timeout() {
+        let router = Arc::new(Mutex::new(Router {
+            active: ActiveEngine::Local,
+            gen: 5,
+            volume: 1.0,
+            local_folder: None,
+        }));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let local_tx = Arc::new(Mutex::new(tx));
+
+        // 1. Confirmed stop starts local playback only after wait_stop returns, without holding router lock.
+        let r_clone = Arc::clone(&router);
+        finish_apple_to_local(
+            5,
+            "/music/a.wav".into(),
+            1.5,
+            Arc::clone(&router),
+            Arc::clone(&local_tx),
+            move |g, timeout| {
+                assert_eq!(g, 5);
+                assert_eq!(timeout, APPLE_STOP_WAIT_TIMEOUT);
+                // Router lock must NOT be held during wait_stop.
+                assert!(r_clone.try_lock().is_ok());
+                true
+            },
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(player::Cmd::Play(ref p, s)) if p == "/music/a.wav" && (s - 1.5).abs() < 1e-6
+        ));
+
+        // 2. A newer play arriving while waiting cancels the stale local start.
+        let r_clone = Arc::clone(&router);
+        finish_apple_to_local(
+            5,
+            "/music/stale.wav".into(),
+            0.0,
+            Arc::clone(&router),
+            Arc::clone(&local_tx),
+            move |_, _| {
+                let mut r = r_clone.lock().unwrap();
+                r.gen = 6;
+                r.active = ActiveEngine::Apple;
+                true
+            },
+        );
+        assert!(rx.try_recv().is_err());
+
+        // 3. Timeout fallback (wait_stop returns false) still starts the local file if gen is still current.
+        {
+            let mut r = router.lock().unwrap();
+            r.gen = 7;
+            r.active = ActiveEngine::Local;
+        }
+        finish_apple_to_local(
+            7,
+            "/music/timeout.wav".into(),
+            0.0,
+            Arc::clone(&router),
+            Arc::clone(&local_tx),
+            |_, _| false,
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(player::Cmd::Play(ref p, _)) if p == "/music/timeout.wav"
+        ));
     }
 }
