@@ -1669,7 +1669,7 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
   const needsPathIndex = wanted.some((w) => w.location !== null);
   const byExactPath = needsPathIndex ? new Map<string, string>() : null;
   // null marks a tail shared by two or more library files (ambiguous)
-  const byPathTail = needsPathIndex ? new Map<string, string | null>() : null;
+  const byPathTail = needsPathIndex ? new Map<string, IndexedTrack | null>() : null;
   const byIsrc = new Map<string, IndexedTrack[]>();
   const byTitle = new Map<string, IndexedTrack[]>();
   const byArtist = new Map<string, IndexedTrack[]>();
@@ -1699,8 +1699,8 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
       for (let d = 1; d <= maxDepth; d++) {
         tail = d === 1 ? segs[segs.length - 1] : `${segs[segs.length - d]}/${tail}`;
         const prev = byPathTail.get(tail);
-        if (prev === undefined) byPathTail.set(tail, track.path);
-        else if (prev !== track.path) byPathTail.set(tail, null);
+        if (prev === undefined) byPathTail.set(tail, indexed);
+        else if (prev?.track.path !== track.path) byPathTail.set(tail, null);
       }
     }
 
@@ -1765,7 +1765,10 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
         const tail = segs.slice(segs.length - d).join("/");
         const hit = byPathTail.get(tail);
         if (hit) {
-          tailMatch = hit;
+          // "01 Intro.m4a" or "Greatest Hits/01 Intro.m4a" can be another artist's file, so a short tail needs the tags to agree
+          const sure =
+            d >= 3 || w.artists.length === 0 || (hit.normTitle === norm(w.title) && artistMatches(normArtist(w.artists[0]), hit));
+          if (sure) tailMatch = hit.track.path;
           break;
         }
       }

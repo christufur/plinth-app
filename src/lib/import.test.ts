@@ -547,6 +547,16 @@ describe("matching rules", () => {
     expect(res.map((r) => r.path)).toEqual(["/music/echoes-short.flac", "/music/echoes-long.flac", null]);
   });
 
+  test("a shared file name alone never matches another artist's song", () => {
+    const lib = [libTrack("Intro", { path: "/music/Beta/Greatest Hits/01 Intro.m4a", artist: "Beta", secs: 60 })];
+    const want = (artists: string[]) =>
+      matchTracks([wantedTrack("Intro", { artists, secs: 61, location: "file:///Users/me/Music/Alpha/Greatest%20Hits/01%20Intro.m4a" })], lib)[0].path;
+    expect(want(["Alpha"])).toBeNull();
+    expect(want(["Beta"])).toBe(lib[0].path);
+    // an M3U line without tags has only the file name to go by
+    expect(want([])).toBe(lib[0].path);
+  });
+
   test("path exact match, unique path tail, and ambiguous tail fallback", () => {
     const lib = [
       libTrack("Heaven & Hell", { path: "/Users/me/Music/Heaven & Hell.mp3", artist: "Me", secs: 241 }),
