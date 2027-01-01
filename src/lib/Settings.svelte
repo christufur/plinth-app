@@ -20,7 +20,7 @@
   } from "$lib/settings";
   import { audio, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
   import { ambientEnabled, setAmbientEnabled } from "$lib/ambient";
-  import { VISUALIZER_KEY, setVisualizerEnabled, visualizerEnabled } from "$lib/visualizer";
+  import { nowVisualizer, toggleNowVisualizer } from "$lib/visualizer.svelte";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
   import SoundSettings from "$lib/SoundSettings.svelte";
 
@@ -72,11 +72,6 @@
   function toggleMovingColours() {
     movingColours = !movingColours;
     setAmbientEnabled(movingColours);
-  }
-  let visualizer = $state(visualizerEnabled(VISUALIZER_KEY));
-  function toggleVisualizer() {
-    visualizer = !visualizer;
-    setVisualizerEnabled(VISUALIZER_KEY, visualizer);
   }
 
   const songsIn = (folder: string) => library.tracks.filter((t) => inFolder(t.path, folder)).length;
@@ -166,10 +161,10 @@
             <div class="row-info">
               <div class="row-label">Visualizer</div>
               <p class="row-help">
-                Waves that follow the music. For Apple Music songs the Mac asks once for permission to read the Music app's sound. Nothing is recorded.
+                The cover turns into points of light that follow the music. For Apple Music songs the Mac asks once for permission to read the Music app's sound. Nothing is recorded.
               </p>
             </div>
-            <button type="button" role="switch" aria-checked={visualizer} aria-label="Visualizer" class="switch" class:on={visualizer} onclick={toggleVisualizer}>
+            <button type="button" role="switch" aria-checked={nowVisualizer.on} aria-label="Visualizer" class="switch" class:on={nowVisualizer.on} onclick={toggleNowVisualizer}>
               <span class="thumb"></span>
             </button>
           </div>

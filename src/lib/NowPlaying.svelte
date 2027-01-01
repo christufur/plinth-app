@@ -10,6 +10,7 @@
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import PictureInPicture2 from "@lucide/svelte/icons/picture-in-picture-2";
   import X from "@lucide/svelte/icons/x";
+  import AudioWaveform from "@lucide/svelte/icons/audio-waveform";
   import { player, fmt, upcoming } from "$lib/player.svelte";
   import { library, type Track } from "$lib/library.svelte";
   import { nowCover } from "$lib/popout.svelte";
@@ -18,6 +19,8 @@
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import { ambientEnabled } from "$lib/ambient";
   import Ambient from "$lib/Ambient.svelte";
+  import Visualizer from "$lib/Visualizer.svelte";
+  import { nowVisualizer, toggleNowVisualizer } from "$lib/visualizer.svelte";
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
@@ -245,6 +248,19 @@
       <button
         type="button"
         class="icon top-icon"
+        aria-label="Visualizer"
+        aria-pressed={nowVisualizer.on}
+        class:on={nowVisualizer.on}
+        data-tip="Visualizer"
+        data-tip-below
+        data-tip-end
+        onclick={toggleNowVisualizer}
+      >
+        <AudioWaveform size={16} />
+      </button>
+      <button
+        type="button"
+        class="icon top-icon"
         aria-label="Open mini player"
         data-tip="Mini player"
         data-tip-below
@@ -264,6 +280,9 @@
         {:else}
           <ImageIcon size={56} strokeWidth={1.1} />
         {/each}
+        {#if nowVisualizer.on && player.track}
+          <div class="np-dots"><Visualizer cover={shown} playing={player.state === "playing"} /></div>
+        {/if}
       </div>
 
       <div class="np-caption">
@@ -545,6 +564,21 @@
     border-radius: var(--radius-row);
     background: var(--surface);
     color: var(--faint);
+  }
+  .np-dots {
+    position: absolute;
+    inset: 0;
+    transition: opacity 200ms ease;
+  }
+  /* the moving cover is the normal picture; the points fade in once it has landed */
+  :global(html.morphing) .np-dots {
+    opacity: 0;
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .np-dots {
+      transition: none;
+    }
   }
   .np-sleeve img {
     position: absolute;
