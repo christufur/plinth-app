@@ -2,7 +2,7 @@
   import { albumKey, group, library, type Track } from "$lib/library.svelte";
   import { buildAlbums, sortAlbums, type AlbumItem } from "$lib/albums";
   import { releaseKind, type ReleaseKind } from "$lib/artists";
-  import { artistPhoto } from "$lib/artistPhoto.svelte";
+  import { artistCredit, artistPhoto } from "$lib/artistPhoto.svelte";
   import type { CatalogItem } from "$lib/catalog";
   import { history, playCountOf } from "$lib/history.svelte";
   import { allPlaylists, FAVORITES } from "$lib/playlists.svelte";
@@ -99,7 +99,8 @@
     title={artist}
     eyebrow={isArtist ? undefined : "Genre"}
     {coverPath}
-    photo={isArtist ? artistPhoto(artist) : null}
+    photo={isArtist ? artistPhoto(artist, true) : null}
+    credit={isArtist ? artistCredit(artist) : null}
     round={isArtist}
     {pin}
     empty={!tracks.length}

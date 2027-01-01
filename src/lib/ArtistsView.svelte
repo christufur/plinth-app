@@ -29,6 +29,7 @@
     onmenu,
     more,
     onmore,
+    onshown,
     mixedSources,
   }: {
     // name and songs, one entry per artist
@@ -44,6 +45,8 @@
     onmenu: (t: Track, index: number) => void;
     more?: CatalogItem[];
     onmore?: (item: CatalogItem) => void;
+    // which artist has its page on screen, null for none
+    onshown?: (name: string | null) => void;
     mixedSources?: boolean;
   } = $props();
 
@@ -182,6 +185,11 @@
       await tick();
       if (name) reveal(name);
     });
+  });
+
+  $effect(() => {
+    const name = open ? current : null;
+    untrack(() => onshown?.(name));
   });
 
   // each artist starts at the top of the right pane
