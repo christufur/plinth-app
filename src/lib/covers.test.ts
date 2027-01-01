@@ -127,10 +127,12 @@ describe("CoverCache", () => {
 test("warming goes one at a time, waits for covers on screen, and asks for each only once", async () => {
   const cache = new CoverCache(100);
   const asked: string[] = [];
-  const warm = coverWarmer(async (p) => void asked.push(p), cache, 1);
+  const kept = new Set(["old"]);
+  const missing = async (paths: string[]) => paths.filter((p) => !kept.has(p));
+  const warm = coverWarmer(missing, async (p) => void asked.push(p), cache, 1);
   let shown = (_: string | null) => {};
   const onScreen = cache.load("seen", () => new Promise((r) => (shown = r)));
-  const run = warm(["a", "b", "c"]);
+  const run = warm(["old", "a", "b", "c"]);
   await new Promise((r) => setTimeout(r, 20));
   expect(asked).toEqual([]);
   // the library changed in the meantime: the first list is dropped, except for the one in hand

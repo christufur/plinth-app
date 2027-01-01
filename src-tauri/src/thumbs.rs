@@ -38,17 +38,24 @@ impl Thumbs {
         self.dir.join(format!("{:016x}-{px}.jpg", crate::online::hash(key)))
     }
 
-    /// The copy for `key`, if it is still good: newer than `source`, or without one not older than
-    /// [`KEEP`]. A missing small copy is made from the large one.
-    pub fn get(&self, key: &str, source: Option<&Path>) -> Option<Vec<u8>> {
+    /// The file of a copy that is still good: newer than `source`, or without one not older than [`KEEP`].
+    fn kept(&self, key: &str, px: u32, source: Option<&Path>) -> Option<PathBuf> {
         let changed = match source {
             Some(s) => std::fs::metadata(s).ok()?.modified().ok()?,
             None => SystemTime::now() - KEEP,
         };
-        let read = |px| {
-            let file = self.file(key, px);
-            (std::fs::metadata(&file).ok()?.modified().ok()? > changed).then(|| std::fs::read(&file).ok())?
-        };
+        let file = self.file(key, px);
+        (std::fs::metadata(&file).ok()?.modified().ok()? > changed).then_some(file)
+    }
+
+    /// `true` when [`Thumbs::get`] would find a copy of this size. Reads no picture.
+    pub fn has(&self, key: &str, source: Option<&Path>) -> bool {
+        self.kept(key, self.px, source).is_some()
+    }
+
+    /// The copy for `key`, if it is still good. A missing small copy is made from the large one.
+    pub fn get(&self, key: &str, source: Option<&Path>) -> Option<Vec<u8>> {
+        let read = |px| std::fs::read(self.kept(key, px, source)?).ok();
         read(self.px).or_else(|| (self.px < TILE).then(|| read(TILE)).flatten().map(|b| self.store(key, b)))
     }
 
@@ -120,15 +127,17 @@ mod tests {
         at(0).unwrap();
 
         let (row, tile) = (Thumbs::new(&dir, 80), Thumbs::new(&dir, 400));
-        assert!(tile.get("a", Some(&song)).is_none());
+        assert!(tile.get("a", Some(&song)).is_none() && !tile.has("a", Some(&song)));
         assert_eq!(size(&shrink(Some(&tile), "a", picture(900, 200))), TILE);
         assert_eq!(size(&tile.get("a", Some(&song)).unwrap()), TILE);
+        assert!(tile.has("a", Some(&song)) && !row.has("a", Some(&song)));
         // the small one comes from the large one, with no new look at the song
         assert_eq!(size(&row.get("a", Some(&song)).unwrap()), ROW);
         assert!(row.get("b", None).is_none());
         assert!(row.get("a", None).is_some());
 
         at(KEEP.as_secs() + 60).unwrap();
+        assert!(!tile.has("a", Some(&song)));
         assert!(tile.get("a", Some(&song)).is_none(), "the song is newer than its copy");
 
         // never larger than the source, and an unknown format comes back as it was

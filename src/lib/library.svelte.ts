@@ -133,7 +133,10 @@ const askCover = (path: string, size: CoverSize) =>
 export const coverOf = (path: string, size: CoverSize = 0) =>
   coverCache.load(coverKey(path, size), () => askCover(path, size));
 // the Rust side makes the row size from this one, so one request does for both
-export const warmCovers = coverWarmer((path) => askCover(path, 512));
+export const warmCovers = coverWarmer(
+  (paths) => invoke<string[]>("covers_missing", { paths, px: 512 }),
+  (path) => askCover(path, 512),
+);
 
 // art that only the online look-up has, by path: reactive, so a view already showing the placeholder
 // repaints the moment it lands

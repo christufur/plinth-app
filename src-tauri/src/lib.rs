@@ -906,6 +906,39 @@ fn apple_cover_key(t: &Track) -> String {
     }
 }
 
+/// **Command.** The songs of `paths` that have no small cover of size `px` on disk yet. Looks at file
+/// dates only, so that getting covers ready costs next to nothing once it is done.
+#[tauri::command]
+async fn covers_missing(app: AppHandle, paths: Vec<String>, px: u32) -> Vec<String> {
+    let Ok(dir) = app.path().app_cache_dir() else {
+        return Vec::new();
+    };
+    let songs: Vec<(String, Option<String>)> = {
+        let audio = app.state::<Audio>();
+        let map = audio.apple_tracks.lock().unwrap();
+        paths
+            .into_iter()
+            .map(|p| {
+                let key = apple::is_apple_path(&p).then(|| apple_cover_key(&track_for_lookup(&map, &p, None, None, None, None)));
+                (p, key)
+            })
+            .collect()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let thumbs = thumbs::Thumbs::new(&dir, px);
+        let missing = |(path, key): (String, Option<String>)| {
+            let kept = match &key {
+                Some(key) => thumbs.has(key, None),
+                None => thumbs.has(&path, Some(Path::new(&path))),
+            };
+            (!kept).then_some(path)
+        };
+        songs.into_iter().filter_map(missing).collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// **Command.** A track's cover art as a `data:` URL, from local sources only; never the network.
 ///
 /// It tries, in order: the picture embedded in the file, an image beside the file (see
@@ -1995,6 +2028,7 @@ pub fn run() {
             apple_playlists,
             apple_set_favorite,
             cover_art,
+            covers_missing,
             fetch_lyrics,
             cached_lyrics,
             search_lyrics,

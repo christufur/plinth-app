@@ -128,14 +128,25 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /**
  * Makes the small copies on disk before a page needs them: one at a time, and never while a cover that
- * is on screen loads. `fetch` asks for one cover. A new list replaces what was still to do.
+ * is on screen loads. `missing` picks the songs that have no copy yet, and `fetch` asks for one cover. A
+ * new list replaces what was still to do.
  */
-export function coverWarmer(fetch: (path: string) => Promise<unknown>, cache = coverCache, pause = 20) {
+export function coverWarmer(
+  missing: (paths: string[]) => Promise<string[]>,
+  fetch: (path: string) => Promise<unknown>,
+  cache = coverCache,
+  pause = 20,
+) {
   const asked = new Set<string>();
   let todo: string[] = [];
   let running = false;
+  let newest = 0;
   return async (paths: string[]) => {
-    todo = paths.filter((p) => !asked.has(p));
+    const mine = ++newest;
+    const fresh = paths.filter((p) => !asked.has(p));
+    const found = fresh.length ? await missing(fresh).catch(() => []) : [];
+    if (mine !== newest) return;
+    todo = found;
     if (running) return;
     running = true;
     for (let path = todo.shift(); path !== undefined; path = todo.shift()) {
