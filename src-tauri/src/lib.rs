@@ -26,7 +26,7 @@
 //! Almost everything in this crate is private, so build these docs with
 //! `cargo doc --document-private-items --open`.
 #![allow(rustdoc::private_intra_doc_links)]
-use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}, time::Duration};
+use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Arc, Mutex}, time::Duration};
 use notify_debouncer_mini::{
     new_debouncer,
     notify::{RecommendedWatcher, RecursiveMode},
@@ -36,8 +36,10 @@ use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, P
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
+mod eq;
 mod online;
 mod player;
+mod replaygain;
 
 /// One audio file in the library, as the frontend sees it. Also the value stored in the tag cache.
 ///
@@ -463,12 +465,16 @@ async fn download_audio(
     Ok(read_track(Path::new(&final_path)))
 }
 
-/// Tauri-managed state: the channel to the audio thread started by [`player::spawn`].
-struct Audio(Mutex<Sender<player::Cmd>>);
+/// Tauri-managed state: the channel to the audio thread and the shared live DSP settings.
+struct Audio {
+    tx: Mutex<Sender<player::Cmd>>,
+    eq: Arc<eq::EqState>,
+    rg: Arc<replaygain::ReplayGainState>,
+}
 
-/// Sends a command to the audio thread. If the thread is gone (no audio device) it is dropped.
+/// Sends a command to the audio thread. If the thread is gone it is dropped.
 fn send(a: &State<Audio>, c: player::Cmd) {
-    let _ = a.0.lock().unwrap().send(c);
+    let _ = a.tx.lock().unwrap().send(c);
 }
 
 /// File extensions treated as audio, compared case-insensitively.
@@ -958,6 +964,30 @@ fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
 }
 
+/// **Command.** Updates the 10-band equalizer settings live.
+///
+/// # Errors
+///
+/// When `gains` does not have 10 entries or `preamp` or any band gain is not finite.
+#[tauri::command]
+fn set_eq(enabled: bool, preamp: f32, gains: Vec<f32>, a: State<Audio>) -> Result<(), String> {
+    let params = eq::EqParams::from_input(enabled, preamp, &gains)?;
+    a.eq.update(params);
+    Ok(())
+}
+
+/// **Command.** Updates the ReplayGain mode and preamp live.
+///
+/// # Errors
+///
+/// When `preamp` is not finite.
+#[tauri::command]
+fn set_replaygain(mode: replaygain::ReplayGainMode, preamp: f32, a: State<Audio>) -> Result<(), String> {
+    let params = replaygain::ReplayGainParams::from_input(mode, preamp)?;
+    a.rg.update(params);
+    Ok(())
+}
+
 /// Where the mini player's last position and size are kept: `popout-frame.txt` in app data.
 fn popout_frame_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("popout-frame.txt"))
@@ -1161,7 +1191,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            app.manage(Audio(Mutex::new(player::spawn(app.handle().clone()))));
+            let eq = Arc::new(eq::EqState::new());
+            let rg = Arc::new(replaygain::ReplayGainState::new());
+            let tx = player::spawn(app.handle().clone(), Arc::clone(&eq), Arc::clone(&rg));
+            app.manage(Audio { tx: Mutex::new(tx), eq, rg });
             app.manage(Watch(Mutex::new(None)));
             app.manage(NowPlaying(Mutex::new(init_now_playing(app.handle()))));
             Ok(())
@@ -1194,6 +1227,8 @@ pub fn run() {
             resume,
             seek,
             set_volume,
+            set_eq,
+            set_replaygain,
             download_audio,
             load_playlists,
             save_playlists,

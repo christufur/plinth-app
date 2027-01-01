@@ -16,6 +16,9 @@
 //! [`Cmd::Preload`]: it is decoded and appended behind the current one, so rodio runs straight
 //! from one into the other with no silence. A staged track is wrapped in [`Staged`] so it can be
 //! cancelled before it plays, and so the thread can tell when the hand-over happened.
+use crate::eq::{EqSource, EqState};
+use crate::replaygain::{GainSource, ReplayGain, ReplayGainState};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -52,6 +55,16 @@ fn decode(path: &str) -> Option<(Decoded, f64)> {
     let src = Decoded::try_from(std::fs::File::open(path).ok()?).ok()?;
     let secs = rodio::Source::total_duration(&src).map_or(0.0, |d| d.as_secs_f64());
     Some((src, secs))
+}
+
+/// Wraps a decoded source with its per-track ReplayGain and the shared live equalizer.
+fn wrap_source(
+    src: Decoded,
+    rg: ReplayGain,
+    rg_state: &Arc<ReplayGainState>,
+    eq_state: &Arc<EqState>,
+) -> EqSource<GainSource<Decoded>> {
+    EqSource::new(GainSource::new(src, rg, Arc::clone(rg_state)), Arc::clone(eq_state))
 }
 
 /// A source queued behind the current track that the audio thread can still drop before it plays.
@@ -148,7 +161,7 @@ fn announce_switch(app: &AppHandle, preloaded: &mut Option<Preloaded>, duration:
 ///
 /// With no output device the thread logs and exits at once. The app still runs and the library
 /// still works; commands sent after that are silently dropped.
-pub fn spawn(app: AppHandle) -> Sender<Cmd> {
+pub fn spawn(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainState>) -> Sender<Cmd> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     std::thread::spawn(move || {
         // no output device: the library still opens, it just cannot play; a panic would abort the app
@@ -167,11 +180,13 @@ pub fn spawn(app: AppHandle) -> Sender<Cmd> {
             let switched = announce_switch(&app, &mut preloaded, &mut duration);
             match cmd {
                 Ok(Cmd::Play(path, start)) => {
-                    let Some((mut src, secs)) = decode(&path) else {
+                    let Some((src, secs)) = decode(&path) else {
                         // missing or unreadable: the frontend skips on, instead of stalling in silence
                         let _ = app.emit("play_failed", &path);
                         continue;
                     };
+                    let rg = crate::replaygain::read_from_path(Path::new(&path));
+                    let mut src = wrap_source(src, rg, &rg_state, &eq_state);
                     duration = secs;
                     // seek the decoder before it is appended, so no sound from the start comes out first
                     if start > 0.0 {
@@ -200,6 +215,8 @@ pub fn spawn(app: AppHandle) -> Sender<Cmd> {
                     // nothing playing for it to follow, so there is nothing to stage
                     if let Some(path) = path.filter(|_| !player.empty()) {
                         if let Some((inner, secs)) = decode(&path) {
+                            let rg = crate::replaygain::read_from_path(Path::new(&path));
+                            let inner = wrap_source(inner, rg, &rg_state, &eq_state);
                             let cancel = Arc::new(AtomicBool::new(false));
                             let started = Arc::new(AtomicBool::new(false));
                             player.append(Staged {
@@ -349,15 +366,30 @@ mod tests {
         let (inner, secs_b) = decode(dir.join("b.wav").to_str().unwrap()).unwrap();
         assert!((secs_a - 0.05).abs() < 0.01 && (secs_b - 0.05).abs() < 0.01, "durations {secs_a} {secs_b}");
 
-        // exactly what the thread does: the first file, then the next staged behind it
+        // exactly what the thread does: the first file, then the next staged behind it, both wrapped
+        // with ReplayGain and the live equalizer active
+        let eq_state = Arc::new(EqState::new());
+        let mut gains = [0.0_f32; crate::eq::BAND_COUNT];
+        gains[4] = 3.0;
+        eq_state.update(crate::eq::EqParams::from_input(true, -3.0, &gains).unwrap());
+        let rg_state = Arc::new(ReplayGainState::new());
+        rg_state.update(crate::replaygain::ReplayGainParams::from_input(crate::replaygain::ReplayGainMode::Track, 0.0).unwrap());
+        let rg_a = ReplayGain { track_gain: Some(-3.0), track_peak: Some(1.0), ..Default::default() };
+        let rg_b = ReplayGain { track_gain: Some(-6.0), track_peak: Some(1.0), ..Default::default() };
+
         let (tx, mut out) = rodio::queue::queue(false);
-        tx.append(first);
+        tx.append(wrap_source(first, rg_a, &rg_state, &eq_state));
         let started = Arc::new(AtomicBool::new(false));
-        tx.append(Staged { inner, cancel: Arc::new(AtomicBool::new(false)), started: Arc::clone(&started) });
+        tx.append(Staged {
+            inner: wrap_source(inner, rg_b, &rg_state, &eq_state),
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Arc::clone(&started),
+        });
 
         let samples: Vec<f32> = out.by_ref().collect();
         assert!(started.load(Ordering::SeqCst), "the tick should see the hand-over");
         assert!(samples.len() > 4000, "both files should play: {} samples", samples.len());
+        assert!(samples.iter().all(|s| s.is_finite()), "wrapped gapless output must be finite");
         // a gap would show up as a run of silence where one file ends and the next begins
         let longest_silence = samples.split(|s| *s != 0.0).map(<[f32]>::len).max().unwrap_or(0);
         assert!(longest_silence < 100, "a gap of {longest_silence} silent samples at the join");
