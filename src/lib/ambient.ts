@@ -148,8 +148,8 @@ export function coverColours(samples: Rgb[]): [Rgb, Rgb, Rgb] {
     if (picked.length < 3 && score > samples.length * 0.01 && picked.every((p) => apart(p, c) > 70)) picked.push(c);
   }
   const first = picked[0] ?? ranked[0]?.c ?? [128, 128, 128];
-  const second = picked[1] ?? turnHue(first, 20);
-  const third = picked[2] ?? turnHue(picked[1] ?? first, -20);
+  const second = picked[1] ?? turnHue(first, -22);
+  const third = picked[2] ?? turnHue(picked[1] ?? first, picked[1] ? -20 : -40);
   return [first, second, third];
 }
 

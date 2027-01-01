@@ -65,7 +65,7 @@
     // the areas stand out from a base that sits nearer to the ground
     const colours = coverColours(samples).map((c, i) => mix(tone(c, inks, ground), ground, i * 0.16));
     // a grey cover has only light and dark to move with, so its base sits further back
-    const behind = Math.max(...colours[0]) - Math.min(...colours[0]) < 20 ? 0.72 : 0.58;
+    const behind = Math.max(...colours[0]) - Math.min(...colours[0]) < 20 ? 0.72 : 0.48;
     blur(px, SIZE, 7);
     const shades: Rgb[] = [];
     for (let i = 0; i < px.length; i += 4) {
@@ -80,7 +80,8 @@
       url: img.src,
       base: dataUrl(px),
       areas: colours.map((c, i) => dataUrl(cloud(c, SIZE, i * 2.1 + 0.4))),
-      scrim: scrimStrength([...colours, ...crossed, ...shades], inks, ground),
+      // the floor covers what scaling and blending round away
+      scrim: Math.max(0.04, scrimStrength([...colours, ...crossed, ...shades], inks, ground)),
     };
   }
 
@@ -115,7 +116,7 @@
 
 {#if shown}
   <div class="ambient" class:moving bind:this={root} aria-hidden="true" style:--bass={bass}>
-    {#each art ? [art] : [] as a (a.url + a.base.length + a.scrim)}
+    {#each art ? [art] : [] as a (a.url)}
       <div class="set" in:arrive={{ duration: 600 }} out:linger={{ duration: 600 }}>
         {#if a.base}
           <img class="base" src={a.base} alt="" />
