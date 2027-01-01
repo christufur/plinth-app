@@ -92,7 +92,7 @@ function visit(view: NavView, sel: Place["sel"] = null, query = "") {
     Object.assign(nav, { view, sel, query });
     const next = push(trail, { view, sel, query, scroll: 0 });
     if (next !== trail) trail = next;
-    restore();
+    return restore();
   });
 }
 
@@ -115,7 +115,7 @@ export function showNowPlaying(on: boolean) {
   morph("now", on ? 260 : 200, () => {
     if (on) save();
     nav.nowPlaying = on;
-    if (!on) restore();
+    if (!on) return restore();
   });
 }
 
@@ -144,7 +144,7 @@ function move(dir: -1 | 1) {
   morph(key, dir < 0 ? 200 : 260, () => {
     trail = next;
     Object.assign(nav, { view, sel, query });
-    restore();
+    return restore();
   });
 }
 export function back() {

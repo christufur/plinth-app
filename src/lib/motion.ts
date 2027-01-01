@@ -35,18 +35,19 @@ function cover(key: string, not?: HTMLElement) {
 }
 
 // makes `change` while the cover marked `key` moves from its old place to its new one; without
-// the API, a cover on screen, or with reduced motion, the change simply happens
-export function morph(key: string | null, ms: number, change: () => void) {
+// the API, a cover on screen, or with reduced motion, the change simply happens. `change` may return
+// a promise for the page's scroll place, which decides where the cover lands
+export function morph(key: string | null, ms: number, change: () => unknown) {
   cut();
   const from = key && typeof document.startViewTransition === "function" && !calm() ? cover(key) : null;
-  if (!key || !from) return change();
+  if (!key || !from) return void change();
   const root = document.documentElement;
   let to: HTMLElement | null = null;
   let done = false;
   const apply = () => {
     if (done) return;
     done = true;
-    change();
+    return change();
   };
   const stop = () => {
     apply();
@@ -70,11 +71,12 @@ export function morph(key: string | null, ms: number, change: () => void) {
   root.style.setProperty("--morph-ms", `${ms}ms`);
   running = stop;
   const transition = document.startViewTransition(async () => {
-    apply();
+    const settled = apply();
     if (running !== stop) return;
     // the old picture is taken: what is left of it on the leaving layer must not show twice
     from.style.viewTransitionName = "";
     from.style.visibility = "hidden";
+    await settled;
     await tick();
     // no scroll event fires while rendering waits, and a long grid draws its rows on that event
     document.querySelector("main")?.dispatchEvent(new Event("scroll"));

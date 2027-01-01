@@ -27,7 +27,8 @@
     scrolled = el.scrollTop > 0;
     const h1 = el.querySelector("h1");
     away = !!h1 && h1.getBoundingClientRect().bottom <= edge;
-    if (away) heading = h1!.textContent?.trim() ?? "";
+    // the year is a part of its own, set apart by a margin only
+    if (away) heading = [...h1!.childNodes].map((n) => n.textContent?.trim()).filter(Boolean).join(" ");
   }
   $effect(() => {
     const on = (e: Event) => e.target instanceof Element && e.target.closest("main") && measure(e.target);
