@@ -8,12 +8,15 @@
     alt = "",
     eager = false,
     iconSize = 28,
+    fill = false,
   }: {
     path: string | null | undefined;
     alt?: string;
     // set on above-the-fold hero covers so they do not wait for an intersection tick
     eager?: boolean;
     iconSize?: number;
+    // full-bleed inside a parent that owns dimensions and clipping (e.g. Home hero cards)
+    fill?: boolean;
   } = $props();
 
   let box = $state<HTMLElement | null>(null);
@@ -82,7 +85,7 @@
   );
 </script>
 
-<div class="cover" bind:this={box}>
+<div class="cover" class:fill bind:this={box}>
   {#if src}
     <img {src} {alt} decoding="async" />
   {:else}
@@ -99,21 +102,31 @@
     aspect-ratio: 1;
     overflow: hidden;
     border: 1px solid var(--rule);
-    border-radius: var(--radius-row);
+    /* 9 px in the default soft theme while staying 0 px in square themes such as Chalk */
+    border-radius: var(--cover-radius, calc(var(--radius-row) * 1.125));
     background: var(--surface);
     box-sizing: border-box;
   }
-  img {
-    display: block;
+  .cover.fill {
+    height: 100%;
+    aspect-ratio: auto;
+    border: none;
+    border-radius: 0;
+  }
+  img,
+  .placeholder {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
+  }
+  img {
+    display: block;
     object-fit: cover;
   }
   .placeholder {
     display: grid;
     place-items: center;
-    width: 100%;
-    height: 100%;
     color: var(--faint);
     opacity: 0.55;
   }
