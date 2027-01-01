@@ -58,8 +58,8 @@
   }
   .page-title {
     font-size: clamp(24px, 3vw, 30px);
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-weight: var(--display-weight, 700);
+    letter-spacing: var(--display-tracking, -0.025em);
     line-height: 1.15;
     color: var(--text);
   }

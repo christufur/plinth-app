@@ -279,8 +279,8 @@
   .hero-title {
     margin: 6px 0 8px;
     font-size: clamp(26px, 3.8vw, 40px);
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-weight: var(--display-weight, 700);
+    letter-spacing: var(--display-tracking, -0.025em);
     line-height: 1.1;
     color: var(--text);
     overflow-wrap: anywhere;
@@ -302,6 +302,8 @@
     border: 1px solid var(--control);
     border-radius: var(--radius-control);
     background: var(--ground);
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
     font-size: 24px;
     font-weight: 600;
   }

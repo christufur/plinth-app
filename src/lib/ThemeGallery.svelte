@@ -3,6 +3,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { ask } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
+  import Check from "@lucide/svelte/icons/check";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Search from "@lucide/svelte/icons/search";
   import Upload from "@lucide/svelte/icons/upload";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -10,11 +12,14 @@
   import WifiOff from "@lucide/svelte/icons/wifi-off";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import X from "@lucide/svelte/icons/x";
-  import { TAGS, type Theme, type ThemeTag } from "$lib/themes";
+  import { FONTS, FONT_LABEL, FONT_VAR, TAGS, type FontChoice, type Theme, type ThemeTag } from "$lib/themes";
   import {
     theme,
+    activeTheme,
     isBuiltin,
     setMode,
+    setFontOverride,
+    setDisplayOverride,
     applyTheme,
     previewTheme,
     install,
@@ -41,6 +46,15 @@
     { id: "light", label: "Light" },
     { id: "dark", label: "Dark" },
   ];
+
+  const FONT_OPTIONS: readonly (FontChoice | null)[] = [null, ...FONTS];
+
+  let openPicker = $state<"font" | "display" | null>(null);
+  let fontWrap = $state<HTMLDivElement>();
+  let displayWrap = $state<HTMLDivElement>();
+  let fontBtn = $state<HTMLButtonElement>();
+  let displayBtn = $state<HTMLButtonElement>();
+  let currentTheme = $derived(activeTheme());
 
   let tab = $state<"installed" | "gallery">("installed");
   let query = $state("");
@@ -234,7 +248,155 @@
     if (!online.enabled) toggleOnline();
     loadGallery();
   }
+
+  function togglePicker(kind: "font" | "display") {
+    openPicker = openPicker === kind ? null : kind;
+    if (openPicker) {
+      tick().then(() => {
+        const wrap = kind === "font" ? fontWrap : displayWrap;
+        const selected = wrap?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+        (selected ?? wrap?.querySelector<HTMLButtonElement>('[role="option"]'))?.focus();
+      });
+    }
+  }
+
+  function chooseFont(kind: "font" | "display", choice: FontChoice | null) {
+    if (kind === "font") setFontOverride(choice);
+    else setDisplayOverride(choice);
+    openPicker = null;
+    (kind === "font" ? fontBtn : displayBtn)?.focus();
+  }
+
+  function onPickerKey(e: KeyboardEvent, kind: "font" | "display") {
+    const wrap = kind === "font" ? fontWrap : displayWrap;
+    if (!wrap) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      openPicker = null;
+      (kind === "font" ? fontBtn : displayBtn)?.focus();
+      return;
+    }
+    if (e.key === "Tab") {
+      openPicker = null;
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const opts = [...wrap.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    if (!opts.length) return;
+    e.preventDefault();
+    const cur = opts.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? opts.length - 1
+          : e.key === "ArrowDown"
+            ? (cur + 1) % opts.length
+            : (cur - 1 + opts.length) % opts.length;
+    opts[next]?.focus();
+  }
+
+  function onWindowPointerDown(e: PointerEvent) {
+    if (!openPicker) return;
+    const target = e.target as Node | null;
+    if (target && (fontWrap?.contains(target) || displayWrap?.contains(target))) return;
+    openPicker = null;
+  }
 </script>
+
+<svelte:window onpointerdown={onWindowPointerDown} />
+
+{#snippet fontPicker(
+  kind: "font" | "display",
+  label: string,
+  help: string,
+  value: FontChoice | null,
+  themeFont: FontChoice,
+)}
+  {@const isOpen = openPicker === kind}
+  {@const labelId = `appearance-${kind}-label`}
+  {@const listId = `appearance-${kind}-list`}
+  <div class="setting-row">
+    <div class="row-info">
+      <div id={labelId} class="row-label">{label}</div>
+      <p class="row-help">{help}</p>
+    </div>
+    <div
+      class="font-picker"
+      bind:this={
+        () => (kind === "font" ? fontWrap : displayWrap),
+        (el) => {
+          if (kind === "font") fontWrap = el;
+          else displayWrap = el;
+        }
+      }
+    >
+      <button
+        type="button"
+        class="font-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={listId}
+        aria-labelledby={labelId}
+        bind:this={
+          () => (kind === "font" ? fontBtn : displayBtn),
+          (el) => {
+            if (kind === "font") fontBtn = el;
+            else displayBtn = el;
+          }
+        }
+        onclick={() => togglePicker(kind)}
+      >
+        <span class="trigger-text">
+          {#if value === null}
+            <span class="primary-label">From theme</span>
+            <span class="trigger-hint" style:font-family={FONT_VAR[themeFont]}>{FONT_LABEL[themeFont]}</span>
+          {:else}
+            <span class="chosen-label" style:font-family={FONT_VAR[value]}>{FONT_LABEL[value]}</span>
+          {/if}
+        </span>
+        <ChevronDown size={14} class="trigger-chevron" aria-hidden="true" />
+      </button>
+
+      {#if isOpen}
+        <div
+          id={listId}
+          class="font-popover"
+          role="listbox"
+          aria-labelledby={labelId}
+          tabindex="-1"
+          onkeydown={(e) => onPickerKey(e, kind)}
+        >
+          {#each FONT_OPTIONS as opt (opt ?? "from-theme")}
+            {@const selected = value === opt}
+            <button
+              type="button"
+              role="option"
+              class="font-option"
+              class:selected
+              class:theme-opt={opt === null}
+              aria-selected={selected}
+              onclick={() => chooseFont(kind, opt)}
+            >
+              <span class="opt-body">
+                {#if opt === null}
+                  <span class="primary-label">From theme</span>
+                  <span class="opt-hint" style:font-family={FONT_VAR[themeFont]}>{FONT_LABEL[themeFont]}</span>
+                {:else}
+                  <span class="chosen-label" style:font-family={FONT_VAR[opt]}>{FONT_LABEL[opt]}</span>
+                {/if}
+              </span>
+              {#if selected}
+                <Check size={14} class="opt-check" aria-hidden="true" />
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/snippet}
 
 <div class="appearance">
   <div class="setting-row">
@@ -256,6 +418,21 @@
       {/each}
     </div>
   </div>
+
+  {@render fontPicker(
+    "font",
+    "Text font",
+    "Menus, lists, buttons, and labels.",
+    theme.font,
+    currentTheme.font,
+  )}
+  {@render fontPicker(
+    "display",
+    "Title and lyrics font",
+    "Page titles, headings, and lyrics.",
+    theme.display,
+    currentTheme.display,
+  )}
 
   <section class="gallery-section" aria-labelledby="themes-heading">
     <div class="gallery-head">
@@ -487,7 +664,7 @@
   .appearance {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 18px;
     min-width: 0;
   }
 
@@ -547,6 +724,137 @@
     font-weight: 600;
   }
 
+  .font-picker {
+    position: relative;
+    flex: 0 1 20rem;
+    min-width: 15.5rem;
+    max-width: 100%;
+  }
+  .font-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    border: 1px solid var(--control);
+    border-radius: var(--radius-control);
+    background: var(--ground);
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .font-trigger:hover {
+    background: var(--surface);
+  }
+  .trigger-text {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .primary-label {
+    flex: none;
+  }
+  .chosen-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .trigger-hint,
+  .opt-hint {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: var(--fs-small);
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .font-trigger :global(.trigger-chevron) {
+    flex: none;
+    color: var(--muted);
+  }
+  .font-popover {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    left: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 100%;
+    max-height: min(390px, 60vh);
+    overflow-y: auto;
+    padding: 4px;
+    box-sizing: border-box;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-row);
+    background: var(--overlay);
+    box-shadow: 0 8px 24px light-dark(#0002, #0008);
+  }
+  .font-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 8px;
+    box-sizing: border-box;
+    border: none;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .font-option.theme-opt {
+    margin-bottom: 3px;
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--rule);
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .font-option:hover,
+  .font-option:focus-visible {
+    background: var(--surface);
+    outline: none;
+  }
+  .font-option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .font-option.selected {
+    background: var(--raised);
+    font-weight: 600;
+  }
+  .opt-body {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .opt-body > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .font-option :global(.opt-check) {
+    flex: none;
+    color: var(--accent);
+  }
+
   .gallery-section {
     display: flex;
     flex-direction: column;
@@ -561,6 +869,8 @@
     gap: 12px 16px;
   }
   .section-title {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
     font-size: 16px;
     font-weight: 600;
     margin-bottom: 2px;

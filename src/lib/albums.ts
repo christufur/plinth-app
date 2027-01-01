@@ -147,10 +147,18 @@ export function buildTrackEntries<T extends { path: string; disc: number | null 
   showDiscs: boolean,
   keyByIndex: boolean,
 ): TrackListEntry<T>[] {
+  // a read-only Apple playlist is keyed by path too, and can hold the same song twice
+  const seen = new Map<string, number>();
+  const keyOf = (path: string, index: number) => {
+    if (keyByIndex) return String(index);
+    const n = seen.get(path) ?? 0;
+    seen.set(path, n + 1);
+    return n ? `${n}:${path}` : path;
+  };
   if (!showDiscs || tracks.length === 0) {
     return tracks.map((track, index) => ({
       kind: "track",
-      key: keyByIndex ? String(index) : track.path,
+      key: keyOf(track.path, index),
       track,
       index,
     }));
@@ -163,7 +171,7 @@ export function buildTrackEntries<T extends { path: string; disc: number | null 
   if (discs.size <= 1) {
     return tracks.map((track, index) => ({
       kind: "track",
-      key: keyByIndex ? String(index) : track.path,
+      key: keyOf(track.path, index),
       track,
       index,
     }));
@@ -180,7 +188,7 @@ export function buildTrackEntries<T extends { path: string; disc: number | null 
     }
     out.push({
       kind: "track",
-      key: keyByIndex ? String(i) : t.path,
+      key: keyOf(t.path, i),
       track: t,
       index: i,
     });
