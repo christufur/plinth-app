@@ -3,7 +3,7 @@
   "id": "plinth",
   "name": "Plinth",
   "author": "christufur",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "The default Plinth look: flat neutrals with blue only on active data.",
   "tags": ["cool"],
@@ -24,5 +24,6 @@
   },
   "radius": "soft",
   "density": "normal",
-  "font": "system"
+  "font": "system",
+  "display": "bricolage"
 }

@@ -44,7 +44,7 @@ describe("theme helpers", () => {
       installed: true,
       builtin: true,
       updatable: false,
-      installedVersion: "1.0.0",
+      installedVersion: PLINTH.version,
     });
 
     // built-in themes cannot be overwritten by gallery updates

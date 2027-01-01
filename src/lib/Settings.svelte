@@ -311,7 +311,7 @@
   .settings-title {
     font-size: 22px;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--display-tracking, -0.02em);
     line-height: 1.25;
     padding-left: 8px;
     color: var(--text);
@@ -466,6 +466,8 @@
     padding-top: 20px;
   }
   .section-title {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
     font-size: 15px;
     font-weight: 600;
   }

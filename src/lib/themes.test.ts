@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 // @ts-expect-error node built-in for cross-platform file URL paths (no @types/node installed)
 import { fileURLToPath } from "node:url";
-import { cmpVersion, contrast, cssVars, parseTheme, type Theme } from "./themes";
+import { cmpVersion, contrast, cssVars, FONTS, FONT_LABEL, FONT_VAR, fontVars, isFontChoice, parseTheme, type Theme } from "./themes";
 import { buildIndex } from "../../scripts/themes";
 
 const THEMES_DIR = fileURLToPath(new URL("../../themes", import.meta.url));
@@ -19,6 +19,7 @@ describe("parseTheme", () => {
     delete raw.radius;
     delete raw.density;
     delete raw.font;
+    delete raw.display;
     delete raw.description;
     delete raw.tags;
     const t = parseTheme(raw);
@@ -26,7 +27,31 @@ describe("parseTheme", () => {
     expect(t.radius).toBe("soft");
     expect(t.density).toBe("normal");
     expect(t.font).toBe("system");
+    expect(t.display).toBe("system");
     expect(t.colors.ground).toEqual({ light: "#ffffff", dark: "#121212" });
+  });
+
+  test("defaults display to font for old theme files without display", () => {
+    const raw = plinth();
+    raw.font = "serif";
+    delete raw.display;
+    const t = parseTheme(raw);
+    expect(t.font).toBe("serif");
+    expect(t.display).toBe("serif");
+  });
+
+  test("accepts all bundled and legacy font names for font and display", () => {
+    for (const f of FONTS) {
+      const t = parseTheme({ ...plinth(), font: f, display: f });
+      expect(t.font).toBe(f);
+      expect(t.display).toBe(f);
+      expect(FONT_LABEL[f].length).toBeGreaterThan(0);
+      expect(FONT_VAR[f]).toMatch(/(sans-serif|serif|monospace)$/);
+      expect(FONT_VAR[f]).not.toMatch(/url\(/i);
+    }
+    expect(isFontChoice("bricolage")).toBe(true);
+    expect(isFontChoice("evil")).toBe(false);
+    expect(isFontChoice(null)).toBe(false);
   });
 
   test("normalizes hex colours to lowercase and drops $schema", () => {
@@ -75,6 +100,7 @@ describe("parseTheme", () => {
     expect(() => parseTheme({ ...plinth(), radius: "pill" })).toThrow(/radius/);
     expect(() => parseTheme({ ...plinth(), density: "tiny" })).toThrow(/density/);
     expect(() => parseTheme({ ...plinth(), font: "https://evil.example/font.woff2" })).toThrow(/font/);
+    expect(() => parseTheme({ ...plinth(), display: "Comic Sans; color: red" })).toThrow(/display/);
     expect(() => parseTheme({ ...plinth(), tags: ["warm", "warm"] })).toThrow(/Duplicate tag/);
     expect(() => parseTheme({ ...plinth(), tags: ["unknown"] })).toThrow(/Unknown tag/);
   });
@@ -119,16 +145,28 @@ describe("cssVars", () => {
     expect(vars["--row-h"]).toBe("36px");
     expect(vars["--pad"]).toBe("28px");
     expect(vars["--font"]).toBe("system-ui, -apple-system, sans-serif");
+    expect(vars["--font-display"]).toBe('"Bricolage Grotesque", system-ui, -apple-system, sans-serif');
+    expect(vars["--display-tracking"]).toBe("-0.025em");
+    expect(vars["--display-weight"]).toBe("700");
   });
 
   test("maps square/round radii, compact/roomy density, and other font choices", () => {
-    const t: Theme = { ...parseTheme(plinth()), radius: "square", density: "compact", font: "serif" };
+    const t: Theme = { ...parseTheme(plinth()), radius: "square", density: "compact", font: "serif", display: "fraunces" };
     const vars = cssVars(t);
     expect(vars["--radius-dialog"]).toBe("0px");
     expect(vars["--radius-pill"]).toBe("0px");
     expect(vars["--row-h"]).toBe("28px");
     expect(vars["--pad"]).toBe("20px");
     expect(vars["--font"]).toBe("ui-serif, Georgia, serif");
+    expect(vars["--font-display"]).toBe('"Fraunces", ui-serif, Georgia, system-ui, serif');
+    expect(vars["--display-weight"]).toBe("600");
+  });
+
+  test("fontVars computes independent text and display stacks", () => {
+    const vars = fontVars("atkinson", "newsreader");
+    expect(vars["--font"]).toBe('"Atkinson Hyperlegible Next", system-ui, -apple-system, sans-serif');
+    expect(vars["--font-display"]).toBe('"Newsreader", ui-serif, Georgia, system-ui, serif');
+    expect(vars["--display-weight"]).toBe("600");
   });
 });
 

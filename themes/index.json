@@ -6,7 +6,7 @@
       "id": "plinth",
       "name": "Plinth",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -65,6 +65,7 @@
       "radius": "soft",
       "density": "normal",
       "font": "system",
+      "display": "bricolage",
       "description": "The default Plinth look: flat neutrals with blue only on active data.",
       "tags": [
         "cool"
@@ -75,7 +76,7 @@
       "id": "chalk",
       "name": "Chalk",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -133,7 +134,8 @@
       },
       "radius": "square",
       "density": "normal",
-      "font": "mono",
+      "font": "atkinson",
+      "display": "atkinson",
       "description": "High-contrast crisp edges, strong borders, and clear ink in both modes.",
       "tags": [
         "high-contrast"
@@ -144,7 +146,7 @@
       "id": "fjord",
       "name": "Fjord",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -202,8 +204,9 @@
       },
       "radius": "soft",
       "density": "normal",
-      "font": "system",
-      "description": "Cold blue-slate surfaces with steel cerulean accents and system type.",
+      "font": "figtree",
+      "display": "figtree",
+      "description": "Cold blue-slate surfaces with steel cerulean accents and Figtree type.",
       "tags": [
         "cool"
       ]
@@ -213,7 +216,7 @@
       "id": "moss",
       "name": "Moss",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -272,6 +275,7 @@
       "radius": "soft",
       "density": "normal",
       "font": "system",
+      "display": "newsreader",
       "description": "Quiet sage linen and deep pine green with calm emerald highlights.",
       "tags": [
         "cool"
@@ -341,6 +345,7 @@
       "radius": "soft",
       "density": "compact",
       "font": "mono",
+      "display": "mono",
       "description": "True black OLED dark mode and crisp white light mode, compact rows.",
       "tags": [
         "mono",
@@ -352,7 +357,7 @@
       "id": "petal",
       "name": "Petal",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -410,7 +415,8 @@
       },
       "radius": "round",
       "density": "normal",
-      "font": "rounded",
+      "font": "nunito",
+      "display": "nunito",
       "description": "Soft blush ivory and deep plum with rounded shapes and rose accents.",
       "tags": [
         "warm",
@@ -422,7 +428,7 @@
       "id": "vellum",
       "name": "Vellum",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -480,7 +486,8 @@
       },
       "radius": "soft",
       "density": "normal",
-      "font": "serif",
+      "font": "newsreader",
+      "display": "fraunces",
       "description": "Warm cream paper and dark umber with serif type and terracotta ink.",
       "tags": [
         "warm"
@@ -491,7 +498,7 @@
       "id": "walnut",
       "name": "Walnut",
       "author": "christufur",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "license": "MIT",
       "colors": {
         "ground": {
@@ -549,7 +556,8 @@
       },
       "radius": "square",
       "density": "normal",
-      "font": "mono",
+      "font": "system",
+      "display": "fraunces",
       "description": "Sepia hi-fi tones: parchment, dark walnut, square corners, and amber.",
       "tags": [
         "warm",

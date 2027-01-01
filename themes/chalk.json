@@ -3,7 +3,7 @@
   "id": "chalk",
   "name": "Chalk",
   "author": "christufur",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "High-contrast crisp edges, strong borders, and clear ink in both modes.",
   "tags": ["high-contrast"],
@@ -24,5 +24,5 @@
   },
   "radius": "square",
   "density": "normal",
-  "font": "mono"
+  "font": "atkinson"
 }
