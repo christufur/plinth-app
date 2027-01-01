@@ -21,6 +21,8 @@
   import Cover from "$lib/Cover.svelte";
   import { reorder } from "$lib/reorder";
   import { LIBRARY_ROWS, mergeRows, moveRow, shownRows, type RowId, type Rows } from "$lib/sidebarRows";
+  import { apple } from "$lib/apple.svelte";
+  import { sourceLine } from "$lib/sourceLine";
   import type { NavView } from "$lib/nav.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
 
@@ -81,6 +83,11 @@
   let unfolded = $derived(listOpen && !folded);
 
   let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
+  let state = $derived(
+    sourceLine({ enabled: apple.enabled, loading: apple.loading, error: apple.error, state: apple.status.state }, folderName),
+  );
+  // the long form for the tooltip: the whole error, and the folder's path
+  let detail = $derived([apple.enabled ? apple.error : null, state, folder].filter(Boolean).join(" · "));
   // one row is current: an unfolded list marks the playlist itself, a folded one its parent row
   const on = (v: NavView) => !nowPlaying && view === v && !activePlaylistId;
   let playlistsOn = $derived(!nowPlaying && view === "playlists" && (!activePlaylistId || !unfolded));
@@ -288,13 +295,13 @@
       class:active={on("settings")}
       aria-current={on("settings") ? "page" : undefined}
       aria-label="Sources and settings"
-      title={folder ? `Sources and settings (⌘,) · ${folder}` : "Sources and settings (⌘,)"}
+      title="Sources and settings (⌘,) · {detail}"
       onclick={onsettings}
     >
       <Settings size={18} aria-hidden="true" />
       <span class="two label">
         <span class="cell">Sources and settings</span>
-        <small class="cell">{folderName ?? "No music folder yet"}</small>
+        <small class="cell">{state}</small>
       </span>
     </button>
   </div>

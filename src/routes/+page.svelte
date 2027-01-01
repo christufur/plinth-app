@@ -33,6 +33,7 @@
   import type { SettingsSection } from "$lib/settings";
   import { tagEditor } from "$lib/tagEdit.svelte";
   import { inSource, isApple } from "$lib/source";
+  import { apple, toggleApple } from "$lib/apple.svelte";
   import TopStrip from "$lib/TopStrip.svelte";
   import SidePanel from "$lib/SidePanel.svelte";
   import Discover from "$lib/Discover.svelte";
@@ -58,7 +59,9 @@
 
   let strip = $state<TopStrip>();
   let addingLink = $state(false);
-  const mac = /Mac/.test(navigator.userAgent);
+  // Windows and Linux report "unsupported": no Apple words there
+  let appleOffered = $derived(apple.status.state !== "unsupported" && apple.status.state !== "not_installed");
+  let hasLibrary = $derived(!!library.folder || library.tracks.length > 0);
 
   let view = $derived(nav.view);
   let sel = $derived(nav.sel);
@@ -134,7 +137,7 @@
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
-    !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents" || view === "favorites"),
+    !nowPlaying && view !== "settings" && hasLibrary && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents" || view === "favorites"),
   );
 
   function openList(id: string, renameNow = false) {
@@ -381,12 +384,24 @@
           onplay={(t) => playAll([t])}
           onopen={(kind, t) => openFromPlayer(t, kind === "album" ? "albums" : "artists")}
         />
-      {:else if !library.folder}
+      {:else if apple.loading && !library.tracks.length}
+        <section class="first-run" role="status">
+          <h1 class="page-title">Loading your music</h1>
+          <p>Plinth reads your Apple Music library.</p>
+        </section>
+      {:else if !hasLibrary}
         <section class="first-run">
-          <h1 class="page-title">Add your music</h1>
+          <h1 class="page-title">{apple.enabled ? "No songs yet" : "Add your music"}</h1>
           <p>Choose the folder that holds your songs. Plinth reads it and never moves your files.</p>
-          <button type="button" class="btn primary" onclick={pick}><Folder size={16} aria-hidden="true" /> Choose music folder</button>
-          {#if mac}<p class="hint">Apple Music connects in Sources and settings.</p>{/if}
+          <div class="actions">
+            <button type="button" class="btn primary" onclick={pick}><Folder size={16} aria-hidden="true" /> Choose music folder</button>
+            {#if appleOffered && !apple.enabled}
+              <button type="button" class="btn" onclick={toggleApple}>Connect Apple Music</button>
+            {/if}
+          </div>
+          {#if apple.enabled && appleOffered && (apple.error || apple.status.message)}
+            <p role="status">{apple.error ?? apple.status.message}</p>
+          {/if}
         </section>
       {:else if sel?.kind === "albums" && !query}
         {@const sep = sel.v.indexOf("\0")}
@@ -795,10 +810,6 @@
   .first-run p {
     margin: 0;
     color: var(--muted);
-  }
-  .first-run .hint {
-    font-size: var(--fs-small);
-    color: var(--faint);
   }
 
   /* a narrow window: the panel lies over the page instead of squeezing it */
