@@ -38,6 +38,7 @@
     </p>
   </div>
   <div class="actions">
+    <button type="button" class="btn" onclick={() => go("listening")}>Your listening</button>
     <button type="button" class="btn danger" onclick={clearHistory} disabled={!history.plays.length}>Clear history</button>
   </div>
 </div>

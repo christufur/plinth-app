@@ -16,6 +16,7 @@ export type NavView =
   | "genres"
   | "tracks"
   | "recents"
+  | "listening"
   | "playlists"
   | "settings";
 
