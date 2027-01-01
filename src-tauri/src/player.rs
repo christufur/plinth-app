@@ -649,6 +649,16 @@ struct Outgoing {
     fade: Arc<FadeControl>,
 }
 
+/// Puts a fresh player in `player`'s place and returns the old one, which stops when it is dropped.
+///
+/// A new track never goes onto a cleared player: rodio counts the sources to skip, and one that ends
+/// by itself while `clear` waits leaves that count standing, so the new track would be skipped.
+fn swap_player(player: &mut rodio::Player, mixer: &rodio::mixer::Mixer, volume: f32) -> rodio::Player {
+    let fresh = rodio::Player::connect_new(mixer);
+    fresh.set_volume(volume);
+    std::mem::replace(player, fresh)
+}
+
 /// An open OS audio sink and the [`rodio::Player`]s attached to its mixer.
 struct AudioOutput {
     /// Kept alive for the lifetime of playback; dropping stops the OS stream.
@@ -950,31 +960,26 @@ impl Engine {
         let fade_active = actual_fade >= MIN_FADE_SECS && !out.player.empty();
         let new_fade = Arc::new(FadeControl::new());
 
-        if fade_active {
-            if let Some(old_fade) = self.current_fade.take() {
+        let old_fade = self.current_fade.take();
+        let old_player = swap_player(&mut out.player, &out.mixer, self.volume);
+        match old_fade {
+            Some(old_fade) if fade_active => {
                 old_fade.start_fade_out(actual_fade);
-                let new_player = rodio::Player::connect_new(&out.mixer);
-                new_player.set_volume(self.volume);
-                let old_player = std::mem::replace(&mut out.player, new_player);
                 out.outgoing = Some(Outgoing {
                     player: old_player,
                     fade: old_fade,
                 });
                 out.fading.store(true, Ordering::Release);
-            } else {
-                out.player.clear();
+                out.player.append(Fade::fade_in(source, actual_fade, Arc::clone(&new_fade)));
+            }
+            old_fade => {
+                if let Some(old_fade) = old_fade {
+                    old_fade.cancel();
+                }
                 out.fading.store(false, Ordering::Relaxed);
+                out.player.append(Fade::pass(source, Arc::clone(&new_fade)));
             }
-            out.player.append(Fade::fade_in(source, actual_fade, Arc::clone(&new_fade)));
-        } else {
-            if let Some(old_fade) = self.current_fade.take() {
-                old_fade.cancel();
-            }
-            out.player.clear();
-            out.fading.store(false, Ordering::Relaxed);
-            out.player.append(Fade::pass(source, Arc::clone(&new_fade)));
         }
-        out.player.play();
 
         self.current_path = Some(path.clone());
         self.current_fade = Some(new_fade);
@@ -1069,7 +1074,7 @@ impl Engine {
             self.output = open_output(self.preferred_device.as_deref(), self.volume);
             self.emit_device_changed(false);
         }
-        let Some(out) = &self.output else {
+        let Some(out) = &mut self.output else {
             eprintln!("No audio device");
             // keep the track so choosing or plugging in a device later can recover cleanly
             self.current_path = Some(path);
@@ -1105,7 +1110,7 @@ impl Engine {
             old_spec.store(false, Ordering::Relaxed);
         }
         // also throws away a staged track
-        out.player.clear();
+        swap_player(&mut out.player, &out.mixer, self.volume);
         self.preloaded = None;
         self.current_path = Some(path.clone());
         self.current_fade = Some(fade.clone());
@@ -1114,7 +1119,6 @@ impl Engine {
         self.last_pos = offset;
         self.paused = false;
         out.player.append(Fade::pass(src, fade));
-        out.player.play();
         let _ = self.app.emit("track_changed", &path);
         let _ = self.app.emit("state_changed", "playing");
     }
@@ -1715,5 +1719,22 @@ mod tests {
         // Below the knee, soft_limit is bit-identical
         assert_eq!(soft_limit(0.85).to_bits(), 0.85_f32.to_bits());
         assert_eq!(soft_limit(-0.85).to_bits(), (-0.85_f32).to_bits());
+    }
+
+    #[test]
+    fn a_new_track_plays_after_the_old_one_is_cut_off() {
+        let (mixer, mut out) = rodio::mixer::mixer(nz!(2), nz!(48_000));
+        mixer.add(rodio::source::Zero::new(nz!(2), nz!(48_000)));
+        let tone = |level| SamplesBuffer::new(nz!(2), nz!(48_000), vec![level; 96_000]);
+        let mut player = rodio::Player::connect_new(&mixer);
+        let old = Arc::new(FadeControl::new());
+        player.append(Fade::pass(tone(0.1), Arc::clone(&old)));
+        // stop between two of rodio's 5 ms control ticks
+        assert_eq!(out.by_ref().take(1000).last(), Some(0.1));
+        old.cancel();
+        swap_player(&mut player, &mixer, 1.0);
+        player.append(Fade::pass(tone(0.5), Arc::new(FadeControl::new())));
+        assert_eq!(out.by_ref().take(2000).last(), Some(0.5));
+        assert!(!player.empty());
     }
 }
