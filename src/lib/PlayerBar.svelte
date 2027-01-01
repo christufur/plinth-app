@@ -15,8 +15,8 @@
   import { cancelSleep, sleep, sleepAtSongEnd, sleepIn } from "$lib/sleep.svelte";
   import { SLEEP_MINUTES } from "$lib/sleep";
   import { setPanel, shell, type Panel } from "$lib/nav.svelte";
-  import { library, coverOf, fetchedArt, type Track } from "$lib/library.svelte";
-  import { ensureCover } from "$lib/online.svelte";
+  import { library, type Track } from "$lib/library.svelte";
+  import { nowCover } from "$lib/popout.svelte";
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
@@ -52,23 +52,7 @@
     await menu.popup();
   }
 
-  // cover for the playing track
-  let cover = $state<string | null>(null);
-  $effect(() => {
-    const path = player.track;
-    cover = null;
-    if (!path) return;
-    // a cover fetched online lands in fetchedArt later; this must not blank it when it does
-    coverOf(path).then((c) => {
-      if (player.track !== path) return;
-      cover = c;
-      // only a file and folder with nothing ask online, and only once that read has answered: the bar
-      // is the one place every track passes through, so it asks the album for the Now Playing screen
-      const t = library.tracks.find((x) => x.path === path);
-      if (!c && t) ensureCover(t);
-    });
-  });
-  let shown = $derived(cover ?? (player.track ? (fetchedArt.byPath[player.track] ?? null) : null));
+  let shown = $derived(nowCover());
 </script>
 
 

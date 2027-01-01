@@ -11,8 +11,9 @@
   import PictureInPicture2 from "@lucide/svelte/icons/picture-in-picture-2";
   import X from "@lucide/svelte/icons/x";
   import { player, fmt, upcoming } from "$lib/player.svelte";
-  import { library, coverOf, fetchedArt, type Track } from "$lib/library.svelte";
-  import { ensureCover } from "$lib/online.svelte";
+  import { library, type Track } from "$lib/library.svelte";
+  import { nowCover } from "$lib/popout.svelte";
+  import { isApple } from "$lib/source";
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import { ambientEnabled } from "$lib/ambient";
@@ -33,7 +34,13 @@
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
   let current = $derived(player.track ? byPath.get(player.track) : undefined);
   let fav = $derived(isFavorite(player.track));
-  let ext = $derived(player.track?.split(".").pop()?.toUpperCase() ?? null);
+  // empty or blank tags count as missing, so no separator stands alone
+  let album = $derived(current?.album?.trim() || null);
+  let year = $derived(Number(current?.year) > 0 ? current!.year : null);
+  // an Apple song's id has no file type to show
+  let ext = $derived(
+    player.track && !isApple(player.track) ? (/\.([^./\\]+)$/.exec(player.track)?.[1].toUpperCase() ?? null) : null,
+  );
 
   let nextPath = $derived(player.queue[0] ?? player.context[player.at + 1] ?? null);
   let nextTitle = $derived(
@@ -52,6 +59,9 @@
 
   let colours = $state(ambientEnabled());
   let full = $state(false);
+  // macOS draws its window buttons over the top left corner, except in full screen
+  const mac = navigator.userAgent.includes("Mac");
+  let winFull = $state(false);
   let idle = $state(false);
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -110,12 +120,14 @@
     // the system can leave full screen without us (the green button, a gesture)
     const onResize = async () => {
       const on = await getCurrentWindow().isFullscreen().catch(() => null);
+      winFull = on ?? false;
       if (on === false && full) {
         full = false;
         idle = false;
       }
     };
     window.addEventListener("resize", onResize);
+    onResize();
     return () => {
       window.removeEventListener("keydown", onWinKey, true);
       window.removeEventListener("pointermove", bumpIdle);
@@ -130,20 +142,7 @@
     if (full) getCurrentWindow().setFullscreen(false).catch(() => {});
   });
 
-  let cover = $state<string | null>(null);
-  $effect(() => {
-    const path = player.track;
-    cover = null;
-    if (!path) return;
-    // Ignore stale responses; online art arrives later via fetchedArt so a loaded cover never blanks.
-    coverOf(path).then((c) => {
-      if (player.track !== path) return;
-      cover = c;
-      const t = library.tracks.find((x) => x.path === path);
-      if (!c && t) ensureCover(t);
-    });
-  });
-  let shown = $derived(cover ?? (player.track ? (fetchedArt.byPath[player.track] ?? null) : null));
+  let shown = $derived(nowCover());
 
   function selectTab(next: Tab, focus = false) {
     tab = next;
@@ -181,7 +180,7 @@
   {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
 >
   <Ambient src={shown} enabled={colours} />
-  <header class="np-top">
+  <header class="np-top" class:lights={mac && !full && !winFull}>
     <button
       type="button"
       class="back"
@@ -280,20 +279,20 @@
               disabled={!current}
               onclick={() => current && onopen(current, "artists")}
             >
-              {current?.artist ?? (player.track ? "Unknown Artist" : "\u00a0")}
+              {current?.artist?.trim() || (player.track ? "Unknown Artist" : "\u00a0")}
             </button>
-            {#if current?.album}
+            {#if album}
               <span class="sep" aria-hidden="true">·</span>
               <button
                 type="button"
                 class="link album"
                 onclick={() => current && onopen(current, "albums")}
               >
-                {current.album}{#if current.year}&nbsp;<span class="year">({current.year})</span>{/if}
+                {album}{#if year}&nbsp;<span class="year">({year})</span>{/if}
               </button>
-            {:else if current?.year}
+            {:else if year}
               <span class="sep" aria-hidden="true">·</span>
-              <span class="year">{current.year}</span>
+              <span class="year">{year}</span>
             {/if}
           </div>
         </div>
@@ -439,6 +438,9 @@
     padding: 0 28px;
     border-bottom: 1px solid var(--rule);
     transition: opacity 180ms ease;
+  }
+  .np-top.lights {
+    padding-left: 84px;
   }
   .back {
     all: unset;
