@@ -72,7 +72,7 @@ export function scrimStrength(samples: Rgb[], inks: Rgb[], scrim: Rgb): number {
 }
 
 /** How much the cover's colours are pushed apart before they are toned. */
-export const SATURATE = 1.4;
+export const SATURATE = 1.8;
 
 /** The CSS `saturate()` filter for one colour. */
 export function saturate([r, g, b]: Rgb, s = SATURATE): Rgb {
@@ -148,8 +148,8 @@ export function coverColours(samples: Rgb[]): [Rgb, Rgb, Rgb] {
     if (picked.length < 3 && score > samples.length * 0.01 && picked.every((p) => apart(p, c) > 70)) picked.push(c);
   }
   const first = picked[0] ?? ranked[0]?.c ?? [128, 128, 128];
-  const second = picked[1] ?? turnHue(first, 38);
-  const third = picked[2] ?? turnHue(picked[1] ?? first, -38);
+  const second = picked[1] ?? turnHue(first, 20);
+  const third = picked[2] ?? turnHue(picked[1] ?? first, -20);
   return [first, second, third];
 }
 
@@ -161,16 +161,23 @@ export function tone(colour: Rgb, inks: Rgb[], ground: Rgb): Rgb {
   const dark = luminance(ground) < 0.18;
   let c = colour;
   // black on a dark ground, white on a light one: move it far enough to be seen
-  const edge = dark ? 0.03 : 0.74;
-  const l = luminance(c);
-  if (dark ? l < edge : l > edge) {
+  const edge = dark ? 0.045 : 0.74;
+  const short = (x: Rgb) => (dark ? luminance(x) < edge : luminance(x) > edge);
+  // a dim colour is first turned up as it is, so navy stays navy and does not turn grey
+  const top = Math.max(...c);
+  if (dark && top > 12 && short(c)) {
+    const most = Math.min(4, 255 / top);
+    let k = 1;
+    while (k < most && short(c.map((v) => v * k) as Rgb)) k += 0.1;
+    c = c.map((v) => v * Math.min(k, most)) as Rgb;
+  }
+  if (short(c)) {
     const toward: Rgb = dark ? [150, 150, 158] : [120, 120, 128];
     let lo = 0;
     let hi = 1;
     for (let i = 0; i < 10; i++) {
       const mid = (lo + hi) / 2;
-      const m = luminance(mix(c, toward, mid));
-      if (dark ? m < edge : m > edge) lo = mid;
+      if (short(mix(c, toward, mid))) lo = mid;
       else hi = mid;
     }
     c = mix(c, toward, hi);
@@ -190,7 +197,8 @@ export function cloud(colour: Rgb, size: number, seed: number): Uint8ClampedArra
       const v = (((y + 0.5) / size) * 2 - 1) * 1.55;
       const angle = Math.atan2(v, u);
       const rim = 0.82 + 0.11 * Math.sin(2 * angle + seed) + 0.07 * Math.sin(3 * angle - seed * 2);
-      const t = Math.max(0, 1 - Math.hypot(u, v) / rim);
+      // a broad full middle, so the shape and where it goes can be seen
+      const t = Math.min(1, Math.max(0, 1 - Math.hypot(u, v) / rim) * 1.35);
       const i = (y * size + x) * 4;
       px.set(colour, i);
       px[i + 3] = 255 * t * t * (3 - 2 * t);

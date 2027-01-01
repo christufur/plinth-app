@@ -63,11 +63,13 @@
     const samples: Rgb[] = [];
     for (let i = 0; i < px.length; i += 16) samples.push(saturate([px[i], px[i + 1], px[i + 2]]));
     // the areas stand out from a base that sits nearer to the ground
-    const colours = coverColours(samples).map((c, i) => mix(tone(c, inks, ground), ground, i * 0.12));
+    const colours = coverColours(samples).map((c, i) => mix(tone(c, inks, ground), ground, i * 0.16));
+    // a grey cover has only light and dark to move with, so its base sits further back
+    const behind = Math.max(...colours[0]) - Math.min(...colours[0]) < 20 ? 0.72 : 0.58;
     blur(px, SIZE, 7);
     const shades: Rgb[] = [];
     for (let i = 0; i < px.length; i += 4) {
-      const c = mix(tone(saturate([px[i], px[i + 1], px[i + 2]]), inks, ground), ground, 0.5);
+      const c = mix(tone(saturate([px[i], px[i + 1], px[i + 2]]), inks, ground), ground, behind);
       px.set(c, i);
       px[i + 3] = 255;
       if (i % 64 === 0) shades.push(c);
