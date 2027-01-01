@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::{self, Sender};
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
@@ -58,6 +60,45 @@ const END_PAUSE_WINDOW_MS: u64 = 500;
 /// How close to the end of a track (in seconds) a `Stopped` notification counts as natural end
 /// even if an external pause arrived just before it.
 const END_PROXIMITY_SECS: f64 = 2.5;
+
+/// Worker sleep duration when idle (nothing playing, no pending volume write, no startup wait).
+pub const IDLE_WAIT: Duration = Duration::from_secs(60);
+/// Minimum sleep floor so `recv_timeout` can never spin at `Duration::ZERO`.
+pub const MIN_WAIT: Duration = Duration::from_millis(5);
+/// Position poll interval while an Apple Music song is playing (~4 Hz).
+pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Minimum interval between Music volume writes.
+pub const VOLUME_MIN_INTERVAL: Duration = Duration::from_millis(200);
+/// Maximum time to wait for Music to confirm playback start.
+pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Pure computation of how long the Apple worker should sleep in `rx.recv_timeout`.
+///
+/// - Idle: [`IDLE_WAIT`] (60 s).
+/// - Playing: remaining time until the next 250 ms poll tick.
+/// - Pending throttled volume write: remaining time until the 200 ms cooldown expires.
+/// - Unconfirmed start: remaining time until the 8 s startup timeout.
+///
+/// Always clamped to at least [`MIN_WAIT`] (5 ms) so the loop can never spin at 0.
+pub fn compute_next_wait(
+    poll_elapsed: Option<Duration>,
+    vol_write_elapsed: Option<Option<Duration>>,
+    startup_elapsed: Option<Duration>,
+) -> Duration {
+    let mut wait = IDLE_WAIT;
+    if let Some(elapsed) = poll_elapsed {
+        wait = wait.min(POLL_INTERVAL.saturating_sub(elapsed));
+    }
+    if let Some(since_write) = vol_write_elapsed {
+        let rem = since_write
+            .map_or(Duration::ZERO, |e| VOLUME_MIN_INTERVAL.saturating_sub(e));
+        wait = wait.min(rem);
+    }
+    if let Some(elapsed) = startup_elapsed {
+        wait = wait.min(STARTUP_TIMEOUT.saturating_sub(elapsed));
+    }
+    wait.max(MIN_WAIT)
+}
 
 /// Status state returned by `apple_status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -1133,12 +1174,30 @@ impl<T> PriorityQueue<T> {
     }
 }
 
+#[cfg(target_os = "macos")]
+struct HandleDropGuard {
+    tx: Sender<WorkerMsg>,
+    notif_tx: Arc<Mutex<Option<Sender<WorkerMsg>>>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for HandleDropGuard {
+    fn drop(&mut self) {
+        // Release the notification sender when the last AppleHandle is dropped so the worker's
+        // `rx.recv_timeout` receives `Disconnected` and exits cleanly.
+        if let Ok(mut slot) = self.notif_tx.lock() {
+            *slot = None;
+        }
+    }
+}
+
 /// Thread-safe handle to the Apple Music worker thread.
 #[derive(Clone)]
 pub struct AppleHandle {
-    tx: Sender<WorkerMsg>,
     #[cfg(target_os = "macos")]
-    wake: std::sync::Arc<macos::RunLoopWake>,
+    inner: Arc<HandleDropGuard>,
+    #[cfg(not(target_os = "macos"))]
+    tx: Sender<WorkerMsg>,
 }
 
 enum WorkerMsg {
@@ -1151,9 +1210,10 @@ enum WorkerMsg {
 
 impl AppleHandle {
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(WorkerMsg::Cmd(cmd));
         #[cfg(target_os = "macos")]
-        self.wake.wake();
+        let _ = self.inner.tx.send(WorkerMsg::Cmd(cmd));
+        #[cfg(not(target_os = "macos"))]
+        let _ = self.tx.send(WorkerMsg::Cmd(cmd));
     }
 
     /// Stops Apple playback and waits up to `timeout` for the worker to confirm Music stopped.
@@ -1380,13 +1440,9 @@ mod macos {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::NonNull;
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     const MUSIC_BUNDLE_ID: &str = "com.apple.Music";
-    const POLL_INTERVAL: Duration = Duration::from_millis(250);
-    const VOLUME_MIN_INTERVAL: Duration = Duration::from_millis(200);
-    const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
     const LAUNCH_SETTLE: Duration = Duration::from_secs(2);
     const TYPE_APPLICATION_BUNDLE_ID: u32 = 0x6275_6E64; // 'bund'
     const TYPE_WILD_CARD: u32 = 0x2A2A_2A2A; // '****'
@@ -1415,57 +1471,11 @@ mod macos {
         ) -> i32;
     }
 
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        static kCFRunLoopDefaultMode: *const c_void;
-        fn CFRunLoopGetCurrent() -> *mut c_void;
-        fn CFRunLoopRunInMode(
-            mode: *const c_void,
-            seconds: f64,
-            return_after_source_handled: u8,
-        ) -> i32;
-        fn CFRunLoopWakeUp(rl: *mut c_void);
-        fn CFRetain(cf: *const c_void) -> *const c_void;
-        fn CFRelease(cf: *const c_void);
-    }
-
     /// Carbon `AEDesc` has 2-byte alignment (`sizeof == 12`, `offset(data_handle) == 4`) on macOS.
     #[repr(C, packed(2))]
     struct AEDesc {
         descriptor_type: u32,
         data_handle: *mut c_void,
-    }
-
-    pub(super) struct RunLoopWake {
-        rl: *mut c_void,
-    }
-
-    // SAFETY: CFRunLoopRef is documented thread-safe for CFRunLoopWakeUp.
-    unsafe impl Send for RunLoopWake {}
-    unsafe impl Sync for RunLoopWake {}
-
-    impl RunLoopWake {
-        fn current() -> Self {
-            unsafe {
-                let rl = CFRunLoopGetCurrent();
-                CFRetain(rl.cast());
-                Self { rl }
-            }
-        }
-
-        pub(super) fn wake(&self) {
-            unsafe {
-                CFRunLoopWakeUp(self.rl);
-            }
-        }
-    }
-
-    impl Drop for RunLoopWake {
-        fn drop(&mut self) {
-            unsafe {
-                CFRelease(self.rl.cast());
-            }
-        }
     }
 
     fn is_music_installed() -> bool {
@@ -3177,23 +3187,16 @@ mod macos {
             });
         }
 
-        fn next_wait_secs(&self) -> f64 {
-            let mut wait = Duration::from_secs(3600);
-            if self.sm.should_poll() {
-                let rem = POLL_INTERVAL.saturating_sub(self.last_poll.elapsed());
-                wait = wait.min(rem);
-            }
-            if self.pending_vol.is_some() {
-                let rem = self
-                    .last_vol_write
-                    .map_or(Duration::ZERO, |t| VOLUME_MIN_INTERVAL.saturating_sub(t.elapsed()));
-                wait = wait.min(rem);
-            }
-            if let Some((_, started_at)) = self.sm.unconfirmed_started_at() {
-                let elapsed = Duration::from_millis(self.now_ms().saturating_sub(started_at));
-                wait = wait.min(STARTUP_TIMEOUT.saturating_sub(elapsed));
-            }
-            wait.as_secs_f64().max(0.005)
+        fn next_wait(&self) -> Duration {
+            let poll_elapsed = self.sm.should_poll().then(|| self.last_poll.elapsed());
+            let vol_write_elapsed = self
+                .pending_vol
+                .map(|_| self.last_vol_write.map(|t| t.elapsed()));
+            let startup_elapsed = self
+                .sm
+                .unconfirmed_started_at()
+                .map(|(_, started_at)| Duration::from_millis(self.now_ms().saturating_sub(started_at)));
+            compute_next_wait(poll_elapsed, vol_write_elapsed, startup_elapsed)
         }
     }
 
@@ -3202,29 +3205,28 @@ mod macos {
         F: Fn(SmEvent) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel::<WorkerMsg>();
-        let (wake_tx, wake_rx) = mpsc::channel::<Arc<RunLoopWake>>();
-        let notif_tx = tx.clone();
+        let notif_tx = Arc::new(Mutex::new(Some(tx.clone())));
+        let info_tx = Arc::clone(&notif_tx);
+        let term_tx = Arc::clone(&notif_tx);
 
         std::thread::Builder::new()
             .name("plinth-apple-music".into())
             .spawn(move || {
-                let wake = Arc::new(RunLoopWake::current());
-                let _ = wake_tx.send(Arc::clone(&wake));
-
                 let mut worker = Worker::new(emit, rx);
                 let epoch = worker.epoch;
 
                 // Observe `com.apple.Music.playerInfo` distributed notifications.
                 let dist_center = NSDistributedNotificationCenter::defaultCenter();
                 let player_info_name = NSString::from_str("com.apple.Music.playerInfo");
-                let tx_info = notif_tx.clone();
-                let wake_info = Arc::clone(&wake);
                 let info_block = RcBlock::new(move |notif: NonNull<NSNotification>| {
                     let notif = unsafe { notif.as_ref() };
                     let now_ms = epoch.elapsed().as_millis() as u64;
                     if let Some(parsed) = parse_notification(notif, now_ms) {
-                        let _ = tx_info.send(WorkerMsg::Notification(parsed));
-                        wake_info.wake();
+                        if let Ok(guard) = info_tx.lock() {
+                            if let Some(sender) = guard.as_ref() {
+                                let _ = sender.send(WorkerMsg::Notification(parsed));
+                            }
+                        }
                     }
                 });
                 let info_observer = unsafe {
@@ -3239,8 +3241,6 @@ mod macos {
                 // Observe Music.app termination so quitting mid-song is caught immediately.
                 let ws_center = NSWorkspace::sharedWorkspace().notificationCenter();
                 let term_name = NSString::from_str("NSWorkspaceDidTerminateApplicationNotification");
-                let tx_term = notif_tx;
-                let wake_term = Arc::clone(&wake);
                 let term_block = RcBlock::new(move |notif: NonNull<NSNotification>| {
                     let notif = unsafe { notif.as_ref() };
                     if let Some(info) = notif.userInfo() {
@@ -3257,8 +3257,11 @@ mod macos {
                                     .bundleIdentifier()
                                     .is_some_and(|b| b.to_string() == MUSIC_BUNDLE_ID)
                                 {
-                                    let _ = tx_term.send(WorkerMsg::Terminated);
-                                    wake_term.wake();
+                                    if let Ok(guard) = term_tx.lock() {
+                                        if let Some(sender) = guard.as_ref() {
+                                            let _ = sender.send(WorkerMsg::Terminated);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3289,16 +3292,24 @@ mod macos {
 
                     worker.tick();
 
-                    let wait = worker.next_wait_secs();
-                    unsafe {
-                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, 1);
+                    let wait = worker.next_wait();
+                    match worker.rx.recv_timeout(wait) {
+                        Ok(msg) => {
+                            let high = msg_is_transport(&msg);
+                            worker.queue.push(msg, high);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            worker.disconnected = true;
+                        }
                     }
                 }
             })
             .expect("failed to spawn Apple Music worker thread");
 
-        let wake = wake_rx.recv().expect("Apple Music worker exited early");
-        AppleHandle { tx, wake }
+        AppleHandle {
+            inner: Arc::new(HandleDropGuard { tx, notif_tx }),
+        }
     }
 }
 
@@ -3936,6 +3947,53 @@ mod tests {
         assert!(!pq.any_transport(|c| supersedes_play(c, 5)));
         pq.push(Cmd::Stop { gen: 6, ack: None }, true);
         assert!(pq.any_transport(|c| supersedes_play(c, 5)));
+    }
+
+    #[test]
+    fn compute_next_wait_is_long_when_idle_preserves_poll_rate_and_never_returns_zero() {
+        // Idle: long sleep (60 s >= 1 s).
+        let idle = compute_next_wait(None, None, None);
+        assert_eq!(idle, IDLE_WAIT);
+        assert!(idle >= Duration::from_secs(1));
+
+        // Playing: preserves 250 ms poll rate, never returns 0 even if overshot.
+        assert_eq!(compute_next_wait(Some(Duration::ZERO), None, None), POLL_INTERVAL);
+        assert_eq!(
+            compute_next_wait(Some(Duration::from_millis(100)), None, None),
+            Duration::from_millis(150)
+        );
+        assert_eq!(
+            compute_next_wait(Some(Duration::from_millis(300)), None, None),
+            MIN_WAIT
+        );
+
+        // Pending throttled volume write: respects 200 ms cooldown and takes shortest deadline.
+        assert_eq!(
+            compute_next_wait(None, Some(Some(Duration::from_millis(50))), None),
+            Duration::from_millis(150)
+        );
+        assert_eq!(
+            compute_next_wait(None, Some(None), None),
+            MIN_WAIT
+        );
+        assert_eq!(
+            compute_next_wait(
+                Some(Duration::from_millis(20)),
+                Some(Some(Duration::from_millis(50))),
+                None
+            ),
+            Duration::from_millis(150)
+        );
+
+        // Startup timeout: respects 8 s deadline and floors at MIN_WAIT.
+        assert_eq!(
+            compute_next_wait(None, None, Some(Duration::from_millis(7950))),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            compute_next_wait(None, None, Some(Duration::from_secs(9))),
+            MIN_WAIT
+        );
     }
 
     #[test]
