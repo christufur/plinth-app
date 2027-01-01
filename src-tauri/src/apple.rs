@@ -12,7 +12,9 @@
 use crate::Track;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
