@@ -116,7 +116,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("a.flac");
         std::fs::write(&song, b"").unwrap();
-        let at = |secs| std::fs::File::open(&song).unwrap().set_modified(SystemTime::now() + Duration::from_secs(secs) - KEEP);
+        let at = |secs| std::fs::File::options().append(true).open(&song).unwrap().set_modified(SystemTime::now() + Duration::from_secs(secs) - KEEP);
         at(0).unwrap();
 
         let (row, tile) = (Thumbs::new(&dir, 80), Thumbs::new(&dir, 400));
