@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type PinItem = { key: string; kind: "album" | "artist" | "playlist"; label: string; cover?: string };
+</script>
+
 <script lang="ts">
   import House from "@lucide/svelte/icons/house";
   import MicVocal from "@lucide/svelte/icons/mic-vocal";
@@ -9,11 +13,20 @@
   import Plus from "@lucide/svelte/icons/plus";
   import Folder from "@lucide/svelte/icons/folder";
   import Settings from "@lucide/svelte/icons/settings";
+  import X from "@lucide/svelte/icons/x";
+  import Cover from "$lib/Cover.svelte";
+  import { reorder } from "$lib/reorder";
+  import { cancelSleep, sleep } from "$lib/sleep.svelte";
+  import { fmt } from "$lib/player.svelte";
+  import type { NavView } from "$lib/nav.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
 
-  export type NavView = "home" | "albums" | "artists" | "tracks" | "recents" | "playlists" | "settings";
-
   let {
+    pins,
+    onopenpin,
+    onpinmenu,
+    onmovepin,
+    onplaylistmenu,
     view,
     activePlaylistId,
     nowPlaying,
@@ -26,6 +39,11 @@
     onnewplaylist,
     onpickfolder,
   }: {
+    pins: PinItem[];
+    onopenpin: (i: number) => void;
+    onpinmenu: (i: number) => void;
+    onmovepin: (from: number, to: number) => void;
+    onplaylistmenu: (p: Playlist) => void;
     view: NavView;
     activePlaylistId?: string;
     nowPlaying: boolean;
@@ -38,6 +56,10 @@
     onnewplaylist: () => void;
     onpickfolder: () => void;
   } = $props();
+
+  // a drag ends in a click too: moved more than a few pixels, it was a drag
+  let downY = 0;
+  const dragged = (e: MouseEvent) => e.detail > 0 && Math.abs(e.clientY - downY) > 6;
 
   let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
 
@@ -82,6 +104,37 @@
     </button>
   {/each}
 
+  {#if pins.length}
+    <div class="group"><span>Pinned</span></div>
+    <div class="pins">
+      {#each pins as p, i (p.key)}
+        <div class="pin" data-item={i}>
+          <!-- the handle is the whole row: drag it, or Alt+↑/↓ -->
+          <button
+            type="button"
+            class="nav handle"
+            use:reorder={{ index: i, count: pins.length, onmove: onmovepin }}
+            onclick={(e) => (dragged(e) ? e.preventDefault() : onopenpin(i))}
+            onpointerdown={(e) => (downY = e.clientY)}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              onpinmenu(i);
+            }}
+          >
+            {#if p.kind === "album"}
+              <span class="thumb"><Cover path={p.cover} iconSize={12} /></span>
+            {:else if p.kind === "artist"}
+              <MicVocal size={16} aria-hidden="true" />
+            {:else}
+              <ListMusic size={16} aria-hidden="true" />
+            {/if}
+            <span class="cell">{p.label}</span>
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
   <div class="group">
     <span>Playlists</span>
     <button
@@ -104,6 +157,10 @@
         class:active
         aria-current={active ? "page" : undefined}
         onclick={() => onopenplaylist(p.id)}
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          onplaylistmenu(p);
+        }}
       >
         {#if p.rules}
           <ListFilter class="smart" size={14} aria-label="Smart playlist" />
@@ -119,6 +176,15 @@
   </div>
 
   <div class="foot">
+    {#if sleep.on}
+      <div class="sleep" role="group" aria-label="Sleep timer">
+        <span class="cell">{sleep.endOfSong ? "Stops after this song" : "Stops in"}</span>
+        <span class="num">{fmt(sleep.left)}</span>
+        <button type="button" class="icon small" onclick={cancelSleep} aria-label="Cancel sleep timer" data-tip="Cancel">
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+    {/if}
     <button
       type="button"
       class="nav switcher"
@@ -195,7 +261,8 @@
     flex-direction: column;
     gap: 2px;
     flex: 1;
-    min-height: 0;
+    /* pins must not squeeze the playlists away; the whole bar scrolls instead */
+    min-height: 72px;
     overflow-y: auto;
     padding-bottom: 8px;
   }
@@ -251,6 +318,33 @@
     margin: 8px 10px;
     font-size: var(--fs-small);
     color: var(--negative);
+  }
+  .pins {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    gap: 2px;
+  }
+  .pin {
+    position: relative;
+  }
+  .nav.handle {
+    touch-action: none;
+  }
+  .thumb {
+    flex: none;
+    width: 20px;
+  }
+  .sleep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 2px 4px 10px;
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+  .sleep .num {
+    margin-left: auto;
   }
   .foot {
     flex: none;

@@ -1,0 +1,81 @@
+// where the app is, and the way back: the shell (sidebar, top bar, pages) reads `nav` and moves
+// through these functions only, so every step lands in the history
+import { tick } from "svelte";
+import { albumKey, artistOf, library } from "$lib/library.svelte";
+import { playlists } from "$lib/playlists.svelte";
+import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
+
+export type NavView = "home" | "albums" | "artists" | "tracks" | "recents" | "playlists" | "settings";
+
+const home: Place<NavView> = { view: "home", sel: null, query: "", scroll: 0 };
+
+export const nav = $state({
+  view: home.view,
+  sel: home.sel,
+  query: "",
+  // Now Playing lies over the page, so it is not a step of its own: back closes it
+  nowPlaying: false,
+});
+let trail = $state.raw<Nav<NavView>>(start(home));
+
+// the element that scrolls the page
+let scroller: HTMLElement | null = null;
+export function scroll(el: HTMLElement) {
+  scroller = el;
+  return () => (scroller = null);
+}
+
+const save = () => {
+  // Now Playing borrows the scroller, so its offset is not the page's
+  if (scroller && !nav.nowPlaying) trail = setScroll(trail, scroller.scrollTop);
+};
+async function restore() {
+  const { scroll } = trail.list[trail.at];
+  await tick();
+  if (scroller) scroller.scrollTop = scroll;
+}
+
+function visit(view: NavView, sel: Place["sel"] = null, query = "") {
+  save();
+  nav.nowPlaying = false;
+  Object.assign(nav, { view, sel, query });
+  const next = push(trail, { view, sel, query, scroll: 0 });
+  if (next !== trail) trail = next;
+  restore();
+}
+
+export const go = (view: NavView) => visit(view);
+export const drill = (kind: "artists" | "albums", v: string) => visit(kind, { kind, v });
+export const openPlaylist = (id: string) => visit("playlists", { kind: "playlist", v: id });
+// typing in the search field
+export const search = (query: string) => visit("tracks", null, query);
+
+export function showNowPlaying(on: boolean) {
+  if (on === nav.nowPlaying) return;
+  if (on) save();
+  nav.nowPlaying = on;
+  if (!on) restore();
+}
+
+let names = $derived({
+  albums: new Set(library.tracks.map(albumKey)),
+  artists: new Set(library.tracks.map(artistOf)),
+});
+// a deleted playlist, or an album or artist that left the library, is skipped
+const exists = ({ sel }: Place) =>
+  !sel || (sel.kind === "playlist" ? playlists.playlists.some((p) => p.id === sel.v) : names[sel.kind].has(sel.v));
+
+export const canBack = () => nav.nowPlaying || !!step(trail, -1, exists);
+export const canForward = () => !nav.nowPlaying && !!step(trail, 1, exists);
+
+function move(dir: -1 | 1) {
+  save();
+  const next = step(trail, dir, exists);
+  if (!next) return;
+  trail = next;
+  const { view, sel, query } = next.list[next.at];
+  Object.assign(nav, { view, sel, query });
+  restore();
+}
+export const back = () => (nav.nowPlaying ? showNowPlaying(false) : move(-1));
+export const forward = () => !nav.nowPlaying && move(1);

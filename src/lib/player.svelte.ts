@@ -42,7 +42,7 @@ let resumeAt = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
 // what stopAtEnd took back out of the audio thread; its hand-over may already be on the way
-let late: typeof staged = null;
+let late: ReturnType<typeof nextTrack> = null;
 // `send` is false for a gapless hand-over: the audio thread is already on the track, so only the
 // lists need to move
 function start(path: string, send = true) {

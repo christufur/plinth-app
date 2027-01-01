@@ -1,3 +1,4 @@
+// @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
 import { entry, norm, rank } from "./find";
 
