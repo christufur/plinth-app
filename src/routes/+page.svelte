@@ -15,7 +15,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import { player, play, toggle, seek, setVolume, next, prev, toggleMute, toggleShuffle, cycleRepeat, fmt } from "$lib/player.svelte";
-  import { library, pick, genreOf, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
+  import { library, pick, genreOf, artistOf, albumKey, group, matches, warmCovers, type Track } from "$lib/library.svelte";
   import { playlists, allPlaylists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { history } from "$lib/history.svelte";
@@ -137,6 +137,11 @@
   let albumGroups = $derived(group(tracks, albumKey));
   let libraryAlbums = $derived(buildAlbums(albumGroups));
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
+  // covers get ready in the background: first the albums, then what only playlists hold
+  $effect(() => {
+    const extras = group(library.tracks.filter((t) => t.extra), albumKey).map(([, ts]) => ts[0].path);
+    void warmCovers([...allAlbums.map((a) => a.coverPath), ...extras]);
+  });
   const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : sel!.kind === "genres" ? genreOf(t) : albumKey(t)) === sel!.v);
   // an album page's order is also what Play, shuffle off and the queue go by
   const inPage = (ts: Track[]) => (sel!.kind === "albums" ? albumOrder(inSel(ts)) : inSel(ts));
