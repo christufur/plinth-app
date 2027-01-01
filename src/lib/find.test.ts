@@ -2,6 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { entry, norm, rank, marks } from "./find";
 
+declare const process: { env: Record<string, string> };
+
 const names = (hits: { item: string }[]) => hits.map((h) => h.item);
 const list = (...titles: string[]) => titles.map((t) => entry(t, t));
 
