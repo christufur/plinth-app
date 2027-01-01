@@ -285,7 +285,9 @@ fn run(app: AppHandle) {
             }
         }
         // by deadline: a plain sleep overshoots and gives fewer than 30 frames a second
-        next = (next + TICK).max(Instant::now());
+        // a slow tick while nothing plays; under the 150 ms that counts as flowing
+        let tick = if active || lit { TICK } else { TICK * 4 };
+        next = (next + tick).max(Instant::now());
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }
