@@ -1,4 +1,5 @@
 import builtinIndex from "../../themes/index.json";
+import { readTheme } from "$lib/otherThemes";
 import { contrast, cssVars, fontVars, isFontChoice, parseTheme, type FontChoice, type Theme } from "$lib/themes";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -199,14 +200,10 @@ export function uninstall(id: string): boolean {
   return true;
 }
 
-export function importTheme(text: string): Theme {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error("Theme file is not valid JSON");
-  }
-  return install(raw);
+/** Takes a Plinth, T3 Code or VS Code theme. `notes` say what could not come along. */
+export function importTheme(text: string, fileName = ""): { theme: Theme; notes: string[] } {
+  const { theme: read, notes } = readTheme(text, fileName);
+  return { theme: install(read), notes };
 }
 
 export function exportTheme(id: string): string {

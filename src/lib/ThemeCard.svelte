@@ -107,7 +107,7 @@
     <p class="meta">
       <span>{item.author}</span>
       <span>v{item.version}</span>
-      <span>{item.license}</span>
+      <span>{item.license === "unknown" ? "Imported" : item.license}</span>
       <span>{fontNote}</span>
       {#if builtin}
         <span>Built-in</span>
