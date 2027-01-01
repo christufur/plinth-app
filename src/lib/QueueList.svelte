@@ -10,6 +10,7 @@
     replay,
     moveInQueue,
     moveInContext,
+    moveAcross,
     removeFromQueue,
     removeFromContext,
     clearQueue,
@@ -20,10 +21,12 @@
   } from "$lib/player.svelte";
   import { artistOf, library } from "$lib/library.svelte";
   import { add, addTracks, allPlaylists } from "$lib/playlists.svelte";
-  import { listName } from "$lib/queue";
+  import { listName, type Slot } from "$lib/queue";
   import { go } from "$lib/nav.svelte";
+  import { tick } from "svelte";
   import { reorder } from "$lib/reorder";
   import Cover from "$lib/Cover.svelte";
+  import State from "$lib/State.svelte";
 
   // both places that show the queue pass this; there is only the one form now
   let {}: { mode?: "panel" } = $props();
@@ -39,6 +42,25 @@
   // "play all" on a big library queues thousands; only the first ones matter here
   const SHOWN = 100;
   let from = $derived(rest.length ? listName(player.context, trackOf, allPlaylists()) : null);
+
+  // the list a row is being dragged from, so the other one can offer a place even when it is empty
+  let dragging = $state<Slot["list"] | null>(null);
+
+  function dropOn(from: Slot, target: HTMLElement, after: boolean) {
+    const [list, k] = (target.dataset.before ?? target.dataset.at!).split(":");
+    const to: Slot =
+      list === "now" ? { list: "queue", i: 0 } : { list: list === "q" ? "queue" : "context", i: Number(k) + (after ? 1 : 0) };
+    moveAcross(from, to);
+  }
+  // Alt+↓ under the last queued song goes to the top of the list, Alt+↑ above it to the end of the queue
+  async function cross(from: Slot, dir: -1 | 1, box: Element | null) {
+    if (from.list === "queue" ? dir < 0 : dir > 0) return;
+    const to: Slot = from.list === "queue" ? { list: "context", i: player.at + 1 } : { list: "queue", i: player.queue.length };
+    moveAcross(from, to);
+    await tick();
+    const at = to.list === "queue" ? `q:${to.i}` : `c:${to.i}`;
+    box?.querySelector<HTMLElement>(`[data-at="${at}"] .handle`)?.focus();
+  }
 
   function saveAsPlaylist() {
     const id = add();
@@ -58,12 +80,20 @@
 
 <!-- a second click of a double click must not play the row that moved up under the pointer -->
 {#snippet row(path: string, k: number, count: number, where: string, onplay: () => void, onmove: (f: number, t: number) => void, onremove: () => void)}
-  <li class="row-item" data-item={k} data-at="{where === 'queue' ? 'q' : 'c'}:{where === 'queue' ? k : abs(k)}">
+  {@const slot: Slot = where === "queue" ? { list: "queue", i: k } : { list: "context", i: abs(k) }}
+  <li class="row-item" data-item={k} data-at="{where === 'queue' ? 'q' : 'c'}:{slot.i}">
     <button
       type="button"
       class="handle"
       aria-label="Move {titleOf(path)} (Alt+Up/Down)"
-      use:reorder={{ index: k, count, onmove }}
+      use:reorder={{
+        index: k,
+        count,
+        onmove,
+        onto: (target, after) => dropOn(slot, target, after),
+        onedge: (dir) => cross(slot, dir, document.activeElement?.closest(".lists") ?? null),
+        ondrag: (on) => (dragging = on ? slot.list : null),
+      }}
     >
       <GripVertical size={14} />
     </button>
@@ -76,8 +106,9 @@
   </li>
 {/snippet}
 
-{#snippet head(title: string, actions: boolean)}
-  <div class="head-row">
+<!-- a drop on a heading puts the song at the top of its list -->
+{#snippet head(title: string, actions: boolean, before: string)}
+  <div class="head-row" data-before={before}>
     <h3 class="cell" {title}>{title}</h3>
     {#if actions}
       <button
@@ -142,8 +173,12 @@
       </p>
     {/if}
 
+    {#if dragging === "context" && !player.queue.length}
+      <p class="slot" data-before="q:0">Drop here to play next</p>
+    {/if}
+
     {#if player.queue.length}
-      {@render head("Next in queue", !rest.length)}
+      {@render head("Next in queue", !rest.length, "q:0")}
       <!-- keyed by index: the same song can be queued twice -->
       <ol>
         {#each player.queue.slice(0, SHOWN) as path, k (k)}
@@ -154,7 +189,7 @@
     {/if}
 
     {#if rest.length}
-      {@render head(from ? `Up next from ${from}` : "Up next", true)}
+      {@render head(from ? `Up next from ${from}` : "Up next", true, `c:${player.at + 1}`)}
       <ol>
         {#each rest.slice(0, SHOWN) as path, k (k)}
           {@render row(path, k, rest.length, "up next", () => playAt(abs(k)), (f, t) => moveInContext(abs(f), abs(t)), () =>
@@ -165,13 +200,13 @@
       {#if rest.length > SHOWN}<p class="empty">+{rest.length - SHOWN} more</p>{/if}
     {/if}
 
+    {#if dragging === "queue" && !rest.length}
+      <p class="slot" data-before="c:{player.at + 1}">Drop here to play after the queue</p>
+    {/if}
+
     {#if !player.queue.length && !rest.length}
-      {@render head("Up next", true)}
-      <p class="empty">
-        Nothing up next.
-        <span class="hint">Play a song from a list, or right-click a song and choose Add to queue.</span>
-      </p>
-      <button type="button" class="btn browse" onclick={() => go("albums")}>Browse albums</button>
+      {@render head("Up next", true, "q:0")}
+      <State text="Play a song, or right-click one and choose Add to queue." action={{ label: "Browse albums", onclick: () => go("albums") }} />
     {/if}
   </div>
 
@@ -236,10 +271,9 @@
   .row-item:not(.current):hover {
     background: color-mix(in srgb, var(--text) 7%, transparent);
   }
-  /* a plate and a border, so the playing row reads apart from hover without colour */
+  /* a plate and a bold title, so the playing row reads apart from hover without colour */
   .current {
     background: var(--accent-tint);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
   }
   .current .name {
     color: var(--accent);
@@ -358,14 +392,14 @@
     padding: 8px 4px;
     color: var(--muted);
   }
-  /* the second line only explains how the queue fills, so it sits back from "Nothing up next." */
-  .hint {
-    display: block;
-    margin-top: 4px;
+  .slot {
+    margin: 8px 0 0;
+    padding: 14px 8px;
+    border: 1px dashed var(--control);
+    border-radius: var(--radius-row);
     font-size: var(--fs-small);
-  }
-  .browse {
-    margin: 4px;
+    text-align: center;
+    color: var(--muted);
   }
   .q-foot {
     display: flex;

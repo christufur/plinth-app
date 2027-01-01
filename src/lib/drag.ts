@@ -4,6 +4,7 @@ import { addTracks, setFavorites, FAVORITES } from "$lib/playlists.svelte";
 import { insertInContext, insertInQueue, addToQueue, player } from "$lib/player.svelte";
 import { go } from "$lib/nav.svelte";
 import { isApplePlaylistId } from "$lib/apple";
+import { autoScroll, scrollerOf } from "$lib/autoscroll";
 
 // the data-drop value of a playlist row or tile
 export function dropFor(p: { id: string; readonly?: boolean; rules?: unknown }): string {
@@ -54,6 +55,10 @@ export function dragSongs(down: PointerEvent, paths: () => string[]) {
   let spring: ReturnType<typeof setTimeout> | undefined;
   const stop = new AbortController();
   const on = { signal: stop.signal, capture: true };
+  let x = 0;
+  let y = 0;
+  let box: HTMLElement | null = null;
+  const auto = autoScroll(() => over(spotAt(x, y)));
 
   function over(next: Spot | null) {
     if (next?.el === spot?.el && next?.cls === spot?.cls) {
@@ -70,6 +75,7 @@ export function dragSongs(down: PointerEvent, paths: () => string[]) {
 
   function end() {
     stop.abort();
+    auto.stop();
     over(null);
     ghost?.remove();
     document.documentElement.classList.remove("dragging", "drag-no");
@@ -95,7 +101,14 @@ export function dragSongs(down: PointerEvent, paths: () => string[]) {
         ghost.setAttribute("role", "status");
         document.documentElement.classList.add("dragging");
       }
-      over(spotAt(e.clientX, e.clientY));
+      x = e.clientX;
+      y = e.clientY;
+      over(spotAt(x, y));
+      // past an edge the pointer is over something else, so the last list stays the one that moves
+      const here = scrollerOf(document.elementFromPoint(x, y));
+      const r = box?.getBoundingClientRect();
+      box = here ?? (box?.isConnected && x >= r!.left && x <= r!.right ? box : null);
+      auto.move(box, y);
       const count = `${songs.length} ${songs.length === 1 ? "song" : "songs"}`;
       const text = spot?.note ? `${count} · ${spot.note}` : count;
       if (ghost!.textContent !== text) ghost!.textContent = text;

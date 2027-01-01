@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp } from "$lib/queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp, moveBetween, type Slot } from "$lib/queue";
 import { library } from "$lib/library.svelte";
 import { endedLate, fromOtherEngine } from "$lib/source";
 
@@ -326,6 +326,13 @@ export function moveInContext(from: number, to: number) {
   snapshot();
   ordered = null;
   [player.context, player.at] = moveItem(player.context, player.at, from, to);
+}
+// between "Next in queue" and "Up next", see moveBetween
+export function moveAcross(from: Slot, to: Slot) {
+  snapshot();
+  returned = 0;
+  ordered = null;
+  ({ context: player.context, queue: player.queue } = moveBetween(player, from, to));
 }
 export function removeFromQueue(i: number) {
   snapshot();

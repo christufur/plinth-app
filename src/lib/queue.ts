@@ -27,6 +27,18 @@ export function moveItem<T>(items: T[], at: number, from: number, to: number): [
   return [out, at];
 }
 
+// a place in what comes next: an item of the hand-made queue, or an absolute index of the list
+export type Slot = { list: "queue" | "context"; i: number };
+
+// moves one upcoming song within or between the two; `to.i` counts the places as they are before the move,
+// and the song lands in front of the one now there. The arrays are new: a playlist or album stays as it was
+export function moveBetween<T>({ context, queue }: { context: T[]; queue: T[] }, from: Slot, to: Slot) {
+  const lists = { queue: [...queue], context: [...context] };
+  const [item] = lists[from.list].splice(from.i, 1);
+  lists[to.list].splice(from.list === to.list && from.i < to.i ? to.i - 1 : to.i, 0, item);
+  return lists;
+}
+
 // where a song sits among what comes next, when the audio thread began it just before the lists changed:
 // the next song of the list, an item of the queue, or null when it is in neither place
 export function findAhead<T>(
