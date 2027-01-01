@@ -2,85 +2,44 @@
   import { dl, download } from "$lib/downloader.svelte";
   import Dialog from "$lib/Dialog.svelte";
 
-  let open = $state(false);
+  let { onclose }: { onclose: () => void } = $props();
 
   function submit(e: SubmitEvent) {
     e.preventDefault();
     if (dl.running || !dl.url.trim()) return;
-    open = false;
+    onclose();
     download();
   }
 </script>
 
-<button
-  type="button"
-  class="url-trigger"
-  onclick={() => (open = true)}
-  aria-haspopup="dialog"
-  aria-busy={dl.running || undefined}
-  data-tip="Download audio from a video link"
-  data-tip-below
->
-  <span class="yt-dot" aria-hidden="true"></span>
-  <span>{dl.running ? "Adding…" : "Add from URL"}</span>
-</button>
-
-{#if open}
-  <Dialog label="dl-title" width="28rem" onclose={() => (open = false)}>
-    <form class="dl-form" onsubmit={submit}>
-      <h2 id="dl-title">Add from URL</h2>
-      <p class="dl-note">Paste a video link to strip its audio into your music folder.</p>
-      <label class="field">
-        <span class="label">Video URL</span>
-        <input
-          id="yt-url"
-          type="url"
-          placeholder="Paste a video link"
-          aria-label="YouTube URL to strip audio from"
-          bind:value={dl.url}
-          disabled={dl.running}
-          {@attach (el: HTMLInputElement) => {
-            el.focus();
-            el.select();
-          }}
-        />
-      </label>
-      <div class="actions">
-        <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
-        <button type="submit" class="btn primary" disabled={dl.running || !dl.url.trim()}>Strip audio</button>
-      </div>
-    </form>
-  </Dialog>
-{/if}
+<Dialog label="dl-title" width="28rem" {onclose}>
+  <form class="dl-form" onsubmit={submit}>
+    <h2 id="dl-title">Add from a link</h2>
+    <p class="dl-note">
+      {dl.running ? "A download is running. Wait for it to finish." : "Paste a video link. Plinth saves its audio into your music folder."}
+    </p>
+    <label class="field">
+      <span class="label">Video link</span>
+      <input
+        id="yt-url"
+        type="url"
+        placeholder="https://"
+        bind:value={dl.url}
+        disabled={dl.running}
+        {@attach (el: HTMLInputElement) => {
+          el.focus();
+          el.select();
+        }}
+      />
+    </label>
+    <div class="actions">
+      <button type="button" class="btn" onclick={onclose}>Cancel</button>
+      <button type="submit" class="btn primary" disabled={dl.running || !dl.url.trim()}>Add song</button>
+    </div>
+  </form>
+</Dialog>
 
 <style>
-  .url-trigger {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-    height: 34px;
-    padding: 0 13px;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius-pill);
-    background: transparent;
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .url-trigger:hover {
-    background: var(--surface);
-    color: var(--text);
-  }
-  .yt-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--yt);
-    flex: none;
-  }
   .dl-form {
     display: flex;
     flex-direction: column;

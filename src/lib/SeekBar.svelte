@@ -139,7 +139,7 @@
     aria-valuemin={0}
     aria-valuemax={Math.round(player.duration)}
     aria-valuenow={Math.round(shownPos)}
-    aria-valuetext={player.track ? `${fmt(shownPos)} of ${fmt(player.duration)}` : "No track"}
+    aria-valuetext={player.track ? `${fmt(shownPos)} of ${fmt(player.duration)}` : "No song"}
     aria-disabled={disabled}
     aria-keyshortcuts="ArrowLeft ArrowRight Home End"
     onpointerenter={(e) => {
@@ -289,6 +289,29 @@
   .rail.dragging .thumb,
   .rail:focus-visible .thumb {
     transform: translate(-50%, -50%) scale(1.25);
+  }
+
+  /* the bar's seek line: a tall target, and the dot only when it is in use */
+  .progress .rail {
+    height: 22px;
+  }
+  .progress .track {
+    height: 5px;
+    /* seen on the player bar's surface in every theme */
+    background: color-mix(in srgb, var(--text) 16%, transparent);
+  }
+  .progress .thumb {
+    opacity: 0;
+  }
+  .progress .rail:not(.disabled):hover .thumb,
+  .progress .rail.dragging .thumb,
+  .progress .rail:focus-visible .thumb {
+    opacity: 1;
+  }
+  .progress .time,
+  .progress .total {
+    font-size: 11.5px;
+    color: var(--muted);
   }
 
   /* Top-edge full-width seek rail used on the Now Playing control bar */

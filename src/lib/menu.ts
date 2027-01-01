@@ -1,5 +1,5 @@
 import { Menu } from "@tauri-apps/api/menu";
-import { playlists, add, addTracks, removeTrack } from "$lib/playlists.svelte";
+import { playlists, FAVORITES, add, addTracks, removeTrack } from "$lib/playlists.svelte";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
@@ -12,8 +12,9 @@ type Opts = {
   onnew?: (id: string) => void;
 };
 
-// smart playlists fill themselves from their rules, so a track can neither be added to one nor removed from it
-const addsTracks = (p: { rules?: unknown }) => !p.rules;
+// smart playlists fill themselves from their rules, so a track can neither be added to one nor removed from it;
+// Favorites is filled with the heart
+const addsTracks = (p: { id: string; rules?: unknown }) => !p.rules && p.id !== FAVORITES;
 
 // native menu: keyboard and screen-reader support come with it
 export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
