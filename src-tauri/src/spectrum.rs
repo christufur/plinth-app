@@ -216,10 +216,16 @@ fn run(app: AppHandle) {
     let (mut was_apple, mut seen) = (false, 0);
     let (mut advanced, mut played, mut checked, mut heard) = (long_ago, long_ago, long_ago, Instant::now());
     let mut lit = false;
+    let (mut pruned, mut next) = (long_ago, Instant::now());
     loop {
+        let now = Instant::now();
         let targets: Vec<String> = {
             let mut shared = SHARED.lock().unwrap();
-            shared.windows.retain(|label| app.get_webview_window(label).is_some());
+            // a window lookup is not free in Tauri, so closed windows are found twice a second
+            if now - pruned >= Duration::from_millis(500) {
+                pruned = now;
+                shared.windows.retain(|label| app.get_webview_window(label).is_some());
+            }
             shared.windows.iter().cloned().collect()
         };
         if targets.is_empty() {
@@ -237,7 +243,6 @@ fn run(app: AppHandle) {
         let (apple, volume) = route(&app);
         ON.store(!apple, Ordering::Relaxed);
         let playing = PLAYING.load(Ordering::Relaxed);
-        let now = Instant::now();
         if apple && playing {
             played = now;
         }
@@ -279,7 +284,9 @@ fn run(app: AppHandle) {
                 let _ = app.emit_to(EventTarget::webview_window(label), "visualizer_status", state);
             }
         }
-        std::thread::sleep(TICK);
+        // by deadline: a plain sleep overshoots and gives fewer than 30 frames a second
+        next = (next + TICK).max(Instant::now());
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
 }
 
