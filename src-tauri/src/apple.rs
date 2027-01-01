@@ -399,7 +399,7 @@ pub enum SmEvent {
     TrackChanged(String),
     StateChanged(PlaybackState),
     Position(f64, f64),
-    TrackEnded,
+    TrackEnded(String),
     PlayFailed { path: String, message: String },
     PlaybackError { path: Option<String>, message: String },
 }
@@ -708,9 +708,9 @@ impl AppleStateMachine {
                     .is_some_and(|at| n.now_ms.saturating_sub(at) <= END_PAUSE_WINDOW_MS);
                 let near_end = t.duration > 0.0 && t.last_pos >= (t.duration - END_PROXIMITY_SECS).max(0.0);
                 if t.playing || recent_ext_pause || near_end {
-                    self.active = None;
+                    let ended = self.active.take().unwrap();
                     self.detached = None;
-                    out.push(SmEvent::TrackEnded);
+                    out.push(SmEvent::TrackEnded(ended.path));
                 } else {
                     let t = self.active.take().unwrap();
                     self.detached = Some((t.path, t.last_pos));
@@ -757,9 +757,9 @@ impl AppleStateMachine {
                     let t = self.active.take().unwrap();
                     self.detached = Some((t.path, t.last_pos));
                 } else if t.playing {
-                    self.active = None;
+                    let ended = self.active.take().unwrap();
                     self.detached = None;
-                    out.push(SmEvent::TrackEnded);
+                    out.push(SmEvent::TrackEnded(ended.path));
                 }
             }
             MusicPlayerState::Paused => {
@@ -976,8 +976,8 @@ fn emit_event(app: &AppHandle, ev: SmEvent) {
         SmEvent::Position(pos, dur) => {
             let _ = app.emit("position", (pos, dur));
         }
-        SmEvent::TrackEnded => {
-            let _ = app.emit("track_ended", ());
+        SmEvent::TrackEnded(path) => {
+            let _ = app.emit("track_ended", path);
         }
         SmEvent::PlayFailed { path, .. } => {
             let _ = app.emit("play_failed", path);
@@ -2608,14 +2608,14 @@ mod tests {
         start_confirmed(&mut sm, 1, ID_A, 180.0);
         assert!(sm.should_poll());
 
-        // First Stopped notification at natural end -> exactly one TrackEnded.
+        // First Stopped notification at natural end -> exactly one TrackEnded with path.
         let ev1 = sm.handle(SmInput::Notification(PlayerInfoNotification {
             state: MusicPlayerState::Stopped,
             persistent_id: Some(ID_A.into()),
             total_time_secs: Some(180.0),
             now_ms: 181_000,
         }));
-        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        assert_eq!(ev1, vec![SmEvent::TrackEnded(format!("apple:{ID_A}"))]);
         assert!(!sm.should_poll());
 
         // Second Stopped notification ~90 ms later -> ignored, never a second TrackEnded.
@@ -2669,7 +2669,7 @@ mod tests {
             total_time_secs: Some(200.0),
             now_ms: 10_000,
         }));
-        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        assert_eq!(ev1, vec![SmEvent::TrackEnded(format!("apple:{ID_A}"))]);
         let ev2 = sm.handle(SmInput::Notification(PlayerInfoNotification {
             state: MusicPlayerState::Stopped,
             persistent_id: Some(ID_A.into()),
@@ -2895,7 +2895,7 @@ mod tests {
             SmEvent::PlaybackError { path: Some(p), message }
                 if p == &format!("apple:{ID_A}") && message.contains("quit")
         ));
-        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded)));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded(_))));
         assert!(!sm.should_poll());
 
         // Offline / startup stall timeout emits paused + clear message, no crash or loop.
@@ -3136,7 +3136,7 @@ mod tests {
         let evs = events.lock().unwrap();
         let ended_count = evs
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         let pos_count = evs
             .iter()
@@ -3306,7 +3306,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_before_next, 0);
 
@@ -3321,7 +3321,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_after_next, 0, "song change by Plinth must never emit TrackEnded");
         println!("step 6 (next -> Apple #2, 0 spurious TrackEnded): ok");
@@ -3338,7 +3338,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
                 .count();
             if ended > 0 {
                 break;
@@ -3351,7 +3351,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(total_ended, 1, "expected exactly 1 TrackEnded on natural end");
         println!("step 7 (natural end -> exactly 1 TrackEnded): ok");
@@ -3512,7 +3512,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .any(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             {
                 break;
             }
@@ -3523,7 +3523,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_1, 1, "expected exactly 1 TrackEnded at end of Apple #1");
         println!("apple #1 -> natural end (TrackEnded={}): ok", ended_1);
