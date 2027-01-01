@@ -8,6 +8,7 @@
   import { onMount, tick } from "svelte";
   import { player, play, fmt } from "$lib/player.svelte";
   import { artistOf, sortBy, type Track } from "$lib/library.svelte";
+  import { isApplePath } from "$lib/apple.svelte";
   import { buildTrackEntries } from "$lib/albums";
   import { reorder } from "$lib/reorder";
   import { stepSel, type StepKey } from "$lib/selection";
@@ -253,7 +254,7 @@
                   : i + 1}{/if}
             </span>
             {#each columns as col}
-              <span class:cell={!col.num} class:num={col.num} class:id={col.id}>{col.text(t)}</span>
+              <span class:cell={!col.num} class:num={col.num} class:id={col.id}>{#if col.id && isApplePath(t.path)}<span title="Apple Music" style="color: var(--faint); margin-right: 4px">♪</span>{/if}{col.text(t)}</span>
             {/each}
           </button>
         </div>

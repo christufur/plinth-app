@@ -6,6 +6,7 @@
   import Folder from "@lucide/svelte/icons/folder";
   import Info from "@lucide/svelte/icons/info";
   import { library, pick } from "$lib/library.svelte";
+  import { apple, refreshStatus, toggleApple } from "$lib/apple.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
   import { theme, isBuiltin, applyTheme, install, previewTheme } from "$lib/theme.svelte";
   import {
@@ -42,6 +43,7 @@
   } as const;
 
   onMount(async () => {
+    void refreshStatus();
     try {
       const name = await getName();
       if (typeof name === "string" && name.trim()) appName = name.trim();
@@ -161,6 +163,35 @@
               class="switch"
               class:on={online.enabled}
               onclick={toggleOnline}
+            >
+              <span class="thumb"></span>
+            </button>
+          </div>
+
+          <div class="setting-row">
+            <div class="row-info">
+              <div class="row-label">Show my Apple Music library</div>
+              <p class="row-help">
+                {#if apple.loading}
+                  Loading Apple Music library…
+                {:else if apple.error}
+                  {apple.error}
+                {:else if apple.enabled && apple.status.state === "ready" && apple.count > 0}
+                  {apple.status.message} · {apple.count} {apple.count === 1 ? "song" : "songs"}
+                {:else}
+                  {apple.status.message || "Show songs from the Apple Music app alongside your local files."}
+                {/if}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={apple.enabled}
+              aria-label="Show my Apple Music library"
+              class="switch"
+              class:on={apple.enabled}
+              disabled={apple.status.state === "unsupported" || apple.status.state === "not_installed"}
+              onclick={toggleApple}
             >
               <span class="thumb"></span>
             </button>
