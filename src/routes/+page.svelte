@@ -169,7 +169,7 @@
   let openArtist = $state<string | null>(null);
   let moreShelf = $state.raw<{ name: string; items: CatalogItem[] } | null>(null);
   $effect(() => {
-    const artist = artistsShown ? openArtist : null;
+    const artist = artistsShown && sourceNow() !== "files" ? openArtist : null;
     const country = discover.country;
     if (!artist || !online.enabled || moreShelf?.name === artist) return;
     let stale = false;
@@ -504,7 +504,7 @@
           onplay={playAll}
           onshuffle={shuffleAll}
           onmenu={menuFor}
-          more={moreShelf?.name === openArtist ? moreShelf.items : undefined}
+          more={moreShelf?.name === openArtist && sourceNow() !== "files" ? moreShelf.items : undefined}
           onmore={openAppleAlbum}
           onshown={(name) => (openArtist = name)}
           mixedSources={mixed}

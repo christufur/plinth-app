@@ -9,7 +9,7 @@ export type Credit = { author: string; license: string; licenseUrl: string; page
 type Photo = { url: string; credit: Credit | null };
 
 // pictures are data URLs, so only so many stay in memory; the rest come back from the disk cache
-const LIMIT = 150;
+const LIMIT = 60;
 const RETRY_MS = 60_000;
 
 const photos = new SvelteMap<string, Photo>();
