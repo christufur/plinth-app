@@ -8,8 +8,9 @@
 //!   `lofty`, keeping a tag cache (`tags-v4.json` in app data) so unchanged files are not read
 //!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
 //!   A file watcher then rescans on changes and emits `library_changed`.
-//! - **Playback**: [`play`], [`pause`], [`seek`] and friends forward to the audio thread in
-//!   [`player`], which emits the playback events.
+//! - **Playback**: [`play`], [`pause`], [`seek`], [`set_eq`], [`set_replaygain`],
+//!   [`audio_devices`] and [`set_audio_device`] forward to [`player`], [`eq`] and [`replaygain`],
+//!   which emit the playback and device events.
 //! - **Tags**: [`write_tags`] edits a file's tags; [`save_online_tags`] embeds fetched art and
 //!   lyrics.
 //! - **Online look-ups**: [`fetch_lyrics`] and [`fetch_cover`] call free web services through
@@ -964,6 +965,21 @@ fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
 }
 
+/// **Command.** Lists available audio output devices, default first.
+#[tauri::command]
+async fn audio_devices() -> Result<Vec<player::AudioDevice>, String> {
+    tauri::async_runtime::spawn_blocking(player::list_devices)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// **Command.** Switches playback to the output device with `id`, or `None` to follow the system
+/// default. Keeps the current track, position and play/pause state.
+#[tauri::command]
+fn set_audio_device(id: Option<String>, a: State<Audio>) {
+    send(&a, player::Cmd::SetDevice(id))
+}
+
 /// **Command.** Updates the 10-band equalizer settings live.
 ///
 /// # Errors
@@ -1227,6 +1243,8 @@ pub fn run() {
             resume,
             seek,
             set_volume,
+            audio_devices,
+            set_audio_device,
             set_eq,
             set_replaygain,
             download_audio,
