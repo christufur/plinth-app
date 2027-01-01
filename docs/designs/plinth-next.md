@@ -2,6 +2,8 @@
 
 Status: 2027-01-01. Owner decisions are marked **[owner]**. Everything else is the conductor's pick and can change.
 
+The comparison with Cider and Uzumaki is in [competitors.md](competitors.md).
+
 ## ELI5
 Plinth plays the music files on your computer. You also pay for Apple Music, so today you need two apps.
 The next Plinth shows both in one library. You search once, queue once, and one playlist can hold both kinds of song.
