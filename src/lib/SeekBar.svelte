@@ -139,7 +139,7 @@
     aria-valuemin={0}
     aria-valuemax={Math.round(player.duration)}
     aria-valuenow={Math.round(shownPos)}
-    aria-valuetext={player.track ? `${fmt(shownPos)} of ${fmt(player.duration)}` : "No track"}
+    aria-valuetext={player.track ? `${fmt(shownPos)} of ${fmt(player.duration)}` : "No song"}
     aria-disabled={disabled}
     aria-keyshortcuts="ArrowLeft ArrowRight Home End"
     onpointerenter={(e) => {
