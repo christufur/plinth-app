@@ -50,6 +50,9 @@ jobs:
       - name: Type check frontend
         run: bun run check
 
+      - name: Test frontend
+        run: bun test
+
       # Also produces ../build, which tauri::generate_context! needs at compile time.
       - name: Build frontend
         run: bun run build
