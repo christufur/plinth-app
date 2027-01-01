@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { albumKey, group, library, type Track } from "$lib/library.svelte";
+  import { albumKey, group, library, type Track, artistOf } from "$lib/library.svelte";
   import { buildAlbums, sortAlbums, type AlbumItem } from "$lib/albums";
   import { releaseKind, type ReleaseKind } from "$lib/artists";
   import { artistCredit, artistPhoto } from "$lib/artistPhoto.svelte";
@@ -182,7 +182,7 @@
 
   <section class="section">
     {#if albums.length}<h2>Songs</h2>{/if}
-    <TrackTable {tracks} {onmenu} {mixedSources} listKey="{kind}s:{id}" />
+    <TrackTable {tracks} {onmenu} {mixedSources} hideArtist={tracks.every((t) => (t.artist ?? artistOf(t)) === artist)} listKey="{kind}s:{id}" />
   </section>
 
   {#if inLists.length}

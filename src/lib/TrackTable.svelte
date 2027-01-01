@@ -38,6 +38,7 @@
     onmenu,
     onmove,
     albumView = false,
+    hideArtist = false,
     showPlayed = false,
     listKey,
     mixedSources,
@@ -53,6 +54,8 @@
     onmove?: (from: number, to: number) => void;
     // set = single album: tag track numbers, no covers, no artist/album columns (both are in the title)
     albumView?: boolean;
+    // an artist's own page, where every row would name them
+    hideArtist?: boolean;
     // Recents: when the song was last played
     showPlayed?: boolean;
     mixedSources?: boolean;
@@ -103,7 +106,7 @@
       });
     }
     cols.push(
-      { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "", num: true, inAlbum: true },
+      { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "", num: true },
       { label: "Time", sort: (t) => t.secs || null, text: (t) => (t.secs ? fmt(t.secs) : "—"), num: true, inAlbum: true },
     );
     return cols;
@@ -113,6 +116,7 @@
   let hideAlbum = $state(false);
   const columns = $derived.by(() => {
     let cols = albumView ? allColumns.filter((c) => c.inAlbum) : allColumns;
+    if (hideArtist) cols = cols.filter((c) => !c.isArtist);
     if (hidePlays) cols = cols.filter((c) => c.hide !== "plays");
     if (hideAlbum && !albumView) cols = cols.filter((c) => c.hide !== "album");
     return cols;
@@ -121,7 +125,8 @@
     const out: string[] = [];
     if (!hidePlays) out.push("3.5rem");
     if (showPlayed) out.push("6.25rem");
-    out.push("4rem", "4rem");
+    if (!albumView) out.push("4rem");
+    out.push("4rem");
     if (onmenu) out.push("2rem");
     return out;
   });
@@ -129,7 +134,8 @@
     const trail = trailingWidths.join(" ");
     if (albumView) return `2.25rem 1fr 2rem ${trail}`;
     const album = hideAlbum ? "" : " 1.4fr";
-    return `2.25rem 3fr 2fr${album} 2rem ${trail}`;
+    const artist = hideArtist ? "" : " 2fr";
+    return `2.25rem 3fr${artist}${album} 2rem ${trail}`;
   });
   // aligns the sibling heart button directly over the fav-col grid track without nesting interactive controls
   const favRight = $derived(`calc(12px + ${trailingWidths.join(" + ")} + ${trailingWidths.length * 8}px)`);
