@@ -4,6 +4,7 @@
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Disc3 from "@lucide/svelte/icons/disc-3";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
   import Search from "@lucide/svelte/icons/search";
   import type { Track } from "$lib/library.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
@@ -107,12 +108,16 @@
     else void openApple(item);
   }
 
-  function actionLabel(item: CatalogItem): string {
-    return matchLibrary(item, index) ? "In your library" : "Open in Apple Music";
+  function itemAriaLabel(item: CatalogItem, inLibrary: boolean): string {
+    const base = `${item.title}${item.artist ? `, ${item.artist}` : ""}`;
+    if (inLibrary) {
+      return `${base}. ${item.kind === "song" ? "Play from your library" : "Open in your library"}`;
+    }
+    return `${base}. Open in Apple Music`;
   }
 </script>
 
-{#snippet cover(item: CatalogItem, size: "shelf" | "row")}
+{#snippet cover(item: CatalogItem, size: "shelf" | "row", external = false)}
   <div class="art" class:row={size === "row"}>
     {#if item.cover}
       <img src={item.cover} alt="" loading="lazy" decoding="async" />
@@ -120,6 +125,11 @@
       <div class="placeholder" aria-hidden="true">
         <Disc3 size={size === "row" ? 18 : 28} strokeWidth={1.25} />
       </div>
+    {/if}
+    {#if external && size === "shelf"}
+      <span class="tile-ext" aria-hidden="true">
+        <ExternalLink size={14} />
+      </span>
     {/if}
   </div>
 {/snippet}
@@ -149,18 +159,21 @@
     </div>
     <div class="rail" role="list" aria-label={title}>
       {#each items as item (item.kind + item.id)}
+        {@const inLibrary = !!matchLibrary(item, index)}
         <div class="tile" role="listitem">
-          {@render cover(item, "shelf")}
+          {@render cover(item, "shelf", !inLibrary)}
           <button
             type="button"
             class="tile-open"
-            aria-label={`${item.title}${item.artist ? `, ${item.artist}` : ""}. ${actionLabel(item)}`}
+            aria-label={itemAriaLabel(item, inLibrary)}
             onclick={() => activate(item)}
             onkeydown={onShelfKey}
           >
             <span class="album-title">{item.title}</span>
             <span class="album-meta">{item.artist || (item.kind === "playlist" ? "Playlist" : "")}</span>
-            <span class="hint">{actionLabel(item)}</span>
+            {#if inLibrary}
+              <span class="in-lib">In your library</span>
+            {/if}
           </button>
         </div>
       {/each}
@@ -171,16 +184,29 @@
 {#snippet songList(title: string, items: CatalogItem[], numbered = false)}
   <section class="block">
     <h2>{title}</h2>
-    <ol class="songs" class:plain={!numbered} data-song-list>
+    <ol class="songs" class:two-col={numbered} data-song-list>
       {#each items as item, i (item.kind + item.id)}
+        {@const inLibrary = !!matchLibrary(item, index)}
         <li>
           {#if numbered}<span class="rank">{i + 1}</span>{/if}
           {@render cover(item, "row")}
-          <button type="button" class="song-open" onclick={() => activate(item)} onkeydown={onSongKey}>
+          <button
+            type="button"
+            class="song-open"
+            aria-label={itemAriaLabel(item, inLibrary)}
+            onclick={() => activate(item)}
+            onkeydown={onSongKey}
+          >
             <span class="song-title">{item.title}</span>
             <span class="song-artist">{item.artist}{item.album ? ` · ${item.album}` : ""}</span>
           </button>
-          <span class="hint">{actionLabel(item)}</span>
+          {#if inLibrary}
+            <span class="in-lib row-badge">In your library</span>
+          {:else}
+            <span class="row-ext" aria-hidden="true">
+              <ExternalLink size={14} />
+            </span>
+          {/if}
         </li>
       {/each}
     </ol>
@@ -226,7 +252,7 @@
     <p>Online lookups are off, so Discover cannot load Apple Music charts or search.</p>
     <button
       type="button"
-      class="btn"
+      class="btn primary"
       onclick={() => {
         toggleOnline();
         void loadCharts();
@@ -236,12 +262,12 @@
 {:else if discover.errorKind === "wait"}
   <div class="banner" role="alert">
     <p>Apple asked to wait. Try again in a minute.</p>
-    <button type="button" class="btn" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
+    <button type="button" class="btn primary" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
   </div>
 {:else if discover.errorKind === "offline" || discover.errorKind === "other"}
   <div class="banner" role="alert">
     <p>{discover.errorKind === "offline" ? "You are offline." : discover.error}</p>
-    <button type="button" class="btn" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
+    <button type="button" class="btn primary" onclick={() => (searching ? searchCatalog(discover.query) : loadCharts())}>Try again</button>
   </div>
 {:else if showWait}
   <div class="skeletons" aria-hidden="true">
@@ -278,11 +304,11 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 12px 16px;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
   }
   .page-title {
-    font-size: var(--fs-title);
-    font-weight: 650;
+    font-size: clamp(24px, 3vw, 30px);
+    font-weight: 700;
     letter-spacing: -0.025em;
     line-height: 1.15;
     color: var(--text);
@@ -312,10 +338,10 @@
     align-items: center;
     gap: 8px;
     height: 40px;
-    margin-bottom: 22px;
+    margin-bottom: 24px;
     padding: 0 12px;
     border: 1px solid var(--control);
-    border-radius: var(--radius-control);
+    border-radius: var(--radius-row);
     background: var(--surface);
     color: var(--muted);
   }
@@ -336,7 +362,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 12px;
-    margin-bottom: 16px;
+    margin-bottom: 18px;
     padding: 12px 14px;
     border-radius: var(--radius-row);
     background: var(--surface);
@@ -346,39 +372,36 @@
     flex: 1;
     min-width: 12rem;
   }
-  .btn {
-    height: 32px;
-    padding: 0 12px;
-    border: none;
-    border-radius: var(--radius-control);
-    background: var(--primary);
-    color: var(--on-primary);
-    cursor: pointer;
-  }
   .shelf,
   .block {
-    margin-bottom: 28px;
+    margin-bottom: 30px;
     min-width: 0;
+  }
+  .shelf:last-child,
+  .block:last-child {
+    margin-bottom: 0;
   }
   .shelf-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 12px;
+    margin-bottom: 13px;
   }
   h2 {
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 650;
+    letter-spacing: -0.01em;
     color: var(--text);
   }
   .shelf-nav {
     display: flex;
     gap: 2px;
+    flex: none;
   }
   .rail {
     display: flex;
-    gap: 16px;
+    gap: 18px;
     overflow-x: auto;
     overflow-y: hidden;
     min-width: 0;
@@ -390,8 +413,8 @@
     flex: none;
     width: 168px;
     min-width: 0;
-    overflow: hidden;
     scroll-snap-align: start;
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .art {
     position: relative;
@@ -399,26 +422,52 @@
     aspect-ratio: 1;
     overflow: hidden;
     border: 1px solid var(--rule);
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
     background: var(--surface);
+    box-sizing: border-box;
   }
   .art.row {
-    width: 48px;
+    width: 44px;
+    height: 44px;
     flex: none;
+    border-radius: min(7px, var(--radius-row));
+  }
+  .art img,
+  .placeholder {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
   .art img {
     display: block;
-    width: 100%;
-    height: 100%;
     object-fit: cover;
   }
   .placeholder {
     display: grid;
     place-items: center;
-    width: 100%;
-    height: 100%;
     color: var(--faint);
     opacity: 0.55;
+  }
+  .tile-ext {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-control);
+    background: rgb(0 0 0 / 0.72);
+    color: #ffffff;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+  .tile:hover .tile-ext,
+  .tile:focus-within .tile-ext {
+    opacity: 1;
   }
   .tile-open,
   .song-open {
@@ -430,14 +479,14 @@
     min-width: 0;
     overflow: hidden;
     cursor: pointer;
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .tile-open::after {
     content: "";
     position: absolute;
     inset: 0;
     z-index: 1;
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .tile-open:focus-visible,
   .song-open:focus-visible {
@@ -463,47 +512,83 @@
     margin-top: 0;
   }
   .album-meta,
-  .song-artist,
-  .hint {
+  .song-artist {
     margin-top: 2px;
-    font-size: var(--fs-small);
+    font-size: 12.5px;
     line-height: 1.35;
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .hint {
-    color: var(--faint);
+  .in-lib {
+    margin-top: 3px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--accent);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .songs {
-    margin: 10px 0 0;
+    margin: 13px 0 0;
     padding: 0;
     list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .songs.two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 26px;
   }
   .songs li {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
     min-width: 0;
-    padding: 6px 4px;
+    padding: 6px 8px;
     border-radius: var(--radius-row);
+  }
+  .songs li:hover {
+    background: var(--surface);
   }
   .rank {
     flex: none;
-    width: 1.6em;
+    width: 1.8em;
     font-family: var(--font-num);
-    font-size: 13px;
+    font-size: 12.5px;
     color: var(--muted);
     text-align: right;
   }
   .song-open {
     flex: 1;
   }
-  .songs .hint {
+  .song-open::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: var(--radius-row);
+  }
+  .row-badge {
     flex: none;
     margin-top: 0;
-    max-width: 11rem;
+  }
+  .row-ext {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+  .songs li:hover .row-ext,
+  .songs li:focus-within .row-ext {
+    opacity: 1;
   }
   .empty {
     color: var(--muted);
@@ -515,13 +600,13 @@
   }
   .sk-rail {
     display: flex;
-    gap: 16px;
+    gap: 18px;
     overflow: hidden;
   }
   .sk-tile,
   .sk-row {
     background: var(--surface);
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .sk-tile {
     flex: none;
@@ -531,16 +616,24 @@
   .sk-row {
     height: 48px;
   }
+  @media (prefers-reduced-motion: reduce) {
+    .tile-ext,
+    .row-ext {
+      transition: none;
+    }
+  }
+  @media (max-width: 820px) {
+    .songs.two-col {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
   @media (max-width: 720px) {
     .tile,
     .sk-tile {
-      width: 120px;
+      width: 158px;
     }
     .sk-tile {
-      height: 120px;
-    }
-    .songs .hint {
-      display: none;
+      height: 158px;
     }
   }
 </style>
