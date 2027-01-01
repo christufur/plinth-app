@@ -180,7 +180,7 @@
   {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
 >
   <Ambient src={shown} enabled={colours} />
-  <header class="np-top" class:lights={mac && !full && !winFull}>
+  <header class="np-top" class:lights={mac && !full && !winFull} data-tauri-drag-region>
     <button
       type="button"
       class="back"
