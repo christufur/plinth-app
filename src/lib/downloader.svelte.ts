@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { play } from "$lib/player.svelte";
-import { library, load, type Track } from "$lib/library.svelte";
+import { addLocalTrack, library, load, type Track } from "$lib/library.svelte";
+import { inSource } from "$lib/source";
 
 // one download at a time, shared by the URL form in the header and the status rows in main
 export const dl = $state({
@@ -33,11 +34,11 @@ export async function download() {
     const t = await invoke<Track>("download_audio", { url: link, dir: library.folder });
     // sorted position + fresh tags; cache keeps it cheap
     if (library.folder) await load(library.folder);
-    // no folder: nothing to scan
-    else library.tracks = [t, ...library.tracks.filter((x) => x.path !== t.path)];
+    // no folder: keep in localTracks so Apple refreshes never overwrite it
+    else addLocalTrack(t);
     dl.saved = { name: folderName(t.path), path: t.path };
     dl.url = "";
-    await play(t.path, library.tracks.map((x) => x.path));
+    await play(t.path, inSource(library.tracks, "all").map((x) => x.path));
   } catch (e) {
     // the Rust command returns Err(String)
     dl.error = String(e);

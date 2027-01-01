@@ -10,9 +10,10 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::Track;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 /// Prefix identifying an Apple Music library track everywhere in Plinth.
@@ -28,9 +29,21 @@ pub const MEDIA_KIND_SONG: u32 = u32::from_be_bytes(*b"kMdS");
 pub const SPECIAL_KIND_NONE: u32 = u32::from_be_bytes(*b"kNon");
 
 /// Four-char codes for unavailable cloud tracks (`MusicEClS`).
+pub const CLOUD_STATUS_INELIGIBLE: u32 = u32::from_be_bytes(*b"kRej");
 pub const CLOUD_STATUS_REMOVED: u32 = u32::from_be_bytes(*b"kRem");
 pub const CLOUD_STATUS_ERROR: u32 = u32::from_be_bytes(*b"kErr");
 pub const CLOUD_STATUS_NO_LONGER_AVAILABLE: u32 = u32::from_be_bytes(*b"kRev");
+
+/// Whether a track's `cloudStatus` allows playback in Music.app.
+pub fn is_playable_cloud_status(status: u32) -> bool {
+    !matches!(
+        status,
+        CLOUD_STATUS_NO_LONGER_AVAILABLE
+            | CLOUD_STATUS_REMOVED
+            | CLOUD_STATUS_ERROR
+            | CLOUD_STATUS_INELIGIBLE
+    )
+}
 
 /// Clear, actionable message shown when macOS Automation permission is denied.
 pub const PERMISSION_DENIED_MESSAGE: &str =
@@ -127,16 +140,27 @@ pub struct ApplePlaylist {
     pub tracks: Vec<String>,
 }
 
-/// Index built during a library read so playlist tracks can resolve cleanly to either
-/// `"apple:<id>"` or a local file path inside Plinth's music folder.
+/// Result of `apple_playlists`: user/smart playlists plus deduplicated `extra: true` [`Track`]
+/// rows for playable playlist songs that are not in the user's Apple Music library.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ApplePlaylistsResult {
+    pub playlists: Vec<ApplePlaylist>,
+    pub songs: Vec<Track>,
+}
+
+/// Index built during library and playlist reads so playlist tracks resolve cleanly to either
+/// `"apple:<id>"` or a local file path inside Plinth's music folder, and `play`/`cover_art` know
+/// which playlist holds a playlist-only song.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibraryIndex {
     pub apple_song_ids: HashSet<String>,
     pub local_by_pid: HashMap<String, String>,
+    pub playlist_by_song_pid: HashMap<String, String>,
     pub local_folder: Option<PathBuf>,
 }
 
 /// Raw fields extracted from one playlist in Music.app.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawApplePlaylist {
     pub persistent_id: String,
@@ -167,6 +191,7 @@ pub fn resolve_inside_folder(file: &Path, folder: &Path) -> Option<String> {
 /// Leaves out system playlists, library, folders (`special_kind != 'kNon'`), hidden playlists,
 /// and playlists with zero songs that Plinth can show. Preserves playlist order and duplicates,
 /// mapping local files inside Plinth's folder back to their local file path.
+#[cfg(test)]
 pub fn map_apple_playlist(
     raw: RawApplePlaylist,
     index: &LibraryIndex,
@@ -281,7 +306,19 @@ pub fn map_apple_row(row: RawAppleRow, local_folder: Option<&Path>) -> Option<Tr
         genre: clean(row.genre),
         secs,
         added: row.added.unwrap_or(0),
+        extra: false,
     })
+}
+
+/// Maps one playlist-only catalogue song (not in the user's library) to an `extra: true` [`Track`].
+/// Returns `None` for non-songs or unplayable cloud statuses (such as `NoLongerAvailable`).
+pub fn map_extra_playlist_song(row: RawAppleRow, cloud_status: u32) -> Option<Track> {
+    if !is_playable_cloud_status(cloud_status) {
+        return None;
+    }
+    let mut track = map_apple_row(row, None)?;
+    track.extra = true;
+    Some(track)
 }
 
 /// Playback state reported to the frontend via `state_changed`.
@@ -399,7 +436,7 @@ pub enum SmEvent {
     TrackChanged(String),
     StateChanged(PlaybackState),
     Position(f64, f64),
-    TrackEnded,
+    TrackEnded(String),
     PlayFailed { path: String, message: String },
     PlaybackError { path: Option<String>, message: String },
 }
@@ -432,6 +469,75 @@ fn clamp_pos(pos: f64, duration: f64) -> f64 {
         p.min(duration)
     } else {
         p
+    }
+}
+
+/// Whether `StartupTimeout` is allowed to send `stop` to Music.app: only if Music's current
+/// track is still our song or nothing is playing. Never stops a song the user started in Music.
+pub fn should_stop_music_on_timeout(
+    expected_pid: &str,
+    current_pid: Option<&str>,
+    current_state: MusicPlayerState,
+) -> bool {
+    if current_state == MusicPlayerState::Stopped {
+        return true;
+    }
+    let Some(cur) = current_pid.and_then(normalize_persistent_id) else {
+        return true;
+    };
+    normalize_persistent_id(expected_pid).is_some_and(|exp| exp == cur)
+}
+
+/// Tracks muted volume while waiting to apply a `start_at > 0` seek so the opening of a restored
+/// track is never heard before jumping, and guarantees the target volume is always restored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartSeekMute {
+    pending: Option<(u64, f64, f32)>,
+}
+
+impl StartSeekMute {
+    /// Arms a muted start seek for `gen` when `start_at > 0.0`, returning `true` when Music's
+    /// volume should be set to 0 before calling `playOnce:YES`.
+    pub fn arm(&mut self, gen: u64, start_at: f64, target_volume: f32) -> bool {
+        if start_at.is_finite() && start_at > 0.0 {
+            self.pending = Some((gen, start_at, target_volume.clamp(0.0, 1.0)));
+            true
+        } else {
+            self.pending = None;
+            false
+        }
+    }
+
+    /// Updates the volume that will be restored if the user adjusts volume while muted.
+    /// Returns `true` if currently muted (caller should not unmute Music yet).
+    pub fn update_volume(&mut self, target_volume: f32) -> bool {
+        if let Some((_, _, vol)) = &mut self.pending {
+            *vol = target_volume.clamp(0.0, 1.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes the pending seek when `gen` is confirmed playing, returning `(seek_secs, restore_vol)`.
+    pub fn take_ready(&mut self, gen: u64) -> Option<(f64, f32)> {
+        let (pgen, secs, vol) = self.pending?;
+        if pgen == gen {
+            self.pending = None;
+            Some((secs, vol))
+        } else {
+            None
+        }
+    }
+
+    /// Cancels any pending muted start (on failure, timeout, pause, stop, or user takeover),
+    /// returning the target volume to restore immediately if it was muted.
+    pub fn cancel(&mut self) -> Option<f32> {
+        self.pending.take().map(|(_, _, vol)| vol)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.pending.is_some()
     }
 }
 
@@ -471,6 +577,11 @@ impl AppleStateMachine {
     /// Whether the state machine currently tracks an active Apple song.
     pub fn has_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Persistent ID of the currently active track, if any.
+    pub fn active_persistent_id(&self) -> Option<&str> {
+        self.active.as_ref().map(|t| t.persistent_id.as_str())
     }
 
     /// Takes any detached track so an explicit Resume can re-play it from its saved position.
@@ -532,8 +643,9 @@ impl AppleStateMachine {
                 if gen != self.active_gen {
                     return out;
                 }
-                self.active = None;
+                let prev_pos = self.active.take().map_or(0.0, |t| t.last_pos);
                 if fatal {
+                    self.detached = Some((path.clone(), prev_pos));
                     out.push(SmEvent::StateChanged(PlaybackState::Paused));
                     out.push(SmEvent::PlaybackError {
                         path: Some(path),
@@ -615,16 +727,15 @@ impl AppleStateMachine {
                 if gen != self.active_gen {
                     return out;
                 }
-                if let Some(t) = &self.active {
-                    if !t.confirmed {
-                        let path = t.path.clone();
-                        self.active = None;
-                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
-                        out.push(SmEvent::PlaybackError {
-                            path: Some(path),
-                            message: "Apple Music did not start playback. Check your internet connection and Apple Music subscription.".into(),
-                        });
-                    }
+                if self.active.as_ref().is_some_and(|t| !t.confirmed) {
+                    let t = self.active.take().unwrap();
+                    let path = t.path.clone();
+                    self.detached = Some((t.path, t.last_pos));
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    out.push(SmEvent::PlaybackError {
+                        path: Some(path),
+                        message: "Apple Music did not start playback. Check your internet connection and Apple Music subscription.".into(),
+                    });
                 }
             }
         }
@@ -708,9 +819,9 @@ impl AppleStateMachine {
                     .is_some_and(|at| n.now_ms.saturating_sub(at) <= END_PAUSE_WINDOW_MS);
                 let near_end = t.duration > 0.0 && t.last_pos >= (t.duration - END_PROXIMITY_SECS).max(0.0);
                 if t.playing || recent_ext_pause || near_end {
-                    self.active = None;
+                    let ended = self.active.take().unwrap();
                     self.detached = None;
-                    out.push(SmEvent::TrackEnded);
+                    out.push(SmEvent::TrackEnded(ended.path));
                 } else {
                     let t = self.active.take().unwrap();
                     self.detached = Some((t.path, t.last_pos));
@@ -757,9 +868,9 @@ impl AppleStateMachine {
                     let t = self.active.take().unwrap();
                     self.detached = Some((t.path, t.last_pos));
                 } else if t.playing {
-                    self.active = None;
+                    let ended = self.active.take().unwrap();
                     self.detached = None;
-                    out.push(SmEvent::TrackEnded);
+                    out.push(SmEvent::TrackEnded(ended.path));
                 }
             }
             MusicPlayerState::Paused => {
@@ -822,7 +933,7 @@ pub enum Cmd {
     },
     Playlists {
         local_folder: Option<std::path::PathBuf>,
-        reply: Sender<Result<(Vec<ApplePlaylist>, usize), String>>,
+        reply: Sender<Result<(ApplePlaylistsResult, usize), String>>,
     },
     SetFavorite {
         path: String,
@@ -848,6 +959,7 @@ pub enum Cmd {
     },
     Stop {
         gen: u64,
+        ack: Option<Sender<()>>,
     },
     Seek {
         gen: u64,
@@ -856,6 +968,59 @@ pub enum Cmd {
     Volume {
         vol: f32,
     },
+}
+
+impl Cmd {
+    /// Transport commands always run ahead of bulk library/playlist/cover reads.
+    pub fn is_transport(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Play { .. }
+                | Cmd::Pause { .. }
+                | Cmd::Resume { .. }
+                | Cmd::Stop { .. }
+                | Cmd::Seek { .. }
+                | Cmd::Volume { .. }
+        )
+    }
+}
+
+/// Priority queue separating waiting transport messages from bulk reads so playback controls never
+/// queue behind slow library, playlist, or cover-art fetches.
+struct PriorityQueue<T> {
+    transport: VecDeque<T>,
+    bulk: VecDeque<T>,
+}
+
+impl<T> Default for PriorityQueue<T> {
+    fn default() -> Self {
+        Self {
+            transport: VecDeque::new(),
+            bulk: VecDeque::new(),
+        }
+    }
+}
+
+impl<T> PriorityQueue<T> {
+    fn push(&mut self, item: T, is_transport: bool) {
+        if is_transport {
+            self.transport.push_back(item);
+        } else {
+            self.bulk.push_back(item);
+        }
+    }
+
+    fn pop_transport(&mut self) -> Option<T> {
+        self.transport.pop_front()
+    }
+
+    fn pop_next(&mut self) -> Option<T> {
+        self.transport.pop_front().or_else(|| self.bulk.pop_front())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.transport.is_empty() && self.bulk.is_empty()
+    }
 }
 
 /// Thread-safe handle to the Apple Music worker thread.
@@ -879,6 +1044,17 @@ impl AppleHandle {
         let _ = self.tx.send(WorkerMsg::Cmd(cmd));
         #[cfg(target_os = "macos")]
         self.wake.wake();
+    }
+
+    /// Stops Apple playback and waits up to `timeout` for the worker to confirm Music stopped.
+    /// Returns `true` when confirmed, `false` on timeout or disconnected worker.
+    pub fn stop_and_wait(&self, gen: u64, timeout: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Stop {
+            gen,
+            ack: Some(tx),
+        });
+        rx.recv_timeout(timeout).is_ok()
     }
 
     /// Queries `apple_status` on the worker thread (never launches Music).
@@ -921,11 +1097,11 @@ impl AppleHandle {
             .map_err(|_| "Apple Music worker stopped.".to_string())?
     }
 
-    /// Reads user and smart playlists from Music on the worker thread.
+    /// Reads user and smart playlists plus extra playlist-only songs from Music on the worker thread.
     pub async fn playlists(
         &self,
         local_folder: Option<std::path::PathBuf>,
-    ) -> Result<Vec<ApplePlaylist>, String> {
+    ) -> Result<ApplePlaylistsResult, String> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Playlists {
             local_folder,
@@ -935,7 +1111,7 @@ impl AppleHandle {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|_| "Apple Music worker stopped.".to_string())?
-            .map(|(pls, _)| pls)
+            .map(|(res, _)| res)
     }
 
     /// Sets `favorited` on one Apple Music track in Music.app.
@@ -976,8 +1152,8 @@ fn emit_event(app: &AppHandle, ev: SmEvent) {
         SmEvent::Position(pos, dur) => {
             let _ = app.emit("position", (pos, dur));
         }
-        SmEvent::TrackEnded => {
-            let _ = app.emit("track_ended", ());
+        SmEvent::TrackEnded(path) => {
+            let _ = app.emit("track_ended", path);
         }
         SmEvent::PlayFailed { path, .. } => {
             let _ = app.emit("play_failed", path);
@@ -1041,9 +1217,13 @@ mod stub {
                             },
                         );
                     }
+                    Cmd::Stop { ack, .. } => {
+                        if let Some(tx) = ack {
+                            let _ = tx.send(());
+                        }
+                    }
                     Cmd::Pause { .. }
                     | Cmd::Resume { .. }
-                    | Cmd::Stop { .. }
                     | Cmd::Seek { .. }
                     | Cmd::Volume { .. } => {}
                 }
@@ -1508,13 +1688,16 @@ mod macos {
     fn read_library(
         sb_app: &AnyObject,
         local_folder: Option<&Path>,
+        on_yield: &mut dyn FnMut(),
     ) -> Result<(Vec<Track>, LibraryIndex), BridgeErr> {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
             local_by_pid: HashMap::new(),
+            playlist_by_song_pid: HashMap::new(),
             local_folder: local_folder.map(Path::to_path_buf),
         };
         let lib_pl = library_playlist(sb_app)?;
+        on_yield();
         let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
         let Some(tracks) = tracks else {
             check_last_error(sb_app)?;
@@ -1524,33 +1707,42 @@ mod macos {
             check_last_error(sb_app)?;
             return Ok((Vec::new(), index));
         };
+        on_yield();
         let count = ids.count();
         if count == 0 {
             check_last_error(sb_app)?;
             return Ok((Vec::new(), index));
         }
 
-        let names = bulk_column(&tracks, sel!(name));
-        let artists = bulk_column(&tracks, sel!(artist));
-        let album_artists = bulk_column(&tracks, sel!(albumArtist));
-        let albums = bulk_column(&tracks, sel!(album));
-        let track_nos = bulk_column(&tracks, sel!(trackNumber));
-        let discs = bulk_column(&tracks, sel!(discNumber));
-        let years = bulk_column(&tracks, sel!(year));
-        let genres = bulk_column(&tracks, sel!(genre));
-        let durations = bulk_column(&tracks, sel!(duration));
-        let dates_added = bulk_column(&tracks, sel!(dateAdded));
-        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        let mut fetch_col = |s: objc2::runtime::Sel| -> Option<Retained<NSArray<AnyObject>>> {
+            let col = bulk_column(&tracks, s);
+            on_yield();
+            col
+        };
+
+        let names = fetch_col(sel!(name));
+        let artists = fetch_col(sel!(artist));
+        let album_artists = fetch_col(sel!(albumArtist));
+        let albums = fetch_col(sel!(album));
+        let track_nos = fetch_col(sel!(trackNumber));
+        let discs = fetch_col(sel!(discNumber));
+        let years = fetch_col(sel!(year));
+        let genres = fetch_col(sel!(genre));
+        let durations = fetch_col(sel!(duration));
+        let dates_added = fetch_col(sel!(dateAdded));
+        let media_kinds = fetch_col(sel!(mediaKind));
 
         let locations = if local_folder.is_some() {
-            file_track_locations(&lib_pl)
+            let locs = file_track_locations(&lib_pl);
+            on_yield();
+            locs
         } else {
             HashMap::new()
         };
 
         let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
             col.as_ref()
-                .filter(|a| idx < a.count())
+                .filter(|a| a.count() == count && idx < a.count())
                 .map(|a| a.objectAtIndex(idx))
         };
 
@@ -1607,6 +1799,7 @@ mod macos {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
             local_by_pid: HashMap::new(),
+            playlist_by_song_pid: HashMap::new(),
             local_folder: local_folder.map(Path::to_path_buf),
         };
         let lib_pl = library_playlist(sb_app)?;
@@ -1650,41 +1843,69 @@ mod macos {
 
     fn read_playlists(
         sb_app: &AnyObject,
-        index: &LibraryIndex,
-    ) -> Result<(Vec<ApplePlaylist>, usize), BridgeErr> {
+        index: &mut LibraryIndex,
+        on_yield: &mut dyn FnMut(),
+    ) -> Result<(ApplePlaylistsResult, usize), BridgeErr> {
+        let empty = || ApplePlaylistsResult {
+            playlists: Vec::new(),
+            songs: Vec::new(),
+        };
         let src = library_source(sb_app)?;
+        on_yield();
         let user_pls: Option<Retained<NSArray<AnyObject>>> =
             unsafe { msg_send![&*src, userPlaylists] };
         let Some(user_pls) = user_pls else {
             check_last_error(sb_app)?;
-            return Ok((Vec::new(), 0));
+            return Ok((empty(), 0));
         };
         let user_pls_obj: &AnyObject = user_pls.as_ref();
         let Some(ids) = bulk_column(user_pls_obj, sel!(persistentID)) else {
             check_last_error(sb_app)?;
-            return Ok((Vec::new(), 0));
+            return Ok((empty(), 0));
         };
+        on_yield();
         let count = ids.count();
         if count == 0 {
             check_last_error(sb_app)?;
-            return Ok((Vec::new(), 0));
+            return Ok((empty(), 0));
         }
 
         let names = bulk_column(user_pls_obj, sel!(name));
+        on_yield();
         let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
+        on_yield();
         let visibles = bulk_column(user_pls_obj, sel!(visible));
+        on_yield();
         let smarts = bulk_column(user_pls_obj, sel!(smart));
+        on_yield();
 
         let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
             col.as_ref()
-                .filter(|a| idx < a.count())
+                .filter(|a| a.count() == count && idx < a.count())
                 .map(|a| a.objectAtIndex(idx))
         };
 
-        let mut out = Vec::new();
+        let mut playlists = Vec::new();
+        let mut extra_by_pid: HashMap<String, Track> = HashMap::new();
+        let mut extra_order: Vec<String> = Vec::new();
+        let mut unplayable_pids: HashSet<String> = HashSet::new();
         let mut total_unmatched = 0usize;
 
+        let k_pid = NSString::from_str("persistentID");
+        let k_name = NSString::from_str("name");
+        let k_artist = NSString::from_str("artist");
+        let k_album_artist = NSString::from_str("albumArtist");
+        let k_album = NSString::from_str("album");
+        let k_track_no = NSString::from_str("trackNumber");
+        let k_disc = NSString::from_str("discNumber");
+        let k_year = NSString::from_str("year");
+        let k_genre = NSString::from_str("genre");
+        let k_dur = NSString::from_str("duration");
+        let k_mk = NSString::from_str("mediaKind");
+        let k_cs = NSString::from_str("cloudStatus");
+
         for i in 0..count {
+            on_yield();
             let special_kind = at(&special_kinds, i)
                 .and_then(|o| obj_to_u32(&o))
                 .unwrap_or(0);
@@ -1692,51 +1913,141 @@ mod macos {
             if special_kind != SPECIAL_KIND_NONE || !visible {
                 continue;
             }
-            let Some(pid) = obj_to_string(&ids.objectAtIndex(i)) else {
+            let Some(pl_raw_pid) = obj_to_string(&ids.objectAtIndex(i)) else {
                 continue;
             };
-            let name = at(&names, i).and_then(|o| obj_to_string(&o));
+            let Some(pl_norm_pid) = normalize_persistent_id(&pl_raw_pid) else {
+                continue;
+            };
+            let Some(pl_id) = format_apple_playlist_id(&pl_norm_pid) else {
+                continue;
+            };
+            let pl_name = at(&names, i)
+                .and_then(|o| obj_to_string(&o))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Untitled".into());
             let smart = at(&smarts, i).is_some_and(|o| obj_to_bool(&o));
 
-            // One bulk read of persistentID per eligible playlist.
+            // One single bulk `properties` Apple Event per eligible playlist (~1.1s for 3,700 tracks).
             let pl = user_pls.objectAtIndex(i);
             let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*pl, tracks] };
-            let mut track_ids = Vec::new();
-            if let Some(tracks) = tracks {
-                if let Some(tpids) = bulk_column(&tracks, sel!(persistentID)) {
-                    let n = tpids.count();
-                    track_ids.reserve(n);
-                    for k in 0..n {
-                        if let Some(s) = obj_to_string(&tpids.objectAtIndex(k)) {
-                            track_ids.push(s);
-                        }
-                    }
+            let Some(tracks) = tracks else {
+                continue;
+            };
+            let Some(props_arr) = bulk_column(&tracks, sel!(properties)) else {
+                continue;
+            };
+            on_yield();
+            let n = props_arr.count();
+            if n == 0 {
+                continue;
+            }
+
+            let mut mapped_tracks = Vec::with_capacity(n);
+            for k in 0..n {
+                let item = props_arr.objectAtIndex(k);
+                let is_dict: Bool = unsafe {
+                    msg_send![&*item, isKindOfClass: NSDictionary::<NSString, AnyObject>::class()]
+                };
+                if !is_dict.as_bool() {
+                    total_unmatched += 1;
+                    continue;
+                }
+                let dict = unsafe { &*(Retained::as_ptr(&item) as *const NSDictionary<NSString, AnyObject>) };
+                let Some(pid) = dict
+                    .objectForKey(&k_pid)
+                    .and_then(|o| obj_to_string(&o))
+                    .and_then(|s| normalize_persistent_id(&s))
+                else {
+                    total_unmatched += 1;
+                    continue;
+                };
+
+                if let Some(local_path) = index.local_by_pid.get(&pid) {
+                    mapped_tracks.push(local_path.clone());
+                    continue;
+                }
+                if index.apple_song_ids.contains(&pid) {
+                    mapped_tracks.push(format!("{APPLE_PREFIX}{pid}"));
+                    continue;
+                }
+                if extra_by_pid.contains_key(&pid) {
+                    index
+                        .playlist_by_song_pid
+                        .entry(pid.clone())
+                        .or_insert_with(|| pl_norm_pid.clone());
+                    mapped_tracks.push(format!("{APPLE_PREFIX}{pid}"));
+                    continue;
+                }
+                if unplayable_pids.contains(&pid) {
+                    total_unmatched += 1;
+                    continue;
+                }
+
+                let cs = dict
+                    .objectForKey(&k_cs)
+                    .and_then(|o| obj_to_u32(&o))
+                    .unwrap_or(0);
+                let row = RawAppleRow {
+                    persistent_id: pid.clone(),
+                    title: dict.objectForKey(&k_name).and_then(|o| obj_to_string(&o)),
+                    artist: dict.objectForKey(&k_artist).and_then(|o| obj_to_string(&o)),
+                    album_artist: dict.objectForKey(&k_album_artist).and_then(|o| obj_to_string(&o)),
+                    album: dict.objectForKey(&k_album).and_then(|o| obj_to_string(&o)),
+                    track_no: dict.objectForKey(&k_track_no).and_then(|o| obj_to_i64(&o)),
+                    disc: dict.objectForKey(&k_disc).and_then(|o| obj_to_i64(&o)),
+                    year: dict.objectForKey(&k_year).and_then(|o| obj_to_i64(&o)),
+                    genre: dict.objectForKey(&k_genre).and_then(|o| obj_to_string(&o)),
+                    secs: dict
+                        .objectForKey(&k_dur)
+                        .and_then(|o| obj_to_f64(&o))
+                        .unwrap_or(0.0),
+                    added: None,
+                    media_kind: dict
+                        .objectForKey(&k_mk)
+                        .and_then(|o| obj_to_u32(&o))
+                        .unwrap_or(0),
+                    location: None,
+                };
+                if let Some(track) = map_extra_playlist_song(row, cs) {
+                    index
+                        .playlist_by_song_pid
+                        .entry(pid.clone())
+                        .or_insert_with(|| pl_norm_pid.clone());
+                    extra_order.push(pid.clone());
+                    extra_by_pid.insert(pid.clone(), track);
+                    mapped_tracks.push(format!("{APPLE_PREFIX}{pid}"));
+                } else {
+                    unplayable_pids.insert(pid);
+                    total_unmatched += 1;
                 }
             }
 
-            let raw = RawApplePlaylist {
-                persistent_id: pid,
-                name,
-                smart,
-                special_kind,
-                visible,
-                track_ids,
-            };
-            let (mapped, unmatched) = map_apple_playlist(raw, index);
-            total_unmatched += unmatched;
-            if let Some(playlist) = mapped {
-                out.push(playlist);
+            if !mapped_tracks.is_empty() {
+                playlists.push(ApplePlaylist {
+                    id: pl_id,
+                    name: pl_name,
+                    smart,
+                    tracks: mapped_tracks,
+                });
             }
         }
-        Ok((out, total_unmatched))
+
+        let songs = extra_order
+            .into_iter()
+            .filter_map(|pid| extra_by_pid.remove(&pid))
+            .collect();
+        Ok((ApplePlaylistsResult { playlists, songs }, total_unmatched))
     }
 
     fn set_track_favorite(
         sb_app: &AnyObject,
         persistent_id: &str,
         on: bool,
+        index: &mut Option<LibraryIndex>,
     ) -> Result<(), BridgeErr> {
-        let track = find_track(sb_app, persistent_id)?;
+        let track = find_track(sb_app, persistent_id, index)?;
         let _: () = unsafe { msg_send![&*track, setFavorited: Bool::new(on)] };
         check_last_error(sb_app)
     }
@@ -1797,15 +2108,11 @@ mod macos {
         Ok(out)
     }
 
-    fn find_track(sb_app: &AnyObject, persistent_id: &str) -> Result<Retained<AnyObject>, BridgeErr> {
-        let lib_pl = library_playlist(sb_app)?;
-        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
-        let Some(tracks) = tracks else {
-            check_last_error(sb_app)?;
-            return Err(BridgeErr::NotFound(
-                "This Apple Music song was not found in your library.".into(),
-            ));
-        };
+    fn find_by_persistent_id(
+        sb_app: &AnyObject,
+        collection: &AnyObject,
+        persistent_id: &str,
+    ) -> Result<Option<Retained<AnyObject>>, BridgeErr> {
         let format = NSString::from_str("persistentID == %@");
         let id_ns = NSString::from_str(persistent_id);
         let id_obj: &AnyObject = id_ns.as_ref();
@@ -1814,24 +2121,113 @@ mod macos {
             NSPredicate::predicateWithFormat_argumentArray(&format, Some(&args))
         };
         let matched: Option<Retained<NSArray<AnyObject>>> =
-            unsafe { msg_send![&*tracks, filteredArrayUsingPredicate: &*pred] };
+            unsafe { msg_send![collection, filteredArrayUsingPredicate: &*pred] };
         let Some(matched) = matched else {
             check_last_error(sb_app)?;
-            return Err(BridgeErr::NotFound(
-                "This Apple Music song was not found in your library.".into(),
-            ));
+            return Ok(None);
         };
         if matched.count() == 0 {
             check_last_error(sb_app)?;
-            return Err(BridgeErr::NotFound(
-                "This Apple Music song was not found in your library.".into(),
-            ));
+            return Ok(None);
         }
-        Ok(matched.objectAtIndex(0))
+        Ok(Some(matched.objectAtIndex(0)))
     }
 
-    fn read_cover_bytes(sb_app: &AnyObject, persistent_id: &str) -> Option<Vec<u8>> {
-        let track = find_track(sb_app, persistent_id).ok()?;
+    fn find_track_in_playlist(
+        sb_app: &AnyObject,
+        pl: &AnyObject,
+        persistent_id: &str,
+    ) -> Result<Option<Retained<AnyObject>>, BridgeErr> {
+        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![pl, tracks] };
+        let Some(tracks) = tracks else {
+            check_last_error(sb_app)?;
+            return Ok(None);
+        };
+        find_by_persistent_id(sb_app, &tracks, persistent_id)
+    }
+
+    /// Finds a track by persistent ID: looks in the library first, then in the indexed playlist
+    /// that holds it, and finally scans visible user playlists (for restored sessions right after
+    /// restart before `apple_playlists` has built the index).
+    fn find_track(
+        sb_app: &AnyObject,
+        persistent_id: &str,
+        index: &mut Option<LibraryIndex>,
+    ) -> Result<Retained<AnyObject>, BridgeErr> {
+        let lib_pl = library_playlist(sb_app)?;
+        if let Some(found) = find_track_in_playlist(sb_app, &lib_pl, persistent_id)? {
+            return Ok(found);
+        }
+
+        let src = library_source(sb_app)?;
+        let user_pls: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*src, userPlaylists] };
+        let Some(user_pls) = user_pls else {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::NotFound(
+                "This Apple Music song was not found in your library or playlists.".into(),
+            ));
+        };
+        let user_pls_obj: &AnyObject = user_pls.as_ref();
+
+        // Fast path: jump straight to the playlist remembered in the index.
+        if let Some(pl_pid) = index
+            .as_ref()
+            .and_then(|idx| idx.playlist_by_song_pid.get(persistent_id))
+            .cloned()
+        {
+            if let Some(pl) = find_by_persistent_id(sb_app, user_pls_obj, &pl_pid)? {
+                if let Some(found) = find_track_in_playlist(sb_app, &pl, persistent_id)? {
+                    return Ok(found);
+                }
+            }
+        }
+
+        // Cold-start fallback (restored session before playlist index is built): scan visible user playlists.
+        let ids = bulk_column(user_pls_obj, sel!(persistentID));
+        let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
+        let visibles = bulk_column(user_pls_obj, sel!(visible));
+        let count = user_pls.count();
+        for i in 0..count {
+            let sk = special_kinds
+                .as_ref()
+                .filter(|a| a.count() == count)
+                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
+                .unwrap_or(0);
+            let vis = visibles
+                .as_ref()
+                .filter(|a| a.count() == count)
+                .is_some_and(|a| obj_to_bool(&a.objectAtIndex(i)));
+            if sk != SPECIAL_KIND_NONE || !vis {
+                continue;
+            }
+            let pl = user_pls.objectAtIndex(i);
+            if let Some(found) = find_track_in_playlist(sb_app, &pl, persistent_id)? {
+                if let Some(pl_pid) = ids
+                    .as_ref()
+                    .filter(|a| a.count() == count)
+                    .and_then(|a| obj_to_string(&a.objectAtIndex(i)))
+                    .and_then(|s| normalize_persistent_id(&s))
+                {
+                    let idx = index.get_or_insert_with(LibraryIndex::default);
+                    idx.playlist_by_song_pid
+                        .insert(persistent_id.to_owned(), pl_pid);
+                }
+                return Ok(found);
+            }
+        }
+
+        Err(BridgeErr::NotFound(
+            "This Apple Music song was not found in your library or playlists.".into(),
+        ))
+    }
+
+    fn read_cover_bytes(
+        sb_app: &AnyObject,
+        persistent_id: &str,
+        index: &mut Option<LibraryIndex>,
+    ) -> Option<Vec<u8>> {
+        let track = find_track(sb_app, persistent_id, index).ok()?;
         let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
         let artworks = artworks?;
         if artworks.count() == 0 {
@@ -1927,8 +2323,18 @@ mod macos {
         })
     }
 
+    fn msg_is_transport(msg: &WorkerMsg) -> bool {
+        match msg {
+            WorkerMsg::Cmd(cmd) => cmd.is_transport(),
+            WorkerMsg::Notification(_) | WorkerMsg::Terminated => true,
+        }
+    }
+
     struct Worker<F> {
         emit: F,
+        rx: Receiver<WorkerMsg>,
+        queue: PriorityQueue<WorkerMsg>,
+        disconnected: bool,
         sm: AppleStateMachine,
         sb_app: Option<Retained<AnyObject>>,
         library_index: Option<LibraryIndex>,
@@ -1938,14 +2344,17 @@ mod macos {
         last_poll: Instant,
         last_vol_write: Option<Instant>,
         pending_vol: Option<f32>,
-        pending_start_seek: Option<(u64, f64)>,
+        start_seek_mute: StartSeekMute,
     }
 
     impl<F: Fn(SmEvent)> Worker<F> {
-        fn new(emit: F) -> Self {
+        fn new(emit: F, rx: Receiver<WorkerMsg>) -> Self {
             let now = Instant::now();
             Self {
                 emit,
+                rx,
+                queue: PriorityQueue::default(),
+                disconnected: false,
                 sm: AppleStateMachine::new(),
                 sb_app: None,
                 library_index: None,
@@ -1955,7 +2364,50 @@ mod macos {
                 last_poll: now,
                 last_vol_write: None,
                 pending_vol: None,
-                pending_start_seek: None,
+                start_seek_mute: StartSeekMute::default(),
+            }
+        }
+
+        /// Drains all waiting channel messages into the priority queue (transport ahead of bulk).
+        fn drain_incoming(&mut self) {
+            loop {
+                match self.rx.try_recv() {
+                    Ok(msg) => {
+                        let high = msg_is_transport(&msg);
+                        self.queue.push(msg, high);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// Immediately services any waiting transport commands or notifications between bulk calls.
+        fn service_pending_transport(&mut self) {
+            self.drain_incoming();
+            while let Some(msg) = self.queue.pop_transport() {
+                self.handle_msg(msg);
+                self.drain_incoming();
+            }
+        }
+
+        fn handle_msg(&mut self, msg: WorkerMsg) {
+            match msg {
+                WorkerMsg::Cmd(cmd) => self.handle_cmd(cmd),
+                WorkerMsg::Notification(n) => {
+                    self.dispatch(SmInput::Notification(n));
+                    self.apply_pending_start_seek();
+                }
+                WorkerMsg::Terminated => {
+                    self.sb_app = None;
+                    self.launched_at = None;
+                    self.hid_on_launch = false;
+                    let _ = self.start_seek_mute.cancel();
+                    self.dispatch(SmInput::MusicTerminated);
+                }
             }
         }
 
@@ -2037,6 +2489,9 @@ mod macos {
 
         fn schedule_volume(&mut self, vol: f32) {
             let clamped = vol.clamp(0.0, 1.0);
+            if self.start_seek_mute.update_volume(clamped) {
+                return;
+            }
             let can_write_now = self
                 .last_vol_write
                 .is_none_or(|t| t.elapsed() >= VOLUME_MIN_INTERVAL);
@@ -2048,7 +2503,16 @@ mod macos {
             }
         }
 
+        fn restore_muted_volume(&mut self) {
+            if let Some(vol) = self.start_seek_mute.cancel() {
+                self.write_volume_now(vol);
+            }
+        }
+
         fn flush_volume_if_due(&mut self) {
+            if self.start_seek_mute.is_muted() {
+                return;
+            }
             if let Some(vol) = self.pending_vol {
                 if self
                     .last_vol_write
@@ -2060,6 +2524,7 @@ mod macos {
         }
 
         fn handle_play(&mut self, gen: u64, path: String, start_at: f64, volume: f32) {
+            self.restore_muted_volume();
             let now_ms = self.now_ms();
             let Some(pid) = parse_apple_id(&path) else {
                 self.dispatch(SmInput::CmdPlay {
@@ -2087,12 +2552,10 @@ mod macos {
                 duration: 0.0,
                 now_ms,
             });
-            self.pending_start_seek = (start_at > 0.0).then_some((gen, start_at));
 
             let app = match self.ensure_ready(true) {
                 Ok(a) => a,
                 Err(e) => {
-                    self.pending_start_seek = None;
                     self.dispatch(SmInput::PlayFailed {
                         gen,
                         path,
@@ -2103,10 +2566,9 @@ mod macos {
                 }
             };
 
-            let track = match find_track(&app, &pid) {
+            let track = match find_track(&app, &pid, &mut self.library_index) {
                 Ok(t) => t,
                 Err(e) => {
-                    self.pending_start_seek = None;
                     self.dispatch(SmInput::PlayFailed {
                         gen,
                         path,
@@ -2118,11 +2580,7 @@ mod macos {
             };
 
             let cloud_status: u32 = unsafe { msg_send![&*track, cloudStatus] };
-            if matches!(
-                cloud_status,
-                CLOUD_STATUS_NO_LONGER_AVAILABLE | CLOUD_STATUS_REMOVED | CLOUD_STATUS_ERROR
-            ) {
-                self.pending_start_seek = None;
+            if !is_playable_cloud_status(cloud_status) {
                 self.dispatch(SmInput::PlayFailed {
                     gen,
                     path,
@@ -2133,10 +2591,15 @@ mod macos {
             }
 
             let dur: f64 = unsafe { msg_send![&*track, duration] };
-            self.schedule_volume(volume);
+            if self.start_seek_mute.arm(gen, start_at, volume) {
+                // Mute briefly so the start of the track isn't heard before seeking to start_at.
+                self.write_volume_now(0.0);
+            } else {
+                self.schedule_volume(volume);
+            }
             let _: () = unsafe { msg_send![&*track, playOnce: Bool::YES] };
             if let Err(e) = check_last_error(&app) {
-                self.pending_start_seek = None;
+                self.restore_muted_volume();
                 self.dispatch(SmInput::PlayFailed {
                     gen,
                     path,
@@ -2151,17 +2614,22 @@ mod macos {
         }
 
         fn apply_pending_start_seek(&mut self) {
-            let Some((gen, target)) = self.pending_start_seek else {
-                return;
-            };
-            if gen != self.sm.active_gen() {
-                self.pending_start_seek = None;
+            if !self.start_seek_mute.is_muted() {
                 return;
             }
-            if self.sm.unconfirmed_started_at().is_none() && self.sm.has_active() {
-                self.pending_start_seek = None;
-                if let Some(app) = &self.sb_app {
-                    let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+            if !self.sm.has_active() {
+                self.restore_muted_volume();
+                return;
+            }
+            if self.sm.unconfirmed_started_at().is_none() {
+                let gen = self.sm.active_gen();
+                if let Some((target, restore_vol)) = self.start_seek_mute.take_ready(gen) {
+                    if let Some(app) = &self.sb_app {
+                        let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+                    }
+                    self.write_volume_now(restore_vol);
+                } else {
+                    self.restore_muted_volume();
                 }
             }
         }
@@ -2177,8 +2645,15 @@ mod macos {
                 } => {
                     let res = self
                         .ensure_ready(false)
-                        .and_then(|app| read_library(&app, local_folder.as_deref()))
-                        .map(|(tracks, idx)| {
+                        .and_then(|app| {
+                            let mut yield_fn = || self.service_pending_transport();
+                            read_library(&app, local_folder.as_deref(), &mut yield_fn)
+                        })
+                        .map(|(tracks, mut idx)| {
+                            // Preserve remembered playlist locations until the next playlist refresh.
+                            if let Some(prev) = self.library_index.as_ref() {
+                                idx.playlist_by_song_pid = prev.playlist_by_song_pid.clone();
+                            }
                             self.library_index = Some(idx);
                             tracks
                         })
@@ -2206,12 +2681,16 @@ mod macos {
                                 .library_index
                                 .as_ref()
                                 .is_some_and(|idx| idx.local_folder == local_folder);
-                            if !use_cached {
-                                let idx = read_library_index(&app, local_folder.as_deref())?;
-                                self.library_index = Some(idx);
-                            }
-                            let idx = self.library_index.as_ref().unwrap();
-                            read_playlists(&app, idx)
+                            let mut idx = if use_cached {
+                                self.library_index.clone().unwrap()
+                            } else {
+                                read_library_index(&app, local_folder.as_deref())?
+                            };
+                            idx.playlist_by_song_pid.clear();
+                            let mut yield_fn = || self.service_pending_transport();
+                            let out = read_playlists(&app, &mut idx, &mut yield_fn)?;
+                            self.library_index = Some(idx);
+                            Ok(out)
                         })
                         .map_err(|e| e.message());
                     let _ = reply.send(res);
@@ -2220,7 +2699,9 @@ mod macos {
                     let res = match validate_favorite_path(&path) {
                         Ok(pid) => self
                             .ensure_ready(false)
-                            .and_then(|app| set_track_favorite(&app, &pid, on))
+                            .and_then(|app| {
+                                set_track_favorite(&app, &pid, on, &mut self.library_index)
+                            })
                             .map_err(|e| e.message()),
                         Err(msg) => Err(msg),
                     };
@@ -2240,7 +2721,7 @@ mod macos {
                                 a
                             }
                         };
-                        read_cover_bytes(&app, &pid)
+                        read_cover_bytes(&app, &pid, &mut self.library_index)
                     });
                     let _ = reply.send(bytes);
                 }
@@ -2259,6 +2740,7 @@ mod macos {
                                 let _: () = unsafe { msg_send![&**app, pause] };
                             }
                         }
+                        self.restore_muted_volume();
                         self.dispatch(SmInput::CmdPause { gen });
                     }
                 }
@@ -2279,14 +2761,17 @@ mod macos {
                         self.handle_play(gen, path, last_pos, volume);
                     }
                 }
-                Cmd::Stop { gen } => {
-                    self.pending_start_seek = None;
+                Cmd::Stop { gen, ack } => {
                     let had_active = self.sm.has_active();
                     self.dispatch(SmInput::CmdStop { gen });
                     if had_active && is_music_running() {
                         if let Some(app) = &self.sb_app {
                             let _: () = unsafe { msg_send![&**app, stop] };
                         }
+                    }
+                    self.restore_muted_volume();
+                    if let Some(tx) = ack {
+                        let _ = tx.send(());
                     }
                 }
                 Cmd::Seek { gen, secs } => {
@@ -2312,7 +2797,22 @@ mod macos {
 
                 if let Some((gen, started_at)) = self.sm.unconfirmed_started_at() {
                     if self.now_ms().saturating_sub(started_at) >= STARTUP_TIMEOUT.as_millis() as u64 {
-                        self.pending_start_seek = None;
+                        if is_music_running() {
+                            if let (Some(app), Some(expected_pid)) = (
+                                self.sb_app.clone(),
+                                self.sm.active_persistent_id().map(str::to_owned),
+                            ) {
+                                let (cur_pid, cur_state, _, _) = poll_music_state(&app);
+                                if should_stop_music_on_timeout(
+                                    &expected_pid,
+                                    cur_pid.as_deref(),
+                                    cur_state,
+                                ) {
+                                    let _: () = unsafe { msg_send![&*app, stop] };
+                                }
+                            }
+                        }
+                        self.restore_muted_volume();
                         self.dispatch(SmInput::StartupTimeout { gen });
                         return;
                     }
@@ -2379,7 +2879,7 @@ mod macos {
                 let wake = Arc::new(RunLoopWake::current());
                 let _ = wake_tx.send(Arc::clone(&wake));
 
-                let mut worker = Worker::new(emit);
+                let mut worker = Worker::new(emit, rx);
                 let epoch = worker.epoch;
 
                 // Observe `com.apple.Music.playerInfo` distributed notifications.
@@ -2442,29 +2942,17 @@ mod macos {
                 };
 
                 loop {
-                    loop {
-                        match rx.try_recv() {
-                            Ok(WorkerMsg::Cmd(cmd)) => worker.handle_cmd(cmd),
-                            Ok(WorkerMsg::Notification(n)) => {
-                                worker.dispatch(SmInput::Notification(n));
-                                worker.apply_pending_start_seek();
-                            }
-                            Ok(WorkerMsg::Terminated) => {
-                                worker.sb_app = None;
-                                worker.launched_at = None;
-                                worker.hid_on_launch = false;
-                                worker.pending_start_seek = None;
-                                worker.dispatch(SmInput::MusicTerminated);
-                            }
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => {
-                                unsafe {
-                                    dist_center.removeObserver(&*(Retained::as_ptr(&info_observer) as *const AnyObject));
-                                    ws_center.removeObserver(&*(Retained::as_ptr(&term_observer) as *const AnyObject));
-                                }
-                                return;
-                            }
+                    worker.drain_incoming();
+                    while let Some(msg) = worker.queue.pop_next() {
+                        worker.handle_msg(msg);
+                        worker.drain_incoming();
+                    }
+                    if worker.disconnected && worker.queue.is_empty() {
+                        unsafe {
+                            dist_center.removeObserver(&*(Retained::as_ptr(&info_observer) as *const AnyObject));
+                            ws_center.removeObserver(&*(Retained::as_ptr(&term_observer) as *const AnyObject));
                         }
+                        return;
                     }
 
                     worker.tick();
@@ -2608,14 +3096,14 @@ mod tests {
         start_confirmed(&mut sm, 1, ID_A, 180.0);
         assert!(sm.should_poll());
 
-        // First Stopped notification at natural end -> exactly one TrackEnded.
+        // First Stopped notification at natural end -> exactly one TrackEnded with path.
         let ev1 = sm.handle(SmInput::Notification(PlayerInfoNotification {
             state: MusicPlayerState::Stopped,
             persistent_id: Some(ID_A.into()),
             total_time_secs: Some(180.0),
             now_ms: 181_000,
         }));
-        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        assert_eq!(ev1, vec![SmEvent::TrackEnded(format!("apple:{ID_A}"))]);
         assert!(!sm.should_poll());
 
         // Second Stopped notification ~90 ms later -> ignored, never a second TrackEnded.
@@ -2669,7 +3157,7 @@ mod tests {
             total_time_secs: Some(200.0),
             now_ms: 10_000,
         }));
-        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        assert_eq!(ev1, vec![SmEvent::TrackEnded(format!("apple:{ID_A}"))]);
         let ev2 = sm.handle(SmInput::Notification(PlayerInfoNotification {
             state: MusicPlayerState::Stopped,
             persistent_id: Some(ID_A.into()),
@@ -2871,6 +3359,8 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, SmEvent::PlayFailed { .. })));
         assert!(!sm.should_poll());
         assert!(!sm.has_active());
+        // Detached keeps (path, pos) so pressing Play/Resume later can retry.
+        assert_eq!(sm.take_detached(), Some((format!("apple:{ID_A}"), 0.0)));
     }
 
     #[test]
@@ -2895,15 +3385,15 @@ mod tests {
             SmEvent::PlaybackError { path: Some(p), message }
                 if p == &format!("apple:{ID_A}") && message.contains("quit")
         ));
-        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded)));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded(_))));
         assert!(!sm.should_poll());
 
-        // Offline / startup stall timeout emits paused + clear message, no crash or loop.
+        // Offline / startup stall timeout emits paused + clear message, preserves detached, no crash or loop.
         sm.handle(SmInput::CmdPlay {
             gen: 2,
             path: format!("apple:{ID_B}"),
             persistent_id: ID_B.into(),
-            start_at: 0.0,
+            start_at: 25.0,
             duration: 180.0,
             now_ms: 10_000,
         });
@@ -2916,6 +3406,72 @@ mod tests {
                 if p == &format!("apple:{ID_B}") && message.contains("internet connection")
         ));
         assert!(!sm.should_poll());
+        assert_eq!(sm.take_detached(), Some((format!("apple:{ID_B}"), 25.0)));
+    }
+
+    #[test]
+    fn timeout_stop_guard_only_stops_our_song_or_empty_player() {
+        assert!(should_stop_music_on_timeout(ID_A, Some(ID_A), MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(ID_A, Some(&ID_A.to_lowercase()), MusicPlayerState::Paused));
+        assert!(should_stop_music_on_timeout(ID_A, None, MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Stopped));
+        // Never stop a different song the user started inside Music.app.
+        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Playing));
+        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Paused));
+    }
+
+    #[test]
+    fn start_seek_mute_arms_updates_and_always_restores_volume() {
+        let mut m = StartSeekMute::default();
+        assert!(!m.arm(1, 0.0, 0.8));
+        assert!(!m.is_muted());
+
+        assert!(m.arm(2, 42.5, 0.8));
+        assert!(m.is_muted());
+        // Volume change while muted updates the restore target without unmuting early.
+        assert!(m.update_volume(0.6));
+        assert_eq!(m.take_ready(1), None);
+        assert_eq!(m.take_ready(2), Some((42.5, 0.6)));
+        assert!(!m.is_muted());
+
+        // Cancel on failure / timeout / pause / stop always returns the volume to restore.
+        assert!(m.arm(3, 10.0, 0.75));
+        assert_eq!(m.cancel(), Some(0.75));
+        assert_eq!(m.cancel(), None);
+    }
+
+    #[test]
+    fn priority_queue_runs_transport_commands_before_bulk_reads() {
+        let mut q: PriorityQueue<&str> = PriorityQueue::default();
+        q.push("library", false);
+        q.push("playlists", false);
+        q.push("cover", false);
+        q.push("stop", true);
+        q.push("play", true);
+        q.push("favorites", false);
+
+        // Transport commands come out first in FIFO order, then bulk commands in FIFO order.
+        let mut order = Vec::new();
+        while let Some(item) = q.pop_next() {
+            order.push(item);
+        }
+        assert_eq!(order, vec!["stop", "play", "library", "playlists", "cover", "favorites"]);
+
+        // Verify Cmd::is_transport classification.
+        let (st_tx, _) = mpsc::channel();
+        assert!(!Cmd::Status(st_tx).is_transport());
+        assert!(Cmd::Pause { gen: 1 }.is_transport());
+        assert!(Cmd::Resume { gen: 1, volume: 1.0 }.is_transport());
+        assert!(Cmd::Stop { gen: 1, ack: None }.is_transport());
+        assert!(Cmd::Seek { gen: 1, secs: 5.0 }.is_transport());
+        assert!(Cmd::Volume { vol: 0.5 }.is_transport());
+        assert!(Cmd::Play {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            start_at: 0.0,
+            volume: 1.0,
+        }
+        .is_transport());
     }
 
     #[test]
@@ -3017,6 +3573,40 @@ mod tests {
         );
         assert!(validate_favorite_path("/music/song.flac").is_err());
         assert!(validate_favorite_path("apple:bad").is_err());
+    }
+
+    #[test]
+    fn extra_playlist_song_sets_extra_flag_and_omits_false_in_json() {
+        let row = RawAppleRow {
+            persistent_id: ID_A.into(),
+            title: Some("Catalogue Song".into()),
+            artist: Some("Artist".into()),
+            album_artist: None,
+            album: Some("Album".into()),
+            track_no: Some(1),
+            disc: None,
+            year: Some(2025),
+            genre: Some("Pop".into()),
+            secs: 185.0,
+            added: None,
+            media_kind: MEDIA_KIND_SONG,
+            location: None,
+        };
+        let lib_track = map_apple_row(row.clone(), None).unwrap();
+        assert!(!lib_track.extra);
+        let lib_json = serde_json::to_string(&lib_track).unwrap();
+        assert!(!lib_json.contains("\"extra\""));
+
+        let sub = u32::from_be_bytes(*b"kSub");
+        let extra_track = map_extra_playlist_song(row.clone(), sub).unwrap();
+        assert!(extra_track.extra);
+        let extra_json = serde_json::to_string(&extra_track).unwrap();
+        assert!(extra_json.contains("\"extra\":true"));
+
+        // Unplayable cloud statuses (e.g. NoLongerAvailable 'kRev') are excluded.
+        assert!(map_extra_playlist_song(row.clone(), CLOUD_STATUS_NO_LONGER_AVAILABLE).is_none());
+        assert!(map_extra_playlist_song(row.clone(), CLOUD_STATUS_REMOVED).is_none());
+        assert!(map_extra_playlist_song(row, CLOUD_STATUS_INELIGIBLE).is_none());
     }
 
     /// Live Music.app smoke test (never prints track/artist names, restores volume).
@@ -3130,13 +3720,13 @@ mod tests {
         // Restore original volume (1.0 = 100) and stop cleanly.
         handle.send(Cmd::Volume { vol: 1.0 });
         std::thread::sleep(Duration::from_millis(300));
-        handle.send(Cmd::Stop { gen: 2 });
+        handle.send(Cmd::Stop { gen: 2, ack: None });
         std::thread::sleep(Duration::from_millis(300));
 
         let evs = events.lock().unwrap();
         let ended_count = evs
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         let pos_count = evs
             .iter()
@@ -3306,7 +3896,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_before_next, 0);
 
@@ -3321,7 +3911,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_after_next, 0, "song change by Plinth must never emit TrackEnded");
         println!("step 6 (next -> Apple #2, 0 spurious TrackEnded): ok");
@@ -3338,7 +3928,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
                 .count();
             if ended > 0 {
                 break;
@@ -3351,13 +3941,13 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(total_ended, 1, "expected exactly 1 TrackEnded on natural end");
         println!("step 7 (natural end -> exactly 1 TrackEnded): ok");
 
         // 9. Advance queue to Local Track #2 (Apple already ended; ensure Apple stopped cleanly).
-        apple.send(Cmd::Stop { gen: 3 });
+        apple.send(Cmd::Stop { gen: 3, ack: None });
         let src2 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[1].path).unwrap()).unwrap();
         local_player.append(src2);
         local_player.play();
@@ -3369,7 +3959,7 @@ mod tests {
         // 10. Restore Music volume to 100 (1.0) and leave stopped.
         apple.send(Cmd::Volume { vol: 1.0 });
         std::thread::sleep(Duration::from_millis(300));
-        apple.send(Cmd::Stop { gen: 4 });
+        apple.send(Cmd::Stop { gen: 4, ack: None });
         std::thread::sleep(Duration::from_millis(200));
         println!("step 9 (volume restored to 100, stopped): ok");
     }
@@ -3512,7 +4102,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .any(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             {
                 break;
             }
@@ -3523,13 +4113,13 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded(_)))
             .count();
         assert_eq!(ended_1, 1, "expected exactly 1 TrackEnded at end of Apple #1");
         println!("apple #1 -> natural end (TrackEnded={}): ok", ended_1);
 
         // Queue item 2: Local synthetic WAV plays to natural end
-        apple.send(Cmd::Stop { gen: 2 });
+        apple.send(Cmd::Stop { gen: 2, ack: None });
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
         sink.log_on_drop(false);
         let local_player = rodio::Player::connect_new(sink.mixer());
@@ -3598,21 +4188,180 @@ mod tests {
             local_folder: None,
             reply: ptx,
         });
-        let (pls, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let (res, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
         let pl_ms = t_pl.elapsed().as_millis();
 
-        let smart_count = pls.iter().filter(|p| p.smart).count();
-        let matched_songs: usize = pls.iter().map(|p| p.tracks.len()).sum();
+        let smart_count = res.playlists.iter().filter(|p| p.smart).count();
+        let shown_entries: usize = res.playlists.iter().map(|p| p.tracks.len()).sum();
         println!(
-            "live_apple_playlists: library={} songs ({}ms), playlists={} (smart={}), matched_songs={}, unmatched_songs={}, playlists_time={}ms",
+            "live_apple_playlists: library={} songs ({}ms), playlists={} (smart={}), shown_entries={}, extra_songs={}, unplayable_unmatched={}, playlists_time={}ms",
             lib.len(),
             lib_ms,
-            pls.len(),
+            res.playlists.len(),
             smart_count,
-            matched_songs,
+            shown_entries,
+            res.songs.len(),
             unmatched,
             pl_ms
         );
-        assert!(pls.iter().all(|p| is_apple_playlist_id(&p.id) && !p.tracks.is_empty()));
+        assert!(res.playlists.iter().all(|p| is_apple_playlist_id(&p.id) && !p.tracks.is_empty()));
+        assert!(res.songs.iter().all(|t| t.extra && is_apple_path(&t.path)));
+    }
+
+    /// Live test for extra playlist song playback (5s play, seek, pause) AND cold-start lookup
+    /// after restart (without building the playlist index first), plus Apple->local stop-handoff
+    /// timing while a library reload runs. Never logs song/artist/playlist names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_extra_song_and_reload_handoff() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let apple = macos::spawn_with_emitter(move |ev| {
+            ev_clone.lock().unwrap().push((t0.elapsed().as_millis(), ev));
+        });
+
+        let (ltx, lrx) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: None,
+            reply: ltx,
+        });
+        let _lib = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+
+        let t_pl = Instant::now();
+        let (ptx, prx) = mpsc::channel();
+        apple.send(Cmd::Playlists {
+            local_folder: None,
+            reply: ptx,
+        });
+        let (res, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let pl_ms = t_pl.elapsed().as_millis();
+        let shown_entries: usize = res.playlists.iter().map(|p| p.tracks.len()).sum();
+        println!(
+            "playlists_load: {}ms, playlists={}, shown_entries={}, extra_songs={}, unplayable={}",
+            pl_ms,
+            res.playlists.len(),
+            shown_entries,
+            res.songs.len(),
+            unmatched
+        );
+
+        // Pick one playlist-only song (>= 30s) not in the library.
+        let extra = res
+            .songs
+            .iter()
+            .find(|t| t.secs >= 30.0)
+            .expect("expected at least one playlist-only song >= 30s");
+        let extra_path = extra.path.clone();
+
+        // Verify cover_art finds this playlist-only song.
+        let (ctx, crx) = mpsc::channel();
+        apple.send(Cmd::CoverArt {
+            path: extra_path.clone(),
+            reply: ctx,
+        });
+        let cov = crx.recv_timeout(Duration::from_secs(10)).unwrap();
+        println!(
+            "extra_song_cover_bytes={}",
+            cov.as_ref().map_or(0, Vec::len)
+        );
+
+        // Test cold-start playback on a fresh worker (simulating Plinth restart with empty index!)
+        // AND muted start_at seek (start_at = 15.0s -> restores volume to 0.25).
+        let cold_events: Arc<Mutex<Vec<SmEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let cold_clone = Arc::clone(&cold_events);
+        let cold_apple = macos::spawn_with_emitter(move |ev| {
+            cold_clone.lock().unwrap().push(ev);
+        });
+        cold_apple.send(Cmd::Play {
+            gen: 1,
+            path: extra_path.clone(),
+            start_at: 15.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_secs(5));
+        let pos_after_start = cold_events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        println!("cold_start_extra_song (5s, start_at=15.0s): pos={:.2}s", pos_after_start);
+        assert!(pos_after_start >= 14.0, "expected start_at seek near 15s, got {pos_after_start}");
+
+        // Seek to 25.0s, verify, then pause.
+        cold_apple.send(Cmd::Seek { gen: 1, secs: 25.0 });
+        std::thread::sleep(Duration::from_millis(700));
+        let pos_after_seek = cold_events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        println!("extra_song_seek (25.0s): pos={:.2}s", pos_after_seek);
+        assert!((pos_after_seek - 25.0).abs() < 3.0);
+
+        cold_apple.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(400));
+
+        // Review Fix 1 live test: while an Apple song plays, fire a library reload, then
+        // immediately request Apple -> local stop_and_wait and measure the handoff delay!
+        apple.send(Cmd::Play {
+            gen: 10,
+            path: extra_path,
+            start_at: 0.0,
+            volume: 0.20,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+
+        // Start a library reload on the same worker, then immediately switch to a local file.
+        let (rl_tx, rl_rx) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: None,
+            reply: rl_tx,
+        });
+        std::thread::sleep(Duration::from_millis(30));
+
+        let t_handoff = Instant::now();
+        let confirmed = apple.stop_and_wait(11, Duration::from_secs(2));
+        let stop_ms = t_handoff.elapsed().as_millis();
+        // Start synthetic local tone right after stop confirmation.
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
+        sink.log_on_drop(false);
+        let local_player = rodio::Player::connect_new(sink.mixer());
+        local_player.set_volume(0.15);
+        let samples: Vec<f32> = (0..22_050)
+            .map(|i| (i as f32 / 44_100.0 * 440.0 * std::f32::consts::TAU).sin() * 0.15)
+            .collect();
+        local_player.append(rodio::buffer::SamplesBuffer::new(
+            rodio::math::nz!(1),
+            rodio::math::nz!(44_100),
+            samples,
+        ));
+        local_player.play();
+        let local_start_ms = t_handoff.elapsed().as_millis();
+        println!(
+            "reload_handoff: stop_confirmed={}, stop_confirm_ms={}, local_start_ms={}",
+            confirmed, stop_ms, local_start_ms
+        );
+        assert!(confirmed, "Apple stop should confirm before timeout even during library reload");
+        assert!(stop_ms < 1500, "transport preemption should stop Music quickly, took {stop_ms}ms");
+
+        std::thread::sleep(Duration::from_millis(300));
+        local_player.clear();
+        // Wait for the library reload to finish cleanly too.
+        let _ = rl_rx.recv_timeout(Duration::from_secs(15));
     }
 }

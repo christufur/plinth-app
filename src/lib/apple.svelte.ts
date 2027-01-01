@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import { invoke } from "@tauri-apps/api/core";
-import { library, setAppleTracks, type Track } from "$lib/library.svelte";
+import { library, setAppleExtraTracks, setAppleTracks, type Track } from "$lib/library.svelte";
 import {
   APPLE_REFRESH_MS,
   isApplePath,
@@ -8,6 +8,7 @@ import {
   shouldRefreshOnFocus,
   updateFavoriteList,
   type ApplePlaylist,
+  type ApplePlaylistsResult,
   type AppleStatus,
   type AppleStatusState,
 } from "$lib/apple";
@@ -77,17 +78,23 @@ export async function loadApple(force = false): Promise<void> {
     setAppleTracks(tracks);
     apple.count = tracks.length;
     lastLoadedAt = Date.now();
-    // Fetch favourites and playlists after songs are already shown; errors leave songs in place.
-    invoke<string[]>("apple_favorites", { folder })
+    // Strict sequence: songs first, then favourites, then playlists (never blocking playback).
+    void invoke<string[]>("apple_favorites", { folder })
       .then((favs) => {
         if (apple.enabled && seq === loadSeq) apple.favorites = favs;
       })
-      .catch(() => {});
-    invoke<ApplePlaylist[]>("apple_playlists", { folder })
-      .then((pls) => {
-        if (apple.enabled && seq === loadSeq) apple.playlists = pls;
-      })
-      .catch(() => {});
+      .catch(() => {})
+      .then(() => {
+        if (!apple.enabled || seq !== loadSeq) return;
+        return invoke<ApplePlaylistsResult<Track>>("apple_playlists", { folder })
+          .then((res) => {
+            if (apple.enabled && seq === loadSeq) {
+              apple.playlists = res.playlists;
+              setAppleExtraTracks(res.songs);
+            }
+          })
+          .catch(() => {});
+      });
   } catch (e) {
     apple.error = String(e);
   } finally {
@@ -109,6 +116,7 @@ export async function toggleApple(): Promise<void> {
     apple.favorites = [];
     apple.playlists = [];
     lastLoadedAt = 0;
+    setAppleExtraTracks([]);
     setAppleTracks([]);
     await refreshStatus();
   }

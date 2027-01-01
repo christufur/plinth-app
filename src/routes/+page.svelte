@@ -80,10 +80,12 @@
     }
   }
 
+  // library songs only (playlist-only extras are kept in library.tracks for by-path lookup)
+  let libTracks = $derived(inSource(library.tracks, "all"));
   // the switch shows only with songs of both kinds; without it a saved choice must not hide anything
-  let sources = $derived(library.tracks.some((t) => isApple(t.path)) && library.tracks.some((t) => !isApple(t.path)));
+  let sources = $derived(libTracks.some((t) => isApple(t.path)) && libTracks.some((t) => !isApple(t.path)));
   let source = $derived(sources ? shell.source : "all");
-  let tracks = $derived(inSource(library.tracks, source));
+  let tracks = $derived(inSource(libTracks, source));
 
   let artists = $derived(group(tracks, artistOf));
   let genres = $derived(group(tracks, genreOf));
@@ -96,7 +98,7 @@
   // a pin or the player can open what the chosen source hides: then the whole of it shows
   function selected() {
     const own = inSel(tracks);
-    return own.length ? own : inSel(library.tracks);
+    return own.length ? own : inSel(libTracks);
   }
   let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? selected() : tracks);
   let artistAlbums = $derived(
@@ -121,7 +123,7 @@
   });
   // a smart playlist has no stored tracks: its rules run over the library each time it is shown
   const tracksOf = (p: Playlist) =>
-    p.rules ? smartTracks(p.rules, library.tracks, favorites(), undefined, history.stats) : p.tracks.map((path) => byPath.get(path) ?? missing(path));
+    p.rules ? smartTracks(p.rules, libTracks, favorites(), undefined, history.stats) : p.tracks.map((path) => byPath.get(path) ?? missing(path));
   const totalSecs = (ts: Track[]) => ts.reduce((s, t) => s + t.secs, 0);
   // totals read as durations once they pass an hour: "30:55" for a short one, "2 h 10 min" for a library
   const long = (secs: number) => {
@@ -169,10 +171,10 @@
   // pins whose target is in the library now; the others stay saved
   let pinned = $derived.by(() => {
     // pins are not filtered by source
-    const all = tracks === library.tracks;
-    const albums = new Map((all ? libraryAlbums : buildAlbums(group(library.tracks, albumKey))).map((a) => [a.key, a]));
-    const byArtist = new Map(all ? artists : group(library.tracks, artistOf));
-    const byGenre = new Map(all ? genres : group(library.tracks, genreOf));
+    const all = tracks === libTracks;
+    const albums = new Map((all ? libraryAlbums : buildAlbums(group(libTracks, albumKey))).map((a) => [a.key, a]));
+    const byArtist = new Map(all ? artists : group(libTracks, artistOf));
+    const byGenre = new Map(all ? genres : group(libTracks, genreOf));
     const items: (PinItem & { pin: Pin; paths: () => string[] })[] = [];
     for (const pin of pins.list) {
       const paths = (ts: Track[]) => () => ts.map((t) => t.path);
@@ -389,7 +391,7 @@
         {/key}
       {:else if view === "discover" && !query}
         <Discover
-          tracks={library.tracks}
+          tracks={libTracks}
           onplay={(t) => playAll([t])}
           onopen={(kind, t) => openFromPlayer(t, kind === "album" ? "albums" : "artists")}
         />

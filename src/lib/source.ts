@@ -14,6 +14,14 @@ export const fromOtherEngine = (path: string, now: string | null) => now !== nul
 export const endedLate = (path: string | null, now: string | null, heard: string | null) =>
   path !== null && path !== now && path !== heard;
 
-/** The tracks of one source. Returns the same list for "all", so nothing that depends on it runs again. */
-export const inSource = (tracks: Track[], source: Source) =>
-  source === "all" ? tracks : tracks.filter((t) => isApple(t.path) === (source === "apple"));
+/**
+ * The library tracks of one source, excluding playlist-only (`extra: true`) songs.
+ * Returns the exact same array reference for `"all"` when there are no extra songs, so downstream
+ * derivations do not re-run unnecessarily.
+ */
+export const inSource = (tracks: Track[], source: Source): Track[] => {
+  if (source === "all") {
+    return tracks.some((t) => t.extra) ? tracks.filter((t) => !t.extra) : tracks;
+  }
+  return tracks.filter((t) => !t.extra && isApple(t.path) === (source === "apple"));
+};

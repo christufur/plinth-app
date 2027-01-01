@@ -1,5 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
+import { entry, rank } from "./find";
 import {
   APPLE_REFRESH_MS,
   buildAllPlaylists,
@@ -67,6 +68,52 @@ describe("apple helpers", () => {
 
     // Empty apple list leaves local list untouched.
     expect(mergeTracks(local, [])).toEqual(local);
+  });
+
+  test("mergeTracks promotes an extra playlist song to library without duplicating it", () => {
+    const extraSong = makeTrack({
+      path: "apple:FEDCBA9876543210",
+      title: "Catalogue",
+      artist: "Artist",
+      extra: true,
+    });
+    const libSong = makeTrack({
+      path: "apple:FEDCBA9876543210",
+      title: "Catalogue",
+      artist: "Artist",
+    });
+
+    const before = mergeTracks([], [], [extraSong]);
+    expect(before).toHaveLength(1);
+    expect(before[0].extra).toBe(true);
+
+    // Once added to the user's Apple library, it loses `extra` and never appears twice.
+    const after = mergeTracks([], [libSong], [extraSong]);
+    expect(after).toHaveLength(1);
+    expect(after[0].extra).toBeUndefined();
+  });
+
+  test("quick search ranks playlist-only extra songs after library songs of the same score", () => {
+    const extraSong = makeTrack({
+      path: "apple:1111222233334444",
+      title: "Midnight",
+      artist: "Band",
+      extra: true,
+    });
+    const libSong = makeTrack({
+      path: "/music/midnight.flac",
+      title: "Midnight",
+      artist: "Other",
+    });
+    const plays = new Map<string, number>([[extraSong.path, 50]]);
+    const tieBreak = (t: Track) => (t.extra ? -1_000_000 + (plays.get(t.path) ?? 0) : plays.get(t.path) ?? 0);
+    const hits = rank(
+      [entry(extraSong, extraSong.title, extraSong.artist), entry(libSong, libSong.title, libSong.artist)],
+      "midnight",
+      5,
+      tieBreak,
+    );
+    expect(hits.map((h) => h.item.path)).toEqual([libSong.path, extraSong.path]);
   });
 
   test("error states (permission refused / Music closed) leave local tracks intact", () => {

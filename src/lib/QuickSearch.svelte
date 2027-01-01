@@ -2,11 +2,13 @@
   import { albumKey, artistOf, group, library, type Track } from "$lib/library.svelte";
   import { buildAlbums, type AlbumItem } from "$lib/albums";
   import { entry, rank, type Entry } from "$lib/find";
+  import { inSource, isApple } from "$lib/source";
 
   export const quick = $state({ open: false });
 
   type Index = {
     tracks: Track[];
+    allTracks: Track[];
     songs: Entry<Track>[];
     albums: Entry<AlbumItem<Track>>[];
     artists: Entry<[string, Track[]]>[];
@@ -16,16 +18,23 @@
   let cache: Index | undefined;
 
   // normalising 50k songs is too slow for a key press, so it happens once per library change,
-  // which always brings a new array
-  function indexOf(tracks: Track[]): Index {
-    if (cache?.tracks === tracks) return cache;
+  // which always brings a new array. Playlist-only (`extra`) songs are searchable as songs (after
+  // library songs of the same rank) unless filtered strictly to local files, and never build
+  // library albums or artists.
+  function indexOf(tracks: Track[], allTracks: Track[]): Index {
+    if (cache?.tracks === tracks && cache.allTracks === allTracks) return cache;
     const albums = buildAlbums(group(tracks, albumKey));
+    const filesOnly =
+      tracks.length > 0 && tracks.every((t) => !isApple(t.path)) && allTracks.some((t) => !t.extra && isApple(t.path));
+    const extras = filesOnly ? [] : allTracks.filter((t) => t.extra);
+    const searchableSongs = extras.length ? [...tracks, ...extras] : tracks;
     return (cache = {
       tracks,
-      songs: tracks.map((t) => entry(t, t.title, t.artist ?? t.album_artist, t.album)),
+      allTracks,
+      songs: searchableSongs.map((t) => entry(t, t.title, t.artist ?? t.album_artist, t.album)),
       albums: albums.map((a) => entry(a, a.title, a.artist)),
       artists: group(tracks, artistOf).map((a) => entry(a, a[0])),
-      byPath: new Map(tracks.map((t) => [t.path, t])),
+      byPath: new Map(allTracks.map((t) => [t.path, t])),
       albumByKey: new Map(albums.map((a) => [a.key, a])),
     });
   }
@@ -77,9 +86,9 @@
     | { kind: "playlist"; id: string; list: Playlist }
     | { kind: "command"; id: string; command: Command };
 
-  const index = $derived(indexOf(tracks));
+  const index = $derived(indexOf(tracks, library.tracks));
   // playlists and the play history are not filtered by source
-  const byPath = $derived(tracks === library.tracks ? index.byPath : new Map(library.tracks.map((t) => [t.path, t])));
+  const byPath = $derived(index.byPath);
 
   const commands = $derived.by(() => {
     const c = (id: string, label: string, run: () => void, key?: string, words?: string): Command => ({ id, label, run, key, words });
@@ -124,6 +133,8 @@
   const commandRow = (command: Command): Row => ({ kind: "command", id: `command:${command.id}`, command });
 
   const playsOf = (t: Track) => history.stats.counts.get(t.path) ?? 0;
+  // playlist-only songs rank after library songs of the same search score
+  const songTieBreak = (t: Track) => (t.extra ? -1_000_000 + playsOf(t) : playsOf(t));
   const totalPlays = (ts: Track[]) => ts.reduce((n, t) => n + playsOf(t), 0);
 
   let query = $state("");
@@ -151,7 +162,7 @@
 
   function results(): [string, Row[]][] {
     // one over the limit, so the group stays full after the best match leaves it
-    const songs = rank(index.songs, query, 7, playsOf);
+    const songs = rank(index.songs, query, 7, songTieBreak);
     const albums = rank(index.albums, query, 5, (a) => totalPlays(a.tracks));
     const artists = rank(index.artists, query, 4, (a) => totalPlays(a[1]));
     const lists = rank(allPlaylists().filter((p) => p.id !== FAVORITES).map((p) => entry(p, p.name)), query, 4);
@@ -196,7 +207,7 @@
     if (row.kind === "command") return [];
     const p = row.list;
     return p.rules
-      ? smartTracks(p.rules, library.tracks, favorites(), undefined, history.stats)
+      ? smartTracks(p.rules, inSource(library.tracks, "all"), favorites(), undefined, history.stats)
       : p.tracks.flatMap((path) => byPath.get(path) ?? []);
   }
 
@@ -215,7 +226,9 @@
     else {
       // the song plays in its album, so the music goes on after it
       const key = albumKey(row.track);
-      const paths = (index.albumByKey.get(key ?? "")?.tracks ?? [row.track]).map((t) => t.path);
+      const paths = (row.track.extra ? [row.track] : index.albumByKey.get(key ?? "")?.tracks ?? [row.track]).map(
+        (t) => t.path,
+      );
       close(() => void play(row.track.path, paths));
     }
   }
