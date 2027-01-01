@@ -119,14 +119,16 @@ fn band_db(samples: &[f32; FFT], rate: u32) -> [f32; BANDS] {
 /// 3 dB a second, so a low volume still fills it.
 struct Gain(f32);
 
+const GATE_DB: f32 = -90.0;
+
 impl Gain {
     fn levels(&mut self, db: [f32; BANDS]) -> [u8; BANDS] {
         let peak = db.iter().copied().fold(f32::MIN, f32::max);
-        // noise in silence stays dark instead of being turned up
-        if peak < -72.0 {
+        // silence stays dark. The gate is very low: a tap gets the sound after Music's volume
+        if peak < GATE_DB {
             return [0; BANDS];
         }
-        self.0 = peak.max(self.0 - 0.1).max(-60.0);
+        self.0 = peak.max(self.0 - 0.1);
         db.map(|d| (((d - self.0) / 48.0 + 1.0).clamp(0.0, 1.0) * 255.0) as u8)
     }
 }
@@ -235,7 +237,7 @@ fn refresh_tap() {
 
 /// The worker: lives while a window wants levels.
 fn run(app: AppHandle) {
-    let mut gain = Gain(-60.0);
+    let mut gain = Gain(GATE_DB);
     let mut samples = [0.0; FFT];
     let long_ago = Instant::now().checked_sub(PAUSE_KEEP).unwrap_or_else(Instant::now);
     let (mut was_apple, mut seen) = (false, 0);
@@ -567,8 +569,9 @@ mod tests {
     #[test]
     fn one_kilohertz_lands_in_its_band_even_when_quiet() {
         // 40 * 400^(17/32) = 966 Hz to 40 * 400^(18/32) = 1164 Hz
-        for amp in [1.0, 0.005] {
-            let levels = Gain(-60.0).levels(band_db(&sine(1000.0, amp), 48_000));
+        // 0.0001 is -80 dB, a low Music volume as the tap hears it
+        for amp in [1.0, 0.005, 0.000_1] {
+            let levels = Gain(GATE_DB).levels(band_db(&sine(1000.0, amp), 48_000));
             assert_eq!(loudest(&levels), 17, "amp {amp}");
             assert_eq!(levels[17], 255, "the gain fills the picture at amp {amp}");
             assert_eq!((levels[2], levels[30]), (0, 0));
@@ -577,8 +580,8 @@ mod tests {
 
     #[test]
     fn silence_and_faint_noise_give_zeros() {
-        for amp in [0.0, 0.000_05] {
-            assert_eq!(Gain(-60.0).levels(band_db(&sine(1000.0, amp), 48_000)), [0; BANDS]);
+        for amp in [0.0, 0.000_01] {
+            assert_eq!(Gain(GATE_DB).levels(band_db(&sine(1000.0, amp), 48_000)), [0; BANDS]);
         }
     }
 
