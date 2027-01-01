@@ -6,26 +6,33 @@
 
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { player, play, fmt } from "$lib/player.svelte";
+  import { player, play, toggle, fmt } from "$lib/player.svelte";
   import { artistOf, library, sortBy, type Track } from "$lib/library.svelte";
   import { buildTrackEntries } from "$lib/albums";
   import { formatRelativeTime } from "$lib/history";
   import { history, lastPlayedOf, playCountOf } from "$lib/history.svelte";
-  import { favorites } from "$lib/playlists.svelte";
+  import { favorites, toggleFavorite } from "$lib/playlists.svelte";
   import { isApple } from "$lib/source";
   import { hasBothSources } from "$lib/sourceMark";
   import { reorder } from "$lib/reorder";
   import { stepSel, type StepKey } from "$lib/selection";
+  import Cover from "$lib/Cover.svelte";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
+  import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FileMusic from "@lucide/svelte/icons/file-music";
   import Heart from "@lucide/svelte/icons/heart";
+  import Pause from "@lucide/svelte/icons/pause";
+  import Play from "@lucide/svelte/icons/play";
 
   let {
     tracks,
     empty = "No songs.",
+    emptyTitle,
+    emptyHint,
+    emptyAction,
     onmenu,
     onmove,
     albumView = false,
@@ -37,10 +44,13 @@
     // which list this is, so each keeps its own selected row
     listKey: string;
     empty?: string;
+    emptyTitle?: string;
+    emptyHint?: string;
+    emptyAction?: { label: string; onclick: () => void };
     onmenu?: (t: Track, index: number) => void;
     // set = playlist: ≡ handles, row numbers
     onmove?: (from: number, to: number) => void;
-    // set = single album: tag track numbers, no artist/album columns (both are in the title)
+    // set = single album: tag track numbers, no covers, no artist/album columns (both are in the title)
     albumView?: boolean;
     // Recents: when the song was last played
     showPlayed?: boolean;
@@ -57,7 +67,7 @@
     sort: (t: Track) => string | number | null;
     text: (t: Track) => string | number;
     num?: boolean;
-    // the title column keeps the full ink
+    // the title column keeps the full ink and leads with the 36px cover outside album pages
     id?: boolean;
     // artist column carries the local-file mark when both sources exist
     isArtist?: boolean;
@@ -72,7 +82,7 @@
     const cols: Column[] = [
       { label: "Title", sort: (t) => t.title, text: (t) => t.title, id: true, inAlbum: true },
       { label: "Artist", sort: (t) => t.artist ?? artistOf(t), text: (t) => t.artist ?? artistOf(t), isArtist: true },
-      { label: "Album", sort: (t) => t.album, text: (t) => t.album ?? "—", hide: "album" },
+      { label: "Album", sort: (t) => t.album, text: (t) => t.album ?? "", hide: "album" },
       {
         label: "Plays",
         sort: (t) => playCountOf(t.path),
@@ -92,7 +102,7 @@
       });
     }
     cols.push(
-      { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "—", num: true, inAlbum: true },
+      { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "", num: true, inAlbum: true },
       { label: "Time", sort: (t) => t.secs || null, text: (t) => (t.secs ? fmt(t.secs) : "—"), num: true, inAlbum: true },
     );
     return cols;
@@ -106,14 +116,23 @@
     if (hideAlbum && !albumView) cols = cols.filter((c) => c.hide !== "album");
     return cols;
   });
-  const tableCols = $derived.by(() => {
-    // narrow slot between metadata and numbers holds the favourite heart when set
-    if (albumView) return hidePlays ? "2.25rem 1fr 1.5rem 4rem 4rem" : "2.25rem 1fr 1.5rem 3.5rem 4rem 4rem";
-    const album = hideAlbum ? "" : " 1.4fr";
-    const plays = hidePlays ? "" : " 3.5rem";
-    const played = showPlayed ? " 6.25rem" : "";
-    return `2.25rem 3fr 2fr${album} 1.5rem${plays}${played} 4rem 4rem`;
+  const trailingWidths = $derived.by(() => {
+    const out: string[] = [];
+    if (!hidePlays) out.push("3.5rem");
+    if (showPlayed) out.push("6.25rem");
+    out.push("4rem", "4rem");
+    if (onmenu) out.push("2rem");
+    return out;
   });
+  const tableCols = $derived.by(() => {
+    const trail = trailingWidths.join(" ");
+    if (albumView) return `2.25rem 1fr 2rem ${trail}`;
+    const album = hideAlbum ? "" : " 1.4fr";
+    return `2.25rem 3fr 2fr${album} 2rem ${trail}`;
+  });
+  // aligns the sibling heart button directly over the fav-col grid track without nesting interactive controls
+  const favRight = $derived(`calc(12px + ${trailingWidths.join(" + ")} + ${trailingWidths.length * 8}px)`);
+
   let sort = $state<{ col: string; dir: "asc" | "desc" } | null>(null);
   // first click ascending, second descending, third back to the list's own order.
   // keyed by label, not index: the album view drops columns, so an index would point at a different
@@ -155,7 +174,7 @@
   // rows kept above and below the screen, so a fast scroll never shows a gap
   const EXTRA = 30;
   let scroller: HTMLElement | null = null;
-  let view = $state({ top: 0, height: 1000, offset: 0, row: 44 });
+  let view = $state({ top: 0, height: 1000, offset: 0, row: 48 });
   function measure() {
     if (!rows || !scroller) return;
     const wrapW = wrap?.clientWidth ?? scroller.clientWidth;
@@ -165,7 +184,8 @@
     }
     const box = scroller.getBoundingClientRect();
     const probeH = probe?.getBoundingClientRect().height ?? 0;
-    const rowH = probeH > 0 ? probeH : rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || 44;
+    const fallbackH = albumView ? 36 : 48;
+    const rowH = probeH > 0 ? probeH : rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || fallbackH;
     view = {
       top: scroller.scrollTop,
       height: scroller.clientHeight,
@@ -211,6 +231,7 @@
 
   $effect(() => {
     void entries.length;
+    void albumView;
     tick().then(measure);
   });
 
@@ -249,8 +270,8 @@
 
 <svelte:window onkeydown={onkey} />
 
-<div class="table-wrap" bind:this={wrap}>
-  <!-- invisible probe sized to --table-row-h so theme/density changes fire ResizeObserver -->
+<div class="table-wrap" class:album={albumView} bind:this={wrap}>
+  <!-- invisible probe sized to --table-row-h so theme/density/albumView changes fire ResizeObserver -->
   <div class="row-probe" aria-hidden="true" bind:this={probe}></div>
   <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
     <span class="num index-col">#</span>
@@ -266,7 +287,7 @@
         </span>
       {/if}
     {/each}
-    <span class="fav-col" aria-hidden="true"></span>
+    <span class="fav-slot" aria-hidden="true"></span>
     {#each numCols as col (col.label)}
       {#if onmove}
         <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.label}</span>
@@ -279,6 +300,9 @@
         </span>
       {/if}
     {/each}
+    {#if onmenu}
+      <span class="menu-slot" aria-hidden="true"></span>
+    {/if}
   </div>
   <!-- keyed by index on playlists: a playlist can hold the same path twice -->
   <div
@@ -297,7 +321,21 @@
       {:else}
         {@const t = entry.track}
         {@const i = entry.index}
-        <div class="item" role="presentation" data-item={i}>
+        {@const isCurrent = t.path === player.track}
+        {@const isPlaying = isCurrent && player.state === "playing"}
+        {@const isFav = favs.has(t.path)}
+        <div
+          class="item"
+          role="presentation"
+          data-item={i}
+          oncontextmenu={(e) => {
+            menued = true;
+            pick(i);
+            if (!onmenu) return;
+            e.preventDefault();
+            onmenu(t, i);
+          }}
+        >
           {#if onmove}
             <button type="button" class="handle" aria-label="Move {t.title} (Alt+Up/Down)" use:reorder={{ index: i, count: tracks.length, onmove }}
               ><GripVertical size={16} /></button
@@ -306,8 +344,7 @@
           <button
             type="button"
             class="row"
-            class:even={i % 2 === 1}
-            class:active={t.path === player.track}
+            class:active={isCurrent}
             class:sel={i === selIdx}
             class:played={showPlayed}
             class:album={albumView}
@@ -319,23 +356,38 @@
             onclick={() => {
               if (menued) return;
               pick(i);
-              play(t.path, paths, i);
-            }}
-            oncontextmenu={(e) => {
-              menued = true;
-              pick(i);
-              if (!onmenu) return;
-              e.preventDefault();
-              onmenu(t, i);
+              if (isCurrent && (player.state === "playing" || player.state === "paused")) {
+                toggle();
+              } else {
+                play(t.path, paths, i);
+              }
             }}
           >
             <span class="num index-col">
-              {#if player.state === "playing" && t.path === player.track}<AudioLines size={14} aria-label="Playing" />{:else}{albumView
-                  ? (t.track_no ?? i + 1)
-                  : i + 1}{/if}
+              <span class="idx-rest">
+                {#if isPlaying}
+                  <AudioLines size={14} aria-label="Playing" />
+                {:else}
+                  {albumView ? (t.track_no ?? i + 1) : i + 1}
+                {/if}
+              </span>
+              <span class="idx-hover" aria-hidden="true">
+                {#if isPlaying}
+                  <Pause size={14} fill="currentColor" />
+                {:else}
+                  <Play size={13} fill="currentColor" />
+                {/if}
+              </span>
             </span>
             {#each textCols as col (col.label)}
-              {#if col.isArtist && showFileMark && !isApple(t.path)}
+              {#if col.id && !albumView}
+                <span class="cell title-cell">
+                  <span class="row-cover">
+                    <Cover path={t.path} iconSize={16} />
+                  </span>
+                  <span class="cell-text id">{col.text(t)}</span>
+                </span>
+              {:else if col.isArtist && showFileMark && !isApple(t.path)}
                 <span class="cell artist-cell">
                   <span class="file-mark" title="From your files">
                     <FileMusic size={12} aria-hidden="true" />
@@ -346,20 +398,56 @@
                 <span class="cell" class:id={col.id} class:album={col.hide === "album"}>{col.text(t)}</span>
               {/if}
             {/each}
-            <span class="fav-col" aria-hidden="true">
-              {#if favs.has(t.path)}
-                <Heart size={14} />
-              {/if}
-            </span>
+            <span class="fav-slot" aria-hidden="true"></span>
             {#each numCols as col (col.label)}
               <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.text(t)}</span>
             {/each}
+            {#if onmenu}
+              <span class="menu-slot" aria-hidden="true"></span>
+            {/if}
           </button>
+          <button
+            type="button"
+            class="row-action fav-btn"
+            class:is-fav={isFav}
+            tabindex="-1"
+            style:right={favRight}
+            aria-label={isFav ? `Remove ${t.title} from Favorites` : `Add ${t.title} to Favorites`}
+            aria-pressed={isFav}
+            data-fav
+            onclick={() => toggleFavorite(t.path)}
+          >
+            <Heart size={14} fill={isFav ? "currentColor" : "none"} aria-hidden="true" />
+          </button>
+          {#if onmenu}
+            <button
+              type="button"
+              class="row-action menu-btn"
+              tabindex="-1"
+              aria-label="More actions for {t.title}"
+              onclick={() => {
+                pick(i);
+                onmenu(t, i);
+              }}
+            >
+              <Ellipsis size={15} aria-hidden="true" />
+            </button>
+          {/if}
         </div>
       {/if}
     {/each}
     {#if !shown.length}
-      <p class="empty">{empty}</p>
+      {#if emptyTitle}
+        <div class="empty-state">
+          <p class="empty-title">{emptyTitle}</p>
+          {#if emptyHint}<p class="empty-hint">{emptyHint}</p>{/if}
+          {#if emptyAction}
+            <button type="button" class="btn empty-cta" onclick={emptyAction.onclick}>{emptyAction.label}</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="empty">{empty}</p>
+      {/if}
     {/if}
   </div>
 </div>
@@ -367,8 +455,13 @@
 <style>
   .table-wrap {
     position: relative;
-    /* 44 px in the default density (--row-h: 36px) while scaling down in compact themes (obsidian: 28px -> 36px) */
-    --table-row-h: calc(var(--row-h) + 8px);
+    /* 48 px with cover in default density (--row-h: 36px); compact themes scale down proportionally */
+    --table-row-h: calc(var(--row-h) + 12px);
+    --row-cover: min(36px, calc(var(--table-row-h) - 8px));
+  }
+  .table-wrap.album {
+    /* 36 px without cover in default density */
+    --table-row-h: var(--row-h);
   }
   .row-probe {
     position: absolute;
@@ -377,30 +470,79 @@
     pointer-events: none;
     visibility: hidden;
   }
+  .head {
+    padding: 0 12px 4px 12px;
+    font-family: var(--font);
+    border-bottom: none;
+  }
   .items .row {
+    flex: 1;
+    min-width: 0;
     height: var(--table-row-h);
     min-height: var(--table-row-h);
-    padding: 0 14px 0 12px;
+    padding: 0 12px;
   }
-  .head {
-    padding: 0 14px 4px 12px;
+  .items .row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  /* table numbers use the body font with tabular digits, weight 400 */
+  .table-wrap .num {
+    font-family: var(--font);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
   }
   .index-col {
-    text-align: left;
+    display: grid;
+    align-items: center;
+    justify-items: center;
+    text-align: center;
   }
-  .items .row.even {
-    background: color-mix(in srgb, var(--text) 3.5%, transparent);
+  .idx-rest,
+  .idx-hover {
+    grid-area: 1 / 1;
+    display: grid;
+    place-items: center;
+    transition: opacity 150ms ease-out;
   }
-  .items .row:hover {
+  .idx-hover {
+    opacity: 0;
+    color: var(--text);
+  }
+  .items .row.active .idx-hover {
+    color: var(--accent);
+  }
+  .item:hover .idx-rest,
+  .item:focus-within .idx-rest {
+    opacity: 0;
+  }
+  .item:hover .idx-hover,
+  .item:focus-within .idx-hover {
+    opacity: 1;
+  }
+  .item:hover > .row {
     background: var(--surface);
   }
-  .items .row.active {
+  .items .row.active,
+  .item:hover > .row.active {
     background: var(--accent-tint);
+  }
+  .title-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .row-cover {
+    width: var(--row-cover);
+    height: var(--row-cover);
+    flex: none;
+    --cover-radius: var(--radius-small);
   }
   .artist-cell {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
   .cell-text {
@@ -415,10 +557,10 @@
     flex: none;
     color: var(--faint);
   }
-  .fav-col {
-    display: grid;
-    place-items: center;
-    color: var(--faint);
+  .fav-slot,
+  .menu-slot {
+    width: 2rem;
+    flex: none;
   }
   .sort {
     all: unset;
@@ -426,6 +568,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    font-family: var(--font);
     cursor: pointer;
   }
   /* the arrow hangs right of every label, so no label moves when a column is sorted */
@@ -438,34 +581,38 @@
   }
   .sort:focus-visible {
     outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .disc-head {
     display: flex;
     align-items: flex-end;
     box-sizing: border-box;
     height: var(--table-row-h);
-    padding: 0 14px 6px 12px;
-    border-bottom: 1px solid var(--rule);
-    font-family: var(--font-num);
+    padding: 0 12px 6px 12px;
+    font-family: var(--font);
+    font-variant-numeric: tabular-nums;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--faint);
   }
-  /* the keyboard's row: a lifted plate, so it reads apart from the hover tint */
+  /* the keyboard's row: a lifted plate with a border, so it reads apart from hover without colour alone */
   .items .row.sel,
-  .items .row.sel:hover {
+  .item:hover > .row.sel {
     background: var(--raised);
     box-shadow: inset 0 0 0 1px var(--control);
   }
   /* selected and playing at once: accent tint with an accent ring */
-  .items .row.sel.active {
+  .items .row.sel.active,
+  .item:hover > .row.sel.active {
     background: var(--accent-tint);
     box-shadow: inset 0 0 0 1px var(--accent);
   }
   .item {
+    position: relative;
     display: flex;
+    align-items: center;
   }
   .handle {
     all: unset;
@@ -473,13 +620,126 @@
     display: grid;
     place-items: center;
     width: 1.5rem;
+    height: var(--table-row-h);
     color: var(--faint);
     cursor: grab;
+    opacity: 0;
+    transition: opacity 150ms ease-out;
     /* keep pointer drags from scrolling the list */
     touch-action: none;
     user-select: none;
   }
+  .item:hover .handle,
+  .item:focus-within .handle,
+  .handle:active,
+  .handle:focus-visible {
+    opacity: 1;
+  }
+  .handle:hover {
+    color: var(--text);
+  }
+  .handle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: var(--radius-small);
+  }
   .handles {
     padding-left: calc(1.5rem + 12px);
+  }
+  .row-action {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+  .menu-btn {
+    right: 12px;
+  }
+  .fav-btn.is-fav {
+    opacity: 1;
+    color: var(--accent);
+  }
+  .item:hover .row-action,
+  .item:focus-within .row-action {
+    opacity: 1;
+  }
+  .row-action:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 8%, transparent);
+  }
+  .fav-btn.is-fav:hover {
+    color: var(--accent);
+  }
+  .row-action:active {
+    transform: translateY(-50%) scale(0.97);
+  }
+  .row-action:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 24px 12px;
+  }
+  .empty-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .empty-hint {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .empty-cta {
+    margin-top: 4px;
+    height: 36px;
+    transition: transform 150ms ease-out, opacity 150ms ease-out;
+  }
+  .empty-cta:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  @media (hover: none) {
+    .handle,
+    .row-action {
+      opacity: 1;
+    }
+    .item:hover .idx-rest {
+      opacity: 1;
+    }
+    .item:hover .idx-hover {
+      opacity: 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .idx-rest,
+    .idx-hover,
+    .handle,
+    .row-action,
+    .empty-cta {
+      transition: none;
+    }
+    .row-action:active {
+      transform: translateY(-50%);
+    }
+    .empty-cta:active:not(:disabled) {
+      transform: none;
+    }
   }
 </style>
