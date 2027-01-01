@@ -84,6 +84,14 @@ export async function load() {
 // Rust rescans when a folder changes on disk; the player works off paths, so swapping is enough.
 listen<Scanned>("library_changed", (e) => take(e.payload));
 
+// a disk plugged back in has no watcher: look again when the user comes back to the window
+let retrying = false;
+window.addEventListener("focus", () => {
+  if (!library.missing.length || retrying) return;
+  retrying = true;
+  void load().finally(() => (retrying = false));
+});
+
 function setFolders(folders: string[]) {
   library.folders = folders;
   localStorage.setItem("folders", JSON.stringify(folders));

@@ -602,15 +602,24 @@ fn track_for_lookup(
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a", "aif", "aiff"];
 
 /// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
-/// skipped.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+/// skipped. So is what a link reaches inside `others`, the other chosen folders (canonical):
+/// their own walk lists it. `linked` says a link led to `dir`.
+fn walk(dir: &Path, others: &[PathBuf], linked: bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            walk(&path, out);
+        let link = entry.file_type().is_ok_and(|t| t.is_symlink());
+        let is_dir = path.is_dir();
+        if (link || (linked && is_dir))
+            && !others.is_empty()
+            && std::fs::canonicalize(&path).is_ok_and(|real| others.iter().any(|o| real.starts_with(o)))
+        {
+            continue;
+        }
+        if is_dir {
+            walk(&path, others, linked || link, out);
         } else if is_audio(&path) {
             out.push(path);
         }
@@ -804,7 +813,9 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
     let mut gone = Vec::new();
     for r in roots {
         if r.is_dir() {
-            walk(r, &mut files);
+            let others: Vec<PathBuf> =
+                roots.iter().filter(|o| *o != r).filter_map(|o| std::fs::canonicalize(o).ok()).collect();
+            walk(r, &others, false, &mut files);
         } else {
             gone.push(r);
         }
@@ -1444,40 +1455,16 @@ async fn apple_status(a: State<'_, Audio>) -> Result<apple::AppleStatus, String>
     Ok(a.apple.status().await)
 }
 
-/// `apple.rs` takes one folder per read, so Apple is read once per library folder (once with none).
-fn apple_reads(folders: Vec<String>) -> Vec<Option<PathBuf>> {
-    let mut out: Vec<_> = folders.into_iter().filter(|s| !s.is_empty()).map(|s| Some(PathBuf::from(s))).collect();
-    if out.is_empty() {
-        out.push(None);
-    }
-    out
-}
-
-/// Takes into `into` the local file paths another folder's read found for the same playlists.
-/// Both reads list the same songs in the same order; only `apple:` against file path differs.
-fn merge_local_paths(into: &mut [apple::ApplePlaylist], other: Vec<apple::ApplePlaylist>) {
-    for o in other {
-        if let Some(p) = into.iter_mut().find(|p| p.id == o.id && p.tracks.len() == o.tracks.len()) {
-            for (a, b) in p.tracks.iter_mut().zip(o.tracks) {
-                if apple::is_apple_path(a) && !apple::is_apple_path(&b) {
-                    *a = b;
-                }
-            }
-        }
-    }
+/// The frontend's folder list as paths. An empty string would hold every file.
+fn music_paths(folders: Vec<String>) -> Vec<PathBuf> {
+    folders.into_iter().filter(|s| !s.is_empty()).map(PathBuf::from).collect()
 }
 
 /// **Command.** Reads songs from the macOS Music app library (excluding local files already inside
 /// Plinth's music folders when their location is known).
 #[tauri::command]
 async fn apple_library(folders: Vec<String>, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
-    let mut reads = apple_reads(folders).into_iter();
-    let mut tracks = a.apple.library(reads.next().flatten()).await?;
-    for folder in reads {
-        let keep: std::collections::HashSet<String> =
-            a.apple.library(folder).await?.into_iter().map(|t| t.path).collect();
-        tracks.retain(|t| keep.contains(&t.path));
-    }
+    let mut tracks = a.apple.library(music_paths(folders)).await?;
     sort_tracks(&mut tracks);
     {
         let mut cache = a.apple_tracks.lock().unwrap();
@@ -1493,13 +1480,7 @@ async fn apple_library(folders: Vec<String>, a: State<'_, Audio>) -> Result<Vec<
 /// **Command.** Returns `"apple:<persistent ID>"` paths of favorited songs in Apple Music.
 #[tauri::command]
 async fn apple_favorites(folders: Vec<String>, a: State<'_, Audio>) -> Result<Vec<String>, String> {
-    let mut reads = apple_reads(folders).into_iter();
-    let mut favorites = a.apple.favorites(reads.next().flatten()).await?;
-    for folder in reads {
-        let keep: std::collections::HashSet<String> = a.apple.favorites(folder).await?.into_iter().collect();
-        favorites.retain(|p| keep.contains(p));
-    }
-    Ok(favorites)
+    a.apple.favorites(music_paths(folders)).await
 }
 
 /// **Command.** Returns user and smart playlists from Apple Music (`apple-pl:<persistent ID>`),
@@ -1509,12 +1490,7 @@ async fn apple_playlists(
     folders: Vec<String>,
     a: State<'_, Audio>,
 ) -> Result<apple::ApplePlaylistsResult, String> {
-    let mut reads = apple_reads(folders).into_iter();
-    let mut res = a.apple.playlists(reads.next().flatten()).await?;
-    // shortcut: every extra folder reads all playlists again; give apple.rs a folder list if that gets slow
-    for folder in reads {
-        merge_local_paths(&mut res.playlists, a.apple.playlists(folder).await?.playlists);
-    }
+    let res = a.apple.playlists(music_paths(folders)).await?;
     {
         let mut cache = a.apple_tracks.lock().unwrap();
         cache.retain(|_, t| !t.extra);
@@ -2144,6 +2120,24 @@ mod tests {
         assert_eq!(leftovers, vec![std::ffi::OsString::from("tags.json")]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_another_chosen_folder_does_not_list_songs_twice() {
+        use std::os::unix::fs::symlink;
+        let dir = library_fixture("plinth_link_test", &["a", "mid/b", "elsewhere"]);
+        let (a, b) = (dir.join("a"), dir.join("mid/b"));
+        // a link to the other folder's file, to the folder itself, and to the folder above it
+        symlink(b.join("song.mp3"), a.join("file_link.mp3")).unwrap();
+        symlink(&b, a.join("dir_link")).unwrap();
+        symlink(dir.join("mid"), a.join("above_link")).unwrap();
+        // a folder that was not chosen is still followed
+        symlink(dir.join("elsewhere"), a.join("else_link")).unwrap();
+        assert_eq!(scan(&[a.clone(), b], None).len(), 3);
+        // `a` alone follows every link, as before
+        assert_eq!(scan(std::slice::from_ref(&a), None).len(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     // an empty temp folder with one song in each of the named subfolders
     fn library_fixture(name: &str, subs: &[&str]) -> PathBuf {
         let dir = std::env::temp_dir().join(name);
@@ -2204,19 +2198,6 @@ mod tests {
         assert!(scan(&[], Some(&cf)).is_empty());
         assert!(a.join("song.mp3").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn apple_playlists_take_local_paths_from_every_folder() {
-        let pl = |tracks: &[&str]| apple::ApplePlaylist {
-            id: "apple-pl:1".into(),
-            name: "p".into(),
-            smart: false,
-            tracks: tracks.iter().map(|t| t.to_string()).collect(),
-        };
-        let mut into = vec![pl(&["/a/x.mp3", "apple:2", "apple:3"])];
-        merge_local_paths(&mut into, vec![pl(&["apple:1", "/b/y.mp3", "apple:3"])]);
-        assert_eq!(into[0].tracks, ["/a/x.mp3", "/b/y.mp3", "apple:3"]);
     }
 
     #[test]
@@ -2622,7 +2603,7 @@ mod tests {
 
         let (ltx, lrx) = mpsc::channel();
         handle.send(apple::Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ltx,
         });
         let tracks = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -2678,7 +2659,7 @@ mod tests {
         // --- Scenario 2: Apple -> file A (gen 4) -> file B (gen 5) within 20 ms during a library read ---
         let (rl_tx, rl_rx) = mpsc::channel();
         handle.send(apple::Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: rl_tx,
         });
         std::thread::sleep(Duration::from_millis(20));
@@ -2781,7 +2762,7 @@ mod tests {
 
         let (ftx, frx) = mpsc::channel();
         handle.send(apple::Cmd::Favorites {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ftx,
         });
         std::thread::sleep(Duration::from_millis(10));
