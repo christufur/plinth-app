@@ -3,6 +3,7 @@ import { playlists, add, addTracks, removeTrack } from "$lib/playlists.svelte";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
+import { isApplePath } from "$lib/apple.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
@@ -39,8 +40,7 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
         ],
       },
       ...(from ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }] : []),
-      { item: "Separator" },
-      { text: "Edit tags…", action: () => editTags(path) },
+      ...(!isApplePath(path) ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(path) }] : []),
     ],
   });
   await menu.popup();
