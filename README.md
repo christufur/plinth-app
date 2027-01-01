@@ -89,6 +89,7 @@ Eight built-in themes with light and dark modes. You can import and export a the
 - The online theme gallery works only when the theme index is on GitHub.
 - The Windows build has not been tried on a real machine.
 - Covers, lyrics, artist photos, Discover and the theme gallery use the network. One switch, **Online lookups**, turns them off.
+- Optional: send the songs you play to your [ListenBrainz](https://listenbrainz.org) profile. It is off until you enter your token in Settings. Only title, artist, album, length and time are sent.
 
 ## How it works
 
