@@ -164,8 +164,9 @@
 <style>
   .page {
     position: relative;
-    margin: -20px calc(-1 * var(--pad)) 0;
-    padding: 20px var(--pad) 0;
+    container-type: inline-size;
+    margin: -14px calc(-1 * var(--pad)) 0;
+    padding: 14px var(--pad) 0;
     min-width: 0;
     overflow-x: clip;
   }
@@ -304,18 +305,18 @@
   .ghost:hover:not(:disabled) {
     background: color-mix(in srgb, var(--text) 18%, transparent);
   }
-  @media (max-width: 820px) {
+  @container (max-width: 680px) {
     .hero {
-      grid-template-columns: 152px minmax(0, 1fr);
-      gap: 18px;
+      grid-template-columns: 168px minmax(0, 1fr);
+      gap: 20px;
       align-items: start;
     }
     .hero-art {
-      width: 152px;
-      height: 152px;
+      width: 168px;
+      height: 168px;
     }
   }
-  @media (max-width: 560px) {
+  @container (max-width: 480px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
       gap: 14px;

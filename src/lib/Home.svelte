@@ -202,9 +202,10 @@
   </section>
 {/snippet}
 
-<div class="page-head">
-  <h1 class="page-title">{greeting}</h1>
-</div>
+<div class="home">
+  <div class="page-head">
+    <h1 class="page-title">{greeting}</h1>
+  </div>
 
 {#if cards.length}
   <section class="hero" data-count={cards.length} aria-label="Highlights">
@@ -285,8 +286,13 @@
 {#if !hasContent}
   <p class="empty">Add albums to your library and they will show here.</p>
 {/if}
+</div>
 
 <style>
+  .home {
+    container-type: inline-size;
+    min-width: 0;
+  }
   .page-head {
     margin-bottom: 20px;
   }
@@ -334,6 +340,13 @@
     inset: 0;
     transition: transform 200ms ease;
   }
+  .hero-bg :global(.cover) {
+    background: rgb(30 30 34);
+  }
+  .hero-bg :global(.placeholder) {
+    color: rgb(255 255 255 / 0.38);
+    opacity: 1;
+  }
   .hero-card:hover .hero-bg {
     transform: scale(1.03);
   }
@@ -343,8 +356,8 @@
     inset: 0;
     background: linear-gradient(
       to bottom,
-      rgb(0 0 0 / 0.06) 20%,
-      rgb(0 0 0 / 0.58) 56%,
+      rgb(0 0 0 / 0.08) 20%,
+      rgb(0 0 0 / 0.58) 54%,
       rgb(0 0 0 / 0.84) 100%
     );
     pointer-events: none;
@@ -358,15 +371,16 @@
     min-width: 0;
   }
   .hero-title {
-    display: block;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     font-size: 19px;
     font-weight: 700;
     letter-spacing: -0.015em;
     line-height: 1.22;
     color: #ffffff;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .hero-sub {
     display: block;
@@ -609,25 +623,28 @@
       transform: none;
     }
   }
-  @media (max-width: 960px) {
+  @container (max-width: 780px) {
     .picks {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 4px 18px;
     }
-  }
-  @media (max-width: 820px) {
     .hero,
     .hero[data-count="2"] {
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     }
     .hero-card {
-      height: 176px;
+      height: 180px;
     }
+    .hero-title {
+      font-size: 16.5px;
+    }
+  }
+  @container (max-width: 640px) {
     .albums .tile {
       width: 158px;
     }
   }
-  @media (max-width: 600px) {
+  @container (max-width: 480px) {
     .hero,
     .hero[data-count="2"],
     .hero[data-count="1"] {

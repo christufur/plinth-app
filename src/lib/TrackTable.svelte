@@ -144,6 +144,7 @@
   let saved = $derived(picked.get(listKey));
   let selIdx = $derived(!saved ? -1 : shown[saved.i]?.path === saved.path ? saved.i : shown.findIndex((t) => t.path === saved.path));
   const pick = (i: number) => picked.set(listKey, { i, path: shown[i].path });
+  let wrap = $state<HTMLElement>();
   let rows = $state<HTMLElement>();
   let probe = $state<HTMLElement>();
 
@@ -157,6 +158,11 @@
   let view = $state({ top: 0, height: 1000, offset: 0, row: 44 });
   function measure() {
     if (!rows || !scroller) return;
+    const wrapW = wrap?.clientWidth ?? scroller.clientWidth;
+    if (wrapW > 0) {
+      hidePlays = wrapW < 660;
+      hideAlbum = wrapW < 540;
+    }
     const box = scroller.getBoundingClientRect();
     const probeH = probe?.getBoundingClientRect().height ?? 0;
     const rowH = probeH > 0 ? probeH : rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || 44;
@@ -187,20 +193,12 @@
     if (focus) row?.querySelector<HTMLElement>("button.row")?.focus({ preventScroll: true });
   }
   onMount(() => {
-    const mqPlays = window.matchMedia("(max-width: 900px)");
-    const mqAlbum = window.matchMedia("(max-width: 720px)");
-    const syncWidth = () => {
-      hidePlays = mqPlays.matches;
-      hideAlbum = mqAlbum.matches;
-    };
-    syncWidth();
-    mqPlays.addEventListener("change", syncWidth);
-    mqAlbum.addEventListener("change", syncWidth);
     scroller = rows?.closest("main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
-    // observe the row-height probe alongside the scroller so live theme/density changes re-measure immediately
+    // observe the row-height probe alongside the scroller so live theme/density/panel changes re-measure immediately
     const resized = new ResizeObserver(measure);
+    if (wrap) resized.observe(wrap);
     if (scroller) resized.observe(scroller);
     if (probe) resized.observe(probe);
     // coming back to a list: bring its selected row into view
@@ -208,8 +206,6 @@
     return () => {
       scroller?.removeEventListener("scroll", measure);
       resized.disconnect();
-      mqPlays.removeEventListener("change", syncWidth);
-      mqAlbum.removeEventListener("change", syncWidth);
     };
   });
 
@@ -253,7 +249,7 @@
 
 <svelte:window onkeydown={onkey} />
 
-<div class="table-wrap">
+<div class="table-wrap" bind:this={wrap}>
   <!-- invisible probe sized to --table-row-h so theme/density changes fire ResizeObserver -->
   <div class="row-probe" aria-hidden="true" bind:this={probe}></div>
   <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>

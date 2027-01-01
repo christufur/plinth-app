@@ -213,6 +213,7 @@
   </section>
 {/snippet}
 
+<div class="discover">
 <div class="page-head">
   <div>
     <h1 class="page-title">Discover</h1>
@@ -296,8 +297,13 @@
     <p class="empty">No charts for this country.</p>
   {/if}
 {/if}
+</div>
 
 <style>
+  .discover {
+    container-type: inline-size;
+    min-width: 0;
+  }
   .page-head {
     display: flex;
     align-items: flex-end;
@@ -622,12 +628,12 @@
       transition: none;
     }
   }
-  @media (max-width: 820px) {
+  @container (max-width: 680px) {
     .songs.two-col {
       grid-template-columns: minmax(0, 1fr);
     }
   }
-  @media (max-width: 720px) {
+  @container (max-width: 640px) {
     .tile,
     .sk-tile {
       width: 158px;

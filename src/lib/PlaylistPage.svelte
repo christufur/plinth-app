@@ -27,20 +27,22 @@
     ondelete,
     onmenu,
     onmove,
+    empty,
     mixedSources,
   }: {
     playlist: Playlist;
     tracks: Track[];
     durationText: string;
     renaming?: boolean;
-    onback: () => void;
+    onback?: () => void;
     onplay: () => void;
     onshuffle: () => void;
-    onrename: (name: string) => void;
-    oneditrules: () => void;
-    ondelete: () => void;
-    onmenu: (t: Track, index: number) => void;
+    onrename?: (name: string) => void;
+    oneditrules?: () => void;
+    ondelete?: () => void;
+    onmenu?: (t: Track, index: number) => void;
     onmove?: (from: number, to: number) => void;
+    empty?: string;
     mixedSources?: boolean;
   } = $props();
 
@@ -53,6 +55,12 @@
   let titleScale = $derived(heroTitleSize(playlist.name));
   let pin = $derived({ kind: "playlist" as const, id: playlist.id });
   let pinned = $derived(isPinned(pin));
+  let emptyText = $derived(
+    empty ??
+      (smart
+        ? "No songs match these rules yet."
+        : "This playlist is empty. Right-click a song and choose Add to playlist."),
+  );
 
   $effect(() => {
     const path = coverPath;
@@ -88,7 +96,7 @@
     if (!renaming) return;
     renaming = false;
     const name = input.value.trim();
-    if (name && name !== playlist.name) onrename(name);
+    if (name && name !== playlist.name) onrename?.(name);
   }
 </script>
 
@@ -98,9 +106,11 @@
   {/if}
 
   <div class="body">
-    <button type="button" class="back" onclick={onback}>
-      <ArrowLeft size={14} aria-hidden="true" /> Playlists
-    </button>
+    {#if onback}
+      <button type="button" class="back" onclick={onback}>
+        <ArrowLeft size={14} aria-hidden="true" /> Playlists
+      </button>
+    {/if}
 
     <section
       class="hero"
@@ -117,7 +127,7 @@
       </div>
       <div class="hero-info">
         <p class="eyebrow">{smart ? "Smart playlist" : "Playlist"}</p>
-        {#if renaming}
+        {#if renaming && onrename}
           <input
             class="rename"
             aria-label="Playlist name"
@@ -137,8 +147,10 @@
         {/if}
         <p class="hero-meta">
           <span><span class="num">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
-          <span aria-hidden="true">·</span>
-          <span class="num">{durationText}</span>
+          {#if tracks.length}
+            <span aria-hidden="true">·</span>
+            <span class="num">{durationText}</span>
+          {/if}
         </p>
         <div class="actions">
           <button type="button" class="btn primary play-btn" onclick={onplay} disabled={!tracks.length}>
@@ -167,19 +179,21 @@
           >
             <Ellipsis size={18} aria-hidden="true" />
           </button>
-          {#if smart}
+          {#if smart && oneditrules}
             <button type="button" class="btn ghost" onclick={oneditrules}>Edit rules</button>
-          {:else}
+          {:else if !smart && onrename}
             <button type="button" class="btn ghost" onclick={() => (renaming = true)}>Rename</button>
           {/if}
-          <button type="button" class="btn ghost danger" onclick={ondelete}>Delete</button>
+          {#if ondelete}
+            <button type="button" class="btn ghost danger" onclick={ondelete}>Delete</button>
+          {/if}
         </div>
       </div>
     </section>
 
     <TrackTable
       {tracks}
-      empty={smart ? "No songs match these rules yet." : "This playlist is empty. Right-click a song and choose Add to playlist."}
+      empty={emptyText}
       {onmenu}
       {onmove}
       {mixedSources}
@@ -191,8 +205,9 @@
 <style>
   .page {
     position: relative;
-    margin: -20px calc(-1 * var(--pad)) 0;
-    padding: 20px var(--pad) 0;
+    container-type: inline-size;
+    margin: -14px calc(-1 * var(--pad)) 0;
+    padding: 14px var(--pad) 0;
     min-width: 0;
     overflow-x: clip;
   }
@@ -319,18 +334,18 @@
   .ghost.danger {
     color: var(--negative);
   }
-  @media (max-width: 820px) {
+  @container (max-width: 680px) {
     .hero {
-      grid-template-columns: 152px minmax(0, 1fr);
-      gap: 18px;
+      grid-template-columns: 168px minmax(0, 1fr);
+      gap: 20px;
       align-items: start;
     }
     .hero-art {
-      width: 152px;
-      height: 152px;
+      width: 168px;
+      height: 168px;
     }
   }
-  @media (max-width: 560px) {
+  @container (max-width: 480px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
       gap: 14px;
