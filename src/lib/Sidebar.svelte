@@ -1,7 +1,9 @@
 <script lang="ts">
+  import House from "@lucide/svelte/icons/house";
   import MicVocal from "@lucide/svelte/icons/mic-vocal";
   import Disc3 from "@lucide/svelte/icons/disc-3";
   import Music from "@lucide/svelte/icons/music";
+  import History from "@lucide/svelte/icons/history";
   import ListMusic from "@lucide/svelte/icons/list-music";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import Plus from "@lucide/svelte/icons/plus";
@@ -9,7 +11,7 @@
   import Settings from "@lucide/svelte/icons/settings";
   import type { Playlist } from "$lib/playlists.svelte";
 
-  export type NavView = "albums" | "artists" | "tracks" | "playlists" | "settings";
+  export type NavView = "home" | "albums" | "artists" | "tracks" | "recents" | "playlists" | "settings";
 
   let {
     view,
@@ -40,9 +42,11 @@
   let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
 
   let browse = $derived([
+    { id: "home" as const, label: "Home", Icon: House, count: null as number | null, key: "⌘⇧H" },
     { id: "albums" as const, label: "Albums", Icon: Disc3, count: counts.albums, key: "⌘2" },
     { id: "artists" as const, label: "Artists", Icon: MicVocal, count: counts.artists, key: "⌘3" },
     { id: "tracks" as const, label: "Tracks", Icon: Music, count: counts.tracks, key: "⌘1" },
+    { id: "recents" as const, label: "Recents", Icon: History, count: null as number | null, key: "" },
     { id: "playlists" as const, label: "Playlists", Icon: ListMusic, count: counts.playlists, key: "⌘4" },
   ]);
 </script>
@@ -68,13 +72,13 @@
       class="nav lib"
       class:active
       aria-current={active ? "page" : undefined}
-      data-tip={`${item.label} (${item.key})`}
+      data-tip={item.key ? `${item.label} (${item.key})` : item.label}
       data-tip-below
       onclick={() => onnavigate(item.id)}
     >
       <Icon size={16} aria-hidden="true" />
       <span class="cell">{item.label}</span>
-      <span class="num count">{item.count}</span>
+      {#if item.count !== null}<span class="num count">{item.count}</span>{/if}
     </button>
   {/each}
 

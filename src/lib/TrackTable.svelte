@@ -9,6 +9,8 @@
   import { player, play, fmt } from "$lib/player.svelte";
   import { artistOf, sortBy, type Track } from "$lib/library.svelte";
   import { buildTrackEntries } from "$lib/albums";
+  import { formatRelativeTime } from "$lib/history";
+  import { history, lastPlayedOf, playCountOf } from "$lib/history.svelte";
   import { reorder } from "$lib/reorder";
   import { stepSel, type StepKey } from "$lib/selection";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
@@ -22,6 +24,7 @@
     onmenu,
     onmove,
     albumView = false,
+    showPlayed = false,
     listKey,
   }: {
     tracks: Track[];
@@ -33,6 +36,8 @@
     onmove?: (from: number, to: number) => void;
     // set = single album: tag track numbers, no artist/album columns (both are in the title)
     albumView?: boolean;
+    // Recents: when the song was last played
+    showPlayed?: boolean;
   } = $props();
 
   // each column carries its own label, sort key and cell text, so dropping one leaves the header and
@@ -46,18 +51,49 @@
     id?: boolean;
     // kept in the single-album view, where artist and album would only repeat the title
     inAlbum?: boolean;
+    hide?: "plays" | "album" | "played";
   };
-  const allColumns: Column[] = [
-    { label: "Title", sort: (t) => t.title, text: (t) => t.title, id: true, inAlbum: true },
-    { label: "Artist", sort: (t) => t.artist ?? artistOf(t), text: (t) => t.artist ?? artistOf(t) },
-    { label: "Album", sort: (t) => t.album, text: (t) => t.album ?? "—" },
-    { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "—", num: true, inAlbum: true },
-    { label: "Time", sort: (t) => t.secs || null, text: (t) => (t.secs ? fmt(t.secs) : "—"), num: true, inAlbum: true },
-  ];
-  const columns = $derived(albumView ? allColumns.filter((c) => c.inAlbum) : allColumns);
-  // set on the .row elements themselves: an inline custom property outranks the narrow-window
-  // override that src/app.css puts on .row, so the album grid holds at every width
-  const albumCols = "2.5rem 1fr 4.5rem 4.5rem";
+  // history.stats is read so a newly counted play redraws the visible rows
+  const playTick = $derived(history.stats);
+  const allColumns: Column[] = $derived.by(() => {
+    void playTick;
+    const cols: Column[] = [
+      { label: "Title", sort: (t) => t.title, text: (t) => t.title, id: true, inAlbum: true },
+      { label: "Artist", sort: (t) => t.artist ?? artistOf(t), text: (t) => t.artist ?? artistOf(t) },
+      { label: "Album", sort: (t) => t.album, text: (t) => t.album ?? "—", hide: "album" },
+      { label: "Plays", sort: (t) => playCountOf(t.path), text: (t) => playCountOf(t.path), num: true, inAlbum: true, hide: "plays" },
+    ];
+    if (showPlayed) {
+      cols.push({
+        label: "Played",
+        sort: (t) => lastPlayedOf(t.path) ?? null,
+        text: (t) => formatRelativeTime(lastPlayedOf(t.path) ?? 0, Math.floor(Date.now() / 1000)),
+        num: true,
+        hide: "played",
+      });
+    }
+    cols.push(
+      { label: "Year", sort: (t) => t.year, text: (t) => t.year ?? "—", num: true, inAlbum: true },
+      { label: "Time", sort: (t) => t.secs || null, text: (t) => (t.secs ? fmt(t.secs) : "—"), num: true, inAlbum: true },
+    );
+    return cols;
+  });
+  // inline --cols beats the stylesheet, so hiding a column must also drop it from the grid
+  let hidePlays = $state(false);
+  let hideAlbum = $state(false);
+  const columns = $derived.by(() => {
+    let cols = albumView ? allColumns.filter((c) => c.inAlbum) : allColumns;
+    if (hidePlays) cols = cols.filter((c) => c.hide !== "plays");
+    if (hideAlbum && !albumView) cols = cols.filter((c) => c.hide !== "album");
+    return cols;
+  });
+  const tableCols = $derived.by(() => {
+    if (albumView) return hidePlays ? "2.5rem 1fr 4.5rem 4.5rem" : "2.5rem 1fr 3.75rem 4.5rem 4.5rem";
+    const album = hideAlbum ? "" : " 1.4fr";
+    const plays = hidePlays ? "" : " 3.75rem";
+    const played = showPlayed ? " 6.5rem" : "";
+    return `2.5rem 3fr 2fr${album}${plays}${played} 4.5rem 4.5rem`;
+  });
   let sort = $state<{ col: string; dir: "asc" | "desc" } | null>(null);
   // first click ascending, second descending, third back to the list's own order.
   // keyed by label, not index: the album view drops columns, so an index would point at a different
@@ -131,6 +167,15 @@
     if (focus) row?.querySelector<HTMLElement>("button.row")?.focus({ preventScroll: true });
   }
   onMount(() => {
+    const mqPlays = window.matchMedia("(max-width: 900px)");
+    const mqAlbum = window.matchMedia("(max-width: 720px)");
+    const syncWidth = () => {
+      hidePlays = mqPlays.matches;
+      hideAlbum = mqAlbum.matches;
+    };
+    syncWidth();
+    mqPlays.addEventListener("change", syncWidth);
+    mqAlbum.addEventListener("change", syncWidth);
     scroller = rows?.closest("main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
@@ -143,6 +188,8 @@
     return () => {
       scroller?.removeEventListener("scroll", measure);
       resized.disconnect();
+      mqPlays.removeEventListener("change", syncWidth);
+      mqAlbum.removeEventListener("change", syncWidth);
     };
   });
 
@@ -186,13 +233,13 @@
 <div class="table-wrap">
   <!-- invisible probe sized to --row-h so theme/density changes fire ResizeObserver -->
   <div class="row-probe" aria-hidden="true" bind:this={probe}></div>
-  <div class="row head" class:handles={onmove} style:--cols={albumView ? albumCols : null}>
+  <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
     <span class="num">#</span>
     {#each columns as col}
       {#if onmove}
-        <span class:num={col.num}>{col.label}</span>
+        <span class:num={col.num} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"}>{col.label}</span>
       {:else}
-        <span class:num={col.num} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+        <span class:num={col.num} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
           <button type="button" class="sort" class:num={col.num} onclick={() => sortOn(col.label)}>
             {col.label}
             {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
@@ -229,9 +276,11 @@
             class="row"
             class:active={t.path === player.track}
             class:sel={i === selIdx}
+            class:played={showPlayed}
+            class:album={albumView}
             role="option"
             aria-selected={i === selIdx}
-            style:--cols={albumView ? albumCols : null}
+            style:--cols={tableCols}
             onpointerdown={(e) => (menued = e.button !== 0 || e.ctrlKey)}
             onkeydown={() => (menued = false)}
             onclick={() => {
@@ -253,7 +302,7 @@
                   : i + 1}{/if}
             </span>
             {#each columns as col}
-              <span class:cell={!col.num} class:num={col.num} class:id={col.id}>{col.text(t)}</span>
+              <span class:cell={!col.num} class:num={col.num} class:id={col.id} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"}>{col.text(t)}</span>
             {/each}
           </button>
         </div>

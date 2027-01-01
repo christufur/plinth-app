@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import X from "@lucide/svelte/icons/x";
   import Dialog from "$lib/Dialog.svelte";
-  import { ADDED_OPS, FIELDS, NUM_OPS, SORTS, TEXT_OPS, isAddedField, isNumField, newRule, type Field, type Rule, type SmartRules } from "$lib/smart";
+  import { ADDED_OPS, FIELDS, NUM_OPS, SORTS, TEXT_OPS, isDateField, isNumField, newRule, type Field, type Rule, type SmartRules } from "$lib/smart";
 
   // rendered only while open, so mounting is opening it; `rules` is undefined for a new playlist
   let {
@@ -23,7 +23,7 @@
   const opened = fields();
 
   const opsFor = (field: Field) =>
-    field === "favorite" ? (["is", "is not"] as const) : isAddedField(field) ? ADDED_OPS : isNumField(field) ? NUM_OPS : TEXT_OPS;
+    field === "favorite" ? (["is", "is not"] as const) : isDateField(field) ? ADDED_OPS : isNumField(field) ? NUM_OPS : TEXT_OPS;
   // a field's own operators: a number can't "contain", and the old choice goes
   function setField(rule: Rule, field: Field) {
     rule.field = field;
@@ -93,7 +93,7 @@
             </select>
             {#if rule.field === "favorite"}
               <span class="note">hearted in Favorites</span>
-            {:else if rule.field === "added"}
+            {:else if isDateField(rule.field)}
               {#if rule.op === "in the last"}
                 <input inputmode="numeric" placeholder="days" bind:value={rule.value} aria-label="Days" />
               {:else}
