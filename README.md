@@ -68,7 +68,7 @@ Plinth began as a semester project by three people. The original is [christufur/
 
 ### Sound and files
 These work on local files only:
-- Gapless playback, 10-band equalizer, ReplayGain and a choice of output device.
+- Gapless playback, optional crossfade, 10-band equalizer, ReplayGain and a choice of output device.
 - A tag editor. Nothing is written to a file until you save.
 
 For all songs: sleep timer, media keys and keyboard control (the list is in Settings → About).
@@ -76,13 +76,13 @@ For all songs: sleep timer, media keys and keyboard control (the list is in Sett
 **Add from a link** saves the audio of a YouTube video to your music folder as `.m4a`. Plinth downloads yt-dlp and ffmpeg the first time you use it.
 
 ### Themes
-Eight built-in themes with light and dark modes, and an online gallery for themes that other people add. You can export a theme as a JSON file, and import themes from Plinth, T3 Code and VS Code. An import takes the colors only. See [themes/README.md](themes/README.md).
+20 built-in themes with light and dark modes, and an online gallery for themes that other people add. You can export a theme as a JSON file, and import themes from Plinth, T3 Code and VS Code. An import takes the colors only. See [themes/README.md](themes/README.md).
 
 ![Themes in Settings](docs/media/themes.png)
 
 ## Limits
 - Apple Music works on macOS only. The first time, macOS asks you to let Plinth control the Music app.
-- Apple Music songs play in the Music app. The equalizer, ReplayGain, gapless playback, output choice and tag editor do not apply to them.
+- Apple Music songs play in the Music app. The equalizer, ReplayGain, gapless playback, crossfade, output choice and tag editor do not apply to them.
 - Spotify is playlist import only. Plinth does not play Spotify songs.
 - The visualizer for Apple Music songs needs macOS 14.2 or later and a permission to read the Music app's sound. Only sound levels are used, in memory. Nothing is recorded.
 - The Windows build has not been tried on a real machine.
