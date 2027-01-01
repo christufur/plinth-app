@@ -46,6 +46,17 @@ export function listRows<T>(list: readonly [string, T][]): { rows: ListRow<T>[];
   return { rows, height: top };
 }
 
+// the letter that stays at the top of the list, and how far (in px, 0 or less) the next head has pushed it
+export function stuckLetter(rows: readonly { kind: string; letter?: string; top: number }[], y: number) {
+  const at = rowAtOffset(rows, y);
+  let i = at;
+  while (i >= 0 && rows[i]?.kind !== "letter") i--;
+  let next = at + 1;
+  while (next < rows.length && rows[next].top < y + LETTER_H && rows[next].kind !== "letter") next++;
+  const push = rows[next]?.kind === "letter" ? Math.min(0, rows[next].top - y - LETTER_H) : 0;
+  return { letter: rows[i]?.letter ?? "", shift: push };
+}
+
 // index of the last row that starts at or above `y`
 export function rowAtOffset(rows: readonly { top: number }[], y: number): number {
   let lo = 0;
