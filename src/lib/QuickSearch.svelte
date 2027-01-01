@@ -332,7 +332,7 @@
   .qs {
     display: flex;
     flex-direction: column;
-    max-height: min(32rem, calc(100vh - min(10vh, 80px) - 16px));
+    max-height: min(36rem, calc(100vh - min(10vh, 80px) - 16px));
   }
   .sr {
     position: absolute;

@@ -156,6 +156,10 @@
     if (section) settings = { section, n: settings.n + 1 };
     go("settings");
   }
+  // the next plain visit starts on the first section again
+  $effect(() => {
+    if (view !== "settings") settings.section = "appearance";
+  });
 
   // pins whose target is in the library now; the others stay saved
   let pinned = $derived.by(() => {
