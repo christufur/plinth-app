@@ -8,6 +8,8 @@
 
 ![Plinth home view](docs/media/home.png)
 
+<sub>Album covers belong to their owners and are shown only to illustrate the app.</sub>
+
 Apple Music works on **macOS**, through the Music app that is already on your Mac. Plinth asks for no account and no key. On Windows and Linux, Plinth plays your local files.
 
 ## Install
@@ -59,9 +61,9 @@ Plinth began as a semester project by three people. The original is [christufur/
 - A full-screen Now Playing page and a small always-on-top mini player.
 - An optional visualizer: dots behind both that move with the music. It is off by default.
 
-![Now Playing with lyrics](docs/media/now-playing.png)
+![Now Playing with the queue](docs/media/now-playing.png)
 
-![Now Playing with the visualizer](docs/media/now-playing-dots.png)
+![Now Playing with the queue and the visualizer](docs/media/now-playing-dots.png)
 
 <img src="docs/media/mini-player.png" alt="Mini player with the visualizer" width="400">
 
