@@ -143,6 +143,7 @@ h3 {
   gap: 8px;
   align-items: center;
   width: 100%;
+  height: var(--row-h);
   min-height: var(--row-h);
   /* the right side leaves room for a sort arrow past the last column */
   padding: 0 20px 0 6px;
@@ -167,20 +168,29 @@ button.row:hover {
 }
 button.row.active {
   /* the playing song stays marked where it is in the list */
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--accent-tint);
 }
 button.row.active .id,
 button.row.active .num:first-child {
   /* the playing track: its title and marker only */
   color: var(--accent);
+  font-weight: 600;
 }
 .head {
-  min-height: var(--row-h);
+  height: auto;
+  min-height: 28px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
   font-size: var(--fs-small);
   color: var(--faint);
 }
 .num {
   text-align: right;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .cell {
   overflow: hidden;

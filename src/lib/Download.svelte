@@ -1,96 +1,127 @@
 <script lang="ts">
   import { dl, download } from "$lib/downloader.svelte";
+  import Dialog from "$lib/Dialog.svelte";
+
+  let open = $state(false);
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    if (dl.running || !dl.url.trim()) return;
+    open = false;
+    download();
+  }
 </script>
 
-<!-- YouTube red marks this as the download box, not the library search beside it -->
-<form
-  class="yt"
-  onsubmit={(e) => {
-    e.preventDefault();
-    download();
-  }}
+<button
+  type="button"
+  class="url-trigger"
+  onclick={() => (open = true)}
+  aria-haspopup="dialog"
+  aria-busy={dl.running || undefined}
+  data-tip="Download audio from a video link"
+  data-tip-below
 >
-  <!-- the YouTube play-button mark names the box; the input's aria-label says it in words -->
-  <label class="yt-label" for="yt-url">
-    <svg width="22" height="16" viewBox="0 0 22 16" aria-hidden="true"
-      ><rect width="22" height="16" rx="4.5" fill="currentColor" /><path d="M9 4.5v7l6-3.5z" fill="#fff" /></svg
-    >
-  </label>
-  <input
-    id="yt-url"
-    type="url"
-    placeholder="Paste a video link"
-    aria-label="YouTube URL to strip audio from"
-    bind:value={dl.url}
-    disabled={dl.running}
-  />
-  <button type="submit" aria-label="Strip audio" disabled={dl.running || !dl.url.trim()}>Strip<span class="wide">&nbsp;audio</span></button>
-</form>
+  <span class="yt-dot" aria-hidden="true"></span>
+  <span>{dl.running ? "Adding…" : "Add from URL"}</span>
+</button>
+
+{#if open}
+  <Dialog label="dl-title" width="28rem" onclose={() => (open = false)}>
+    <form class="dl-form" onsubmit={submit}>
+      <h2 id="dl-title">Add from URL</h2>
+      <p class="dl-note">Paste a video link to strip its audio into your music folder.</p>
+      <label class="field">
+        <span class="label">Video URL</span>
+        <input
+          id="yt-url"
+          type="url"
+          placeholder="Paste a video link"
+          aria-label="YouTube URL to strip audio from"
+          bind:value={dl.url}
+          disabled={dl.running}
+          {@attach (el: HTMLInputElement) => {
+            el.focus();
+            el.select();
+          }}
+        />
+      </label>
+      <div class="actions">
+        <button type="button" class="btn" onclick={() => (open = false)}>Cancel</button>
+        <button type="submit" class="btn primary" disabled={dl.running || !dl.url.trim()}>Strip audio</button>
+      </div>
+    </form>
+  </Dialog>
+{/if}
 
 <style>
-  .yt {
-    display: flex;
+  .url-trigger {
+    display: inline-flex;
     align-items: center;
-    /* takes whatever the header has left over the search pill */
-    flex: 1 1 auto;
     gap: 8px;
-    min-width: 16rem;
-    height: 36px;
-    box-sizing: border-box;
-    padding: 0 4px 0 14px;
-    border: 1px solid var(--yt);
+    flex: none;
+    height: 34px;
+    padding: 0 13px;
+    border: 1px solid var(--rule);
     border-radius: var(--radius-pill);
-    background: color-mix(in srgb, var(--yt) 7%, var(--ground));
-  }
-  .yt:focus-within {
-    outline: 2px solid var(--yt);
-    outline-offset: 1px;
-  }
-  .yt :global(svg) {
-    flex: none;
-    color: var(--yt);
-  }
-  /* names the box, so a pasted link is plainly a YouTube download and not a library search */
-  .yt-label {
-    display: flex;
-    flex: none;
-    color: var(--yt);
-  }
-  .yt input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    outline: none;
-    background: none;
-    color: var(--text);
-  }
-  .yt input::placeholder {
+    background: transparent;
     color: var(--muted);
-  }
-  .yt button {
-    flex: none;
-    height: 28px;
-    padding: 0 12px;
-    border: none;
-    border-radius: var(--radius-pill);
-    /* the action stays the app's own filled button; the red only names the box */
-    background: var(--primary);
-    color: var(--on-primary);
-    font-weight: 600;
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
   }
-  .yt button:focus-visible {
-    outline: 2px solid var(--text);
-    outline-offset: 2px;
+  .url-trigger:hover {
+    background: var(--surface);
+    color: var(--text);
   }
-  /* narrow windows: the verb alone leaves the link room to show */
-  @media (max-width: 900px) {
-    .wide {
-      display: none;
-    }
+  .yt-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--yt);
+    flex: none;
   }
-  .yt button:disabled {
-    opacity: 0.4;
-    cursor: default;
+  .dl-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px 24px 0;
+  }
+  .dl-form h2 {
+    font-size: 18px;
+    font-weight: 600;
+  }
+  .dl-note {
+    margin: 0;
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .label {
+    font-size: var(--fs-small);
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .field input {
+    width: 100%;
+    box-sizing: border-box;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--control);
+    border-radius: var(--radius-control);
+    background: var(--ground);
+    color: var(--text);
+  }
+  .field input::placeholder {
+    color: var(--faint);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
 </style>
