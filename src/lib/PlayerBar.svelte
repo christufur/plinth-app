@@ -20,7 +20,7 @@
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
-  import { pop } from "$lib/motion";
+  import { arrive, linger, pop } from "$lib/motion";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
 
@@ -66,9 +66,14 @@
       aria-label="Open Now Playing"
       data-tip="Now Playing (⌘5)"
       disabled={!player.track}
+      data-morph="now"
       onclick={onnowplaying}
     >
-      {#if shown}<img src={shown} alt="" />{:else}<Music size={20} strokeWidth={1.5} />{/if}
+      {#if shown}
+        <span class="swap">
+          {#each [shown] as src (src)}<img {src} alt="" in:arrive out:linger />{/each}
+        </span>
+      {:else}<Music size={20} strokeWidth={1.5} />{/if}
     </button>
     <div class="meta">
       <button
@@ -223,11 +228,18 @@
   .cover:disabled {
     cursor: default;
   }
-  .cover img {
-    display: block;
+  .swap {
+    position: relative;
     width: 100%;
     height: 100%;
     border-radius: calc(max(0px, var(--radius-row) - 1px));
+  }
+  .cover img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
     object-fit: cover;
   }
   .meta {

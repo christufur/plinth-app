@@ -21,7 +21,7 @@
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
-  import { pop } from "$lib/motion";
+  import { arrive, linger, pop } from "$lib/motion";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
 
@@ -257,15 +257,13 @@
   </header>
 
   <div class="np-body">
-    <div class="np-sleeve-col">
+    <div class="np-sleeve-col" data-morph="now">
       <div class="np-sleeve">
-        {#key shown}
-          {#if shown}
-            <img src={shown} alt="" />
-          {:else}
-            <ImageIcon size={56} strokeWidth={1.1} />
-          {/if}
-        {/key}
+        {#each shown ? [shown] : [] as src (src)}
+          <img {src} alt="" in:arrive out:linger />
+        {:else}
+          <ImageIcon size={56} strokeWidth={1.1} />
+        {/each}
       </div>
 
       <div class="np-caption">
@@ -554,12 +552,6 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    animation: arrive 180ms ease-out;
-  }
-  @keyframes arrive {
-    from {
-      opacity: 0;
-    }
   }
   .np-caption {
     display: flex;
@@ -889,9 +881,6 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .np-sleeve img {
-      animation: none;
-    }
     .np-top,
     .np-bar {
       transition: none;

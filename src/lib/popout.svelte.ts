@@ -38,8 +38,8 @@ const commands: Record<string, () => unknown> = {
 export function syncPopout() {
   $effect(() => {
     const path = player.track;
-    local = null;
-    if (!path) return;
+    // the old cover stays until the new one is known, so no placeholder flashes between songs
+    if (!path) return void (local = null);
     coverOf(path).then((c) => {
       if (player.track !== path) return;
       local = c;
