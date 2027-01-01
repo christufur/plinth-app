@@ -28,7 +28,12 @@ export function ensureCover(t: Track): Promise<string | null> {
   const key = coverKey(t);
   if (!online.enabled || asked.has(key)) return Promise.resolve(null);
   asked.add(key);
-  return invoke<string | null>("fetch_cover", { path: t.path, ...lookupNames(t) })
+  return invoke<string | null>("fetch_cover", {
+    path: t.path,
+    ...lookupNames(t),
+    album: t.album ?? null,
+    secs: t.secs || null,
+  })
     .then((url) => {
       if (!url) return null;
       // the album's other tracks read the cache themselves; marking them here saves those calls
@@ -51,11 +56,16 @@ const pending = new Map<string, Promise<FetchedLyrics | null>>();
  * look-ups off only the cache answers, so a closed switch never leaves a request in flight.
  */
 export const lyricsOf = (path: string) => {
-  // off answers from the cache alone, and only the tags key that
-  if (!online.enabled) return invoke<FetchedLyrics | null>("cached_lyrics", { path }).catch(() => null);
   const t = library.tracks.find((x) => x.path === path);
-  const p =
-    pending.get(path) ?? invoke<FetchedLyrics | null>("fetch_lyrics", { path, ...lookupNames(t) }).catch(() => null);
+  const meta = {
+    path,
+    ...lookupNames(t),
+    album: t?.album ?? null,
+    secs: t?.secs || null,
+  };
+  // off answers from the cache alone, and only the tags key that
+  if (!online.enabled) return invoke<FetchedLyrics | null>("cached_lyrics", meta).catch(() => null);
+  const p = pending.get(path) ?? invoke<FetchedLyrics | null>("fetch_lyrics", meta).catch(() => null);
   pending.set(path, p);
   return p;
 };

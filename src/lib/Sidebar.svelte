@@ -3,21 +3,26 @@
 </script>
 
 <script lang="ts">
+  import { MediaQuery } from "svelte/reactivity";
   import House from "@lucide/svelte/icons/house";
-  import MicVocal from "@lucide/svelte/icons/mic-vocal";
+  import Sparkles from "@lucide/svelte/icons/sparkles";
+  import Clock from "@lucide/svelte/icons/clock";
   import Disc3 from "@lucide/svelte/icons/disc-3";
+  import MicVocal from "@lucide/svelte/icons/mic-vocal";
   import Music from "@lucide/svelte/icons/music";
-  import History from "@lucide/svelte/icons/history";
   import ListMusic from "@lucide/svelte/icons/list-music";
   import ListFilter from "@lucide/svelte/icons/list-filter";
+  import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Plus from "@lucide/svelte/icons/plus";
-  import Folder from "@lucide/svelte/icons/folder";
+  import Heart from "@lucide/svelte/icons/heart";
+  import { Menu } from "@tauri-apps/api/menu";
+  import PanelLeft from "@lucide/svelte/icons/panel-left";
   import Settings from "@lucide/svelte/icons/settings";
-  import X from "@lucide/svelte/icons/x";
   import Cover from "$lib/Cover.svelte";
   import { reorder } from "$lib/reorder";
-  import { cancelSleep, sleep } from "$lib/sleep.svelte";
-  import { fmt } from "$lib/player.svelte";
+  import { LIBRARY_ROWS, mergeRows, moveRow, shownRows, type RowId, type Rows } from "$lib/sidebarRows";
+  import { apple } from "$lib/apple.svelte";
+  import { sourceLine } from "$lib/sourceLine";
   import type { NavView } from "$lib/nav.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
 
@@ -30,14 +35,14 @@
     view,
     activePlaylistId,
     nowPlaying,
-    counts,
     playlists,
     playlistsError,
+    coverPathOf,
     folder,
     onnavigate,
     onopenplaylist,
-    onnewplaylist,
-    onpickfolder,
+    onadd,
+    onsettings,
   }: {
     pins: PinItem[];
     onopenpin: (i: number) => void;
@@ -47,72 +52,146 @@
     view: NavView;
     activePlaylistId?: string;
     nowPlaying: boolean;
-    counts: { albums: number; artists: number; tracks: number; playlists: number };
     playlists: Playlist[];
     playlistsError: string | null;
+    // the song whose cover stands for a playlist
+    coverPathOf: (p: Playlist) => string | undefined;
     folder: string | null;
     onnavigate: (v: NavView) => void;
     onopenplaylist: (id: string) => void;
-    onnewplaylist: () => void;
-    onpickfolder: () => void;
+    onadd: () => void;
+    onsettings: () => void;
   } = $props();
 
   // a drag ends in a click too: moved more than a few pixels, it was a drag
   let downY = 0;
   const dragged = (e: MouseEvent) => e.detail > 0 && Math.abs(e.clientY - downY) > 6;
 
-  let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
+  const narrow = new MediaQuery("max-width: 999px");
+  let chosen = $state(localStorage.getItem("sidebarFolded") === "1");
+  let folded = $derived(narrow.current || chosen);
+  function fold() {
+    chosen = !chosen;
+    localStorage.setItem("sidebarFolded", chosen ? "1" : "0");
+  }
 
-  let browse = $derived([
-    { id: "home" as const, label: "Home", Icon: House, count: null as number | null, key: "⌘⇧H" },
-    { id: "albums" as const, label: "Albums", Icon: Disc3, count: counts.albums, key: "⌘2" },
-    { id: "artists" as const, label: "Artists", Icon: MicVocal, count: counts.artists, key: "⌘3" },
-    { id: "tracks" as const, label: "Tracks", Icon: Music, count: counts.tracks, key: "⌘1" },
-    { id: "recents" as const, label: "Recents", Icon: History, count: null as number | null, key: "" },
-    { id: "playlists" as const, label: "Playlists", Icon: ListMusic, count: counts.playlists, key: "⌘4" },
-  ]);
+  let listOpen = $state(localStorage.getItem("playlistsOpen") === "1");
+  function toggleList() {
+    listOpen = !listOpen;
+    localStorage.setItem("playlistsOpen", listOpen ? "1" : "0");
+  }
+  let unfolded = $derived(listOpen && !folded);
+
+  let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
+  let stateLine = $derived(
+    sourceLine({ enabled: apple.enabled, loading: apple.loading, error: apple.error, state: apple.status.state }, folderName),
+  );
+  // the long form for the tooltip: the whole error, and the folder's path
+  let detail = $derived([apple.enabled ? apple.error : null, stateLine, folder].filter(Boolean).join(" · "));
+  // one row is current: an unfolded list marks the playlist itself, a folded one its parent row
+  const on = (v: NavView) => !nowPlaying && view === v && !activePlaylistId;
+  let playlistsOn = $derived(!nowPlaying && view === "playlists" && (!activePlaylistId || !unfolded));
+
+  const top = [
+    { id: "home" as const, label: "Home", Icon: House, key: "⌘⇧H" },
+    { id: "discover" as const, label: "Discover", Icon: Sparkles, key: "" },
+  ];
+  const LIB = {
+    added: { id: "added", label: "Recently added", Icon: Clock, key: "" },
+    favorites: { id: "favorites", label: "Favorites", Icon: Heart, key: "" },
+    albums: { id: "albums", label: "Albums", Icon: Disc3, key: "⌘2" },
+    artists: { id: "artists", label: "Artists", Icon: MicVocal, key: "⌘3" },
+    tracks: { id: "tracks", label: "Songs", Icon: Music, key: "⌘1" },
+    playlists: { id: "playlists", label: "Playlists", Icon: ListMusic, key: "⌘4" },
+  } as const;
+
+  // the user's order and hidden rows
+  const ROWS_KEY = "sidebarRows";
+  function savedRows() {
+    try {
+      return mergeRows(JSON.parse(localStorage.getItem(ROWS_KEY) ?? "null"));
+    } catch {
+      return mergeRows(null);
+    }
+  }
+  let rows = $state.raw<Rows>(savedRows());
+  let shown = $derived(shownRows(rows));
+  function setRows(next: Rows) {
+    rows = next;
+    localStorage.setItem(ROWS_KEY, JSON.stringify(next));
+  }
+  const move = (from: number, to: number) => setRows(moveRow(rows, from, to));
+
+  // also the keyboard way: the menu key or Shift+F10 on a row opens it
+  async function rowMenu(e: MouseEvent, id: RowId, i: number) {
+    e.preventDefault();
+    const menu = await Menu.new({
+      items: [
+        { text: "Move up", enabled: i > 0, action: () => move(i, i - 1) },
+        { text: "Move down", enabled: i < shown.length - 1, action: () => move(i, i + 1) },
+        { text: "Hide", enabled: shown.length > 1, action: () => setRows({ ...rows, hidden: [...rows.hidden, id] }) },
+        { item: "Separator" },
+        {
+          text: "Show hidden",
+          enabled: rows.hidden.length > 0,
+          items: rows.hidden.map((h) => ({
+            text: LIB[h].label,
+            action: () => setRows({ ...rows, hidden: rows.hidden.filter((x) => x !== h) }),
+          })),
+        },
+        { text: "Reset order", action: () => setRows({ ...rows, order: [...LIBRARY_ROWS] }) },
+      ],
+    });
+    await menu.popup();
+  }
 </script>
 
-<nav class="sidebar" aria-label="Library">
-  <div class="brand">
-    <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true">
-      <rect x="4" y="4" width="92" height="92" rx="20" fill="currentColor" opacity="0.12" />
-      <circle cx="50" cy="43" r="24" fill="currentColor" />
-      <circle cx="50" cy="43" r="5" fill="var(--ground)" />
-      <rect x="18" y="61" width="64" height="19" rx="3" fill="var(--ground)" />
-      <rect x="22" y="65" width="56" height="12" rx="2" fill="currentColor" />
-    </svg>
-    <span class="brand-name">Plinth</span>
+{#snippet item(it: (typeof top)[number])}
+  {@const Icon = it.Icon}
+  <button
+    type="button"
+    class="nav"
+    class:active={on(it.id)}
+    aria-current={on(it.id) ? "page" : undefined}
+    aria-label={it.label}
+    title={it.key ? `${it.label} (${it.key})` : it.label}
+    onclick={() => onnavigate(it.id)}
+  >
+    <Icon size={18} aria-hidden="true" />
+    <span class="cell label">{it.label}</span>
+  </button>
+{/snippet}
+
+<nav class="sidebar" class:folded aria-label="Library">
+  <div class="top" data-tauri-drag-region>
+    {#if !narrow.current}
+      <button
+        type="button"
+        class="icon small"
+        aria-pressed={chosen}
+        aria-label={chosen ? "Unfold sidebar" : "Fold sidebar"}
+        title={chosen ? "Unfold sidebar" : "Fold sidebar"}
+        onclick={fold}
+      >
+        <PanelLeft size={16} aria-hidden="true" />
+      </button>
+    {/if}
   </div>
 
-  <div class="group first"><span>Browse</span></div>
-  {#each browse as item (item.id)}
-    {@const active = view === item.id && !activePlaylistId && !nowPlaying}
-    {@const Icon = item.Icon}
-    <button
-      type="button"
-      class="nav lib"
-      class:active
-      aria-current={active ? "page" : undefined}
-      data-tip={item.key ? `${item.label} (${item.key})` : item.label}
-      data-tip-below
-      onclick={() => onnavigate(item.id)}
-    >
-      <Icon size={16} aria-hidden="true" />
-      <span class="cell">{item.label}</span>
-      {#if item.count !== null}<span class="num count">{item.count}</span>{/if}
-    </button>
-  {/each}
+  <div class="middle">
+    {#each top as it (it.id)}{@render item(it)}{/each}
 
-  {#if pins.length}
-    <div class="group"><span>Pinned</span></div>
-    <div class="pins">
+    {#if pins.length}
+      <div class="section"><span class="label">Pinned</span></div>
+      <div class="list">
       {#each pins as p, i (p.key)}
         <div class="pin" data-item={i}>
           <!-- the handle is the whole row: drag it, or Alt+↑/↓ -->
           <button
             type="button"
             class="nav handle"
+            aria-label={p.label}
+            title={p.label}
             use:reorder={{ index: i, count: pins.length, onmove: onmovepin }}
             onclick={(e) => (dragged(e) ? e.preventDefault() : onopenpin(i))}
             onpointerdown={(e) => (downY = e.clientY)}
@@ -121,157 +200,176 @@
               onpinmenu(i);
             }}
           >
-            {#if p.kind === "album"}
+            {#if p.kind === "artist"}
+              <span class="thumb plain"><MicVocal size={15} aria-hidden="true" /></span>
+            {:else if p.cover}
               <span class="thumb"><Cover path={p.cover} iconSize={12} /></span>
-            {:else if p.kind === "artist"}
-              <MicVocal size={16} aria-hidden="true" />
             {:else}
-              <ListMusic size={16} aria-hidden="true" />
+              <span class="thumb plain"><ListMusic size={15} aria-hidden="true" /></span>
             {/if}
-            <span class="cell">{p.label}</span>
+            <span class="cell label">{p.label}</span>
           </button>
         </div>
       {/each}
-    </div>
-  {/if}
+      </div>
+    {/if}
 
-  <div class="group">
-    <span>Playlists</span>
-    <button
-      type="button"
-      class="icon small"
-      onclick={onnewplaylist}
-      aria-label="New playlist"
-      data-tip="New playlist"
-    >
-      <Plus size={15} aria-hidden="true" />
-    </button>
-  </div>
-
-  <div class="playlist-list">
-    {#each playlists as p (p.id)}
-      {@const active = activePlaylistId === p.id && !nowPlaying}
-      <button
-        type="button"
-        class="nav"
-        class:active
-        aria-current={active ? "page" : undefined}
-        onclick={() => onopenplaylist(p.id)}
-        oncontextmenu={(e) => {
-          e.preventDefault();
-          onplaylistmenu(p);
-        }}
-      >
-        {#if p.rules}
-          <ListFilter class="smart" size={14} aria-label="Smart playlist" />
-        {/if}
-        <span class="cell">{p.name}</span>
+    <div class="section">
+      <span class="label">Library</span>
+      <button type="button" class="icon small" aria-label="Add music or a playlist" title="Add" onclick={onadd}>
+        <Plus size={17} aria-hidden="true" />
       </button>
-    {:else}
-      <p class="hint">No playlists yet. Click + to make one.</p>
-    {/each}
+    </div>
+    <!-- shortcut: drag counts rows of one height, so past an unfolded playlist list it goes further; measure rows if that annoys -->
+    <div class="list">
+      {#each shown as id, i (id)}
+        {@const it = LIB[id]}
+        {@const Icon = it.Icon}
+        {@const active = id === "playlists" ? playlistsOn : on(id)}
+        <div class="parent" data-item={i}>
+          <button
+            type="button"
+            class="nav handle"
+            class:active
+            aria-current={active ? "page" : undefined}
+            aria-label={it.label}
+            title={it.key ? `${it.label} (${it.key})` : it.label}
+            use:reorder={{ index: i, count: shown.length, onmove: move }}
+            onclick={(e) => (dragged(e) ? e.preventDefault() : onnavigate(id))}
+            onpointerdown={(e) => (downY = e.clientY)}
+            oncontextmenu={(e) => rowMenu(e, id, i)}
+          >
+            <Icon size={18} aria-hidden="true" />
+            <span class="cell label">{it.label}</span>
+          </button>
+          {#if id === "playlists" && !folded}
+            <button
+              type="button"
+              class="icon small chevron"
+              class:open={listOpen}
+              aria-expanded={listOpen}
+              aria-controls="side-playlists"
+              aria-label={listOpen ? "Hide playlists" : "Show playlists"}
+              onclick={toggleList}
+            >
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          {/if}
+        </div>
+        {#if id === "playlists" && unfolded}
+          <div class="children" id="side-playlists">
+            {#each playlists as p (p.id)}
+              {@const here = activePlaylistId === p.id && !nowPlaying}
+              <button
+                type="button"
+                class="nav child"
+                class:active={here}
+                aria-current={here ? "page" : undefined}
+                title={p.name}
+                onclick={() => onopenplaylist(p.id)}
+                oncontextmenu={(e) => {
+                  e.preventDefault();
+                  onplaylistmenu(p);
+                }}
+              >
+                <span class="thumb"><Cover path={coverPathOf(p)} iconSize={12} /></span>
+                <span class="cell">{p.name}</span>
+                {#if p.rules}<ListFilter class="mark" size={13} aria-label="Smart playlist" />{/if}
+              </button>
+            {:else}
+              <p class="hint">No playlists yet.</p>
+            {/each}
+          </div>
+        {/if}
+      {/each}
+    </div>
     {#if playlistsError}
       <p class="error" role="alert">{playlistsError}</p>
     {/if}
   </div>
 
   <div class="foot">
-    {#if sleep.on}
-      <div class="sleep" role="group" aria-label="Sleep timer">
-        <span class="cell">{sleep.endOfSong ? "Stops after this song" : "Stops in"}</span>
-        <span class="num">{fmt(sleep.left)}</span>
-        <button type="button" class="icon small" onclick={cancelSleep} aria-label="Cancel sleep timer" data-tip="Cancel">
-          <X size={14} aria-hidden="true" />
-        </button>
-      </div>
-    {/if}
     <button
       type="button"
-      class="nav switcher"
-      class:choose={!folder}
-      onclick={onpickfolder}
-      data-tip={folder ? `Change music folder (${folder})` : "Choose your music folder"}
+      class="nav sources"
+      class:active={on("settings")}
+      aria-current={on("settings") ? "page" : undefined}
+      aria-label="Sources and settings"
+      title="Sources and settings (⌘,) · {detail}"
+      onclick={onsettings}
     >
-      <Folder size={16} aria-hidden="true" />
-      <span class="cell">{folderName ?? "Choose folder"}</span>
-    </button>
-    <button
-      type="button"
-      class="nav lib"
-      class:active={view === "settings" && !nowPlaying}
-      aria-current={view === "settings" && !nowPlaying ? "page" : undefined}
-      data-tip="Settings (⌘,)"
-      onclick={() => onnavigate("settings")}
-    >
-      <Settings size={16} aria-hidden="true" />
-      <span class="cell">Settings</span>
+      <Settings size={18} aria-hidden="true" />
+      <span class="two label">
+        <span class="cell">Sources and settings</span>
+        <small class="cell">{stateLine}</small>
+      </span>
     </button>
   </div>
 </nav>
 
 <style>
   .sidebar {
-    grid-row: 1 / -1;
-    grid-column: 1;
     display: flex;
     flex-direction: column;
+    width: var(--sidebar-w);
     min-height: 0;
-    padding: 14px 12px 12px;
-    overflow-y: auto;
-    background: var(--ground);
-    border-right: 1px solid var(--rule);
     box-sizing: border-box;
+    padding: 0 12px 10px;
+    background: var(--surface);
+    border-right: 1px solid var(--rule);
+    user-select: none;
   }
-  .brand {
+  .sidebar.folded {
+    width: var(--rail-w);
+    padding: 0 10px 10px;
+  }
+  .top {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: 10px;
-    padding: 2px 10px 14px;
-    flex: none;
+    justify-content: flex-end;
+    height: var(--top-h);
   }
-  .brand-mark {
-    width: 24px;
-    height: 24px;
-    flex: none;
-    color: var(--text);
+  .folded .top {
+    justify-content: center;
   }
-  .brand-name {
-    font-size: 15px;
-    font-weight: 650;
-    letter-spacing: -0.02em;
-    color: var(--text);
-  }
-  .group {
+  .middle {
     display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-height: 0;
+    /* room for the focus ring, which the scroll box would clip */
+    margin: 0 -3px;
+    padding: 0 3px 8px;
+    overflow: hidden auto;
+    scrollbar-width: thin;
+  }
+  .section {
+    display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
-    flex: none;
-    padding: 14px 2px 6px 10px;
-    font-size: 11px;
+    min-height: 26px;
+    padding: 14px 4px 4px 10px;
+    font-size: var(--fs-small);
     font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
     color: var(--faint);
   }
-  .group.first {
-    padding-top: 2px;
-  }
-  .playlist-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    /* pins must not squeeze the playlists away; the whole bar scrolls instead */
-    min-height: 72px;
-    overflow-y: auto;
-    padding-bottom: 8px;
+  .folded .section {
+    justify-content: center;
+    min-height: 0;
+    padding: 8px 0 2px;
+    border-top: 1px solid var(--rule);
+    margin-top: 8px;
   }
   .nav {
     all: unset;
     box-sizing: border-box;
     display: flex;
+    flex: none;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
     width: 100%;
     min-height: 34px;
     padding: 0 10px;
@@ -279,13 +377,11 @@
     color: var(--muted);
     font-size: 13.5px;
     cursor: pointer;
-    flex: none;
   }
   .nav :global(svg) {
     flex: none;
   }
   .nav:hover:not(.active) {
-    background: var(--surface);
     color: var(--text);
   }
   .nav.active {
@@ -293,24 +389,85 @@
     color: var(--text);
     font-weight: 600;
   }
-  .lib.active :global(svg) {
-    color: var(--accent);
-  }
   .nav:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
-  .count {
-    margin-left: auto;
-    font-size: 11.5px;
-    color: var(--faint);
+  .folded .nav,
+  .folded .parent .nav {
+    justify-content: center;
+    padding: 0;
+  }
+  .folded .label {
+    display: none;
   }
   .icon.small {
     width: 24px;
     height: 24px;
   }
+  .list {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pin {
+    position: relative;
+  }
+  .nav.handle {
+    touch-action: none;
+  }
+  .pin .nav {
+    gap: 10px;
+  }
+  .thumb {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+  }
+  .thumb.plain {
+    height: 24px;
+    border-radius: var(--radius-control);
+    background: var(--raised);
+  }
+  .thumb :global(.cover) {
+    width: 24px;
+  }
+  .parent {
+    position: relative;
+    flex: none;
+  }
+  .parent .nav:not(:only-child) {
+    padding-right: 36px;
+  }
+  .chevron {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+  }
+  .chevron :global(svg) {
+    transition: transform 140ms ease;
+  }
+  .chevron.open :global(svg) {
+    transform: rotate(90deg);
+  }
+  .children {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .nav.child {
+    gap: 10px;
+    padding-left: 22px;
+  }
+  .nav.child :global(.mark) {
+    margin-left: auto;
+    color: var(--faint);
+  }
   .hint {
-    margin: 4px 10px;
+    margin: 4px 10px 4px 22px;
     font-size: var(--fs-small);
     color: var(--faint);
   }
@@ -319,60 +476,43 @@
     font-size: var(--fs-small);
     color: var(--negative);
   }
-  .pins {
-    display: flex;
-    flex-direction: column;
-    flex: none;
-    gap: 2px;
-  }
-  .pin {
-    position: relative;
-  }
-  .nav.handle {
-    touch-action: none;
-  }
-  .thumb {
-    flex: none;
-    width: 20px;
-  }
-  .sleep {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 2px 4px 10px;
-    font-size: var(--fs-small);
-    color: var(--muted);
-  }
-  .sleep .num {
-    margin-left: auto;
+  .folded .error {
+    display: none;
   }
   .foot {
     flex: none;
-    margin-top: auto;
-    padding-top: 10px;
+    padding-top: 8px;
     border-top: 1px solid var(--rule);
+  }
+  .sources {
+    min-height: 46px;
+  }
+  .two {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    min-width: 0;
+    line-height: 1.35;
   }
-  /* a short window: tighter rows keep Settings on screen, and the whole bar scrolls if even that is not enough */
+  small {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--faint);
+  }
+  /* a short window: every row of the icon rail still fits */
   @media (max-height: 560px) {
     .nav {
       min-height: 28px;
     }
-    .playlist-list {
-      min-height: 30px;
+    .chevron {
+      top: 2px;
+    }
+    .sources {
+      min-height: 40px;
     }
   }
-  /* before a folder is chosen this is the one thing to do, so it carries the accent */
-  .switcher.choose {
-    background: var(--accent-tint);
-    box-shadow: inset 0 0 0 1px var(--accent);
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .switcher.choose:hover {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 20%, var(--ground));
+  @media (prefers-reduced-motion: reduce) {
+    .chevron :global(svg) {
+      transition: none;
+    }
   }
 </style>

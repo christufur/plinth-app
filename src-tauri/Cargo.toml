@@ -34,6 +34,33 @@ notify-debouncer-mini = "0.8.0"
 # zbus instead of the default libdbus: pure Rust, so Linux builds need no system D-Bus dev package
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSDistributedNotificationCenter",
+    "NSError",
+    "NSNotification",
+    "NSObject",
+    "NSPredicate",
+    "NSRunLoop",
+    "NSString",
+    "NSURL",
+    "NSValue",
+    "block2",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSBitmapImageRep",
+    "NSImage",
+    "NSRunningApplication",
+    "NSWorkspace",
+    "block2",
+] }
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

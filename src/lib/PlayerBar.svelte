@@ -4,15 +4,21 @@
   import Heart from "@lucide/svelte/icons/heart";
   import ImageIcon from "@lucide/svelte/icons/image";
   import ListMusic from "@lucide/svelte/icons/list-music";
-  import MicVocal from "@lucide/svelte/icons/mic-vocal";
+  import MessageSquareText from "@lucide/svelte/icons/message-square-text";
+  import Speaker from "@lucide/svelte/icons/speaker";
+  import Timer from "@lucide/svelte/icons/timer";
+  import { Menu } from "@tauri-apps/api/menu";
   import PictureInPicture2 from "@lucide/svelte/icons/picture-in-picture-2";
   import X from "@lucide/svelte/icons/x";
-  import { player, upcoming } from "$lib/player.svelte";
+  import { fmt, player, upcoming } from "$lib/player.svelte";
+  import { audio, refreshDevices, setDevice } from "$lib/audio.svelte";
+  import { cancelSleep, sleep, sleepAtSongEnd, sleepIn } from "$lib/sleep.svelte";
+  import { SLEEP_MINUTES } from "$lib/sleep";
+  import { setPanel, shell, type Panel } from "$lib/nav.svelte";
   import { library, coverOf, fetchedArt, type Track } from "$lib/library.svelte";
   import { ensureCover } from "$lib/online.svelte";
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
-  import QueuePopover from "$lib/QueuePopover.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
@@ -23,18 +29,28 @@
   let title = $derived(current?.title ?? (player.track ? "—" : "Not playing"));
   let fav = $derived(isFavorite(player.track));
 
-  let queueOpen = $state(false);
-  let queueBox: HTMLElement;
-  let queueBtn: HTMLButtonElement;
-  function closeQueue() {
-    queueOpen = false;
-    queueBtn.focus();
-  }
+  const togglePanel = (p: Panel) => setPanel(shell.panel === p ? null : p);
 
-  // reactive variables for marquee animation
-  let titleW = $state(0);
-  let textW = $state(0);
-  let overflow = $derived(textW > titleW + 1);
+  // native menus, as everywhere else in the app
+  async function outputMenu() {
+    await refreshDevices();
+    const choice = (text: string, id: string | null) => ({ text, checked: audio.device === id, action: () => void setDevice(id) });
+    const menu = await Menu.new({
+      items: [choice("System default", null), { item: "Separator" }, ...audio.devices.map((d) => choice(d.name, d.id))],
+    });
+    await menu.popup();
+  }
+  async function sleepMenu() {
+    const menu = await Menu.new({
+      items: [
+        { text: "Cancel sleep timer", action: cancelSleep },
+        { item: "Separator" },
+        ...SLEEP_MINUTES.map((m) => ({ text: `${m} minutes`, action: () => sleepIn(m) })),
+        { text: "End of this song", action: sleepAtSongEnd },
+      ],
+    });
+    await menu.popup();
+  }
 
   // cover for the playing track
   let cover = $state<string | null>(null);
@@ -55,8 +71,6 @@
   let shown = $derived(cover ?? (player.track ? (fetchedArt.byPath[player.track] ?? null) : null));
 </script>
 
-<!-- click outside the queue panel closes it -->
-<svelte:window onpointerdown={(e) => queueOpen && !queueBox.contains(e.target as Node) && (queueOpen = false)} />
 
 <footer class="player-bar">
   <div class="now">
@@ -76,18 +90,11 @@
         type="button"
         class="title"
         class:idle={!player.track}
-        class:fade={overflow}
         title={current ? title : undefined}
         disabled={!current?.album}
         onclick={() => current && onopen(current, "albums")}
-        bind:clientWidth={titleW}
       >
-        <div class="marquee" class:scrolling={overflow}>
-          <span bind:clientWidth={textW}>{title}</span>
-          {#if overflow}
-            <span aria-hidden="true">{title}</span>
-          {/if}
-        </div>
+        {title}
       </button>
       {#if playbackError.message}
         <div class="error-row" role="alert">
@@ -104,32 +111,15 @@
         </div>
       {:else if player.track}
         <div class="sub">
-          <button
-            type="button"
-            class="sub-link"
-            disabled={!current}
-            onclick={() => current && onopen(current, "artists")}
-          >
+          <button type="button" class="sub-link" disabled={!current} onclick={() => current && onopen(current, "artists")}>
             {current?.artist ?? "No artist"}
           </button>
-          {#if current?.album}
-            <span class="album-part">
-              <span class="sep" aria-hidden="true">·</span>
-              <button
-                type="button"
-                class="sub-link"
-                onclick={() => current && onopen(current, "albums")}
-              >
-                {current.album}
-              </button>
-            </span>
-          {/if}
         </div>
       {/if}
     </div>
     <button
       type="button"
-      class="icon fav-btn"
+      class="icon bar-icon"
       class:on={fav}
       aria-pressed={fav}
       aria-label={fav ? "Remove from favorites" : "Add to favorites"}
@@ -147,41 +137,54 @@
   </div>
 
   <div class="side">
-    <button
-      type="button"
-      class="icon bar-icon lyrics-btn"
-      aria-label="Open Now Playing and lyrics"
-      data-tip="Lyrics & Now Playing (⌘5)"
-      disabled={!player.track}
-      onclick={onnowplaying}
-    >
-      <MicVocal size={16} />
-    </button>
-    <div class="queue-box" bind:this={queueBox}>
+    {#if sleep.on}
       <button
         type="button"
-        class="queue-btn"
-        bind:this={queueBtn}
-        aria-expanded={queueOpen}
-        aria-label="Queue, {upcoming()} up next"
-        data-tip="Queue: what plays next"
-        data-tip-end
-        onclick={() => (queueOpen = !queueOpen)}
+        class="sleep"
+        aria-label="Sleep timer, {sleep.endOfSong ? 'stops after this song' : 'stops in'} {fmt(sleep.left)}"
+        data-tip={sleep.endOfSong ? "Stops after this song" : "Sleep timer"}
+        onclick={sleepMenu}
       >
-        <ListMusic size={15} />
-        <span class="queue-word">Queue · </span><span class="queue-count">{upcoming()}</span>
+        <Timer size={15} aria-hidden="true" />
+        <span class="num">{fmt(sleep.left)}</span>
       </button>
-      {#if queueOpen}<QueuePopover onclose={closeQueue} />{/if}
-    </div>
+    {/if}
     <button
       type="button"
-      class="icon bar-icon popout-btn"
+      class="icon bar-icon"
+      class:on={shell.panel === "lyrics"}
+      data-panel="lyrics"
+      aria-pressed={shell.panel === "lyrics"}
+      aria-label="Lyrics"
+      data-tip="Lyrics"
+      onclick={() => togglePanel("lyrics")}
+    >
+      <MessageSquareText size={18} />
+    </button>
+    <button
+      type="button"
+      class="icon bar-icon"
+      class:on={shell.panel === "queue"}
+      data-panel="queue"
+      aria-pressed={shell.panel === "queue"}
+      aria-label="Up next, {upcoming()} songs"
+      data-tip="Up next"
+      onclick={() => togglePanel("queue")}
+    >
+      <ListMusic size={18} />
+    </button>
+    <button
+      type="button"
+      class="icon bar-icon"
       aria-label="Open mini player"
       data-tip="Mini player: small window that stays on top"
       data-tip-end
       onclick={() => invoke("open_popout")}
     >
-      <PictureInPicture2 size={16} />
+      <PictureInPicture2 size={18} />
+    </button>
+    <button type="button" class="icon bar-icon" aria-label="Output device" data-tip="Output device" data-tip-end onclick={outputMenu}>
+      <Speaker size={18} />
     </button>
     <VolumeControl />
   </div>
@@ -189,19 +192,17 @@
 
 <style>
   .player-bar {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 20;
     display: grid;
-    grid-template-columns: minmax(15rem, 1fr) minmax(18rem, 32rem) minmax(max-content, 1fr);
-    gap: 18px;
+    grid-template-columns: minmax(240px, 1fr) minmax(240px, 560px) minmax(max-content, 1fr);
+    gap: 24px;
     align-items: center;
     box-sizing: border-box;
+    min-width: 0;
     height: var(--bar-h);
-    padding: 0 20px;
-    background: var(--ground);
+    padding: 0 18px;
+    background: var(--surface);
     border-top: 1px solid var(--rule);
   }
   .now {
@@ -214,14 +215,14 @@
     padding: 0;
     border: 1px solid var(--rule);
     cursor: pointer;
-    width: 48px;
-    height: 48px;
+    width: 54px;
+    height: 54px;
     flex: none;
     display: grid;
     place-items: center;
     border-radius: var(--radius-row);
     /* no clipping on the button: the tip hangs outside it, and the image rounds its own corners */
-    background: var(--surface);
+    background: var(--raised);
     color: var(--faint);
   }
   .cover:disabled {
@@ -244,9 +245,10 @@
     display: block;
     box-sizing: border-box;
     width: 100%;
-    cursor: pointer;
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: pointer;
     font-size: 13.5px;
     font-weight: 600;
     line-height: 1.35;
@@ -260,13 +262,6 @@
     color: var(--muted);
     font-weight: 500;
   }
-  /* soft edge shows the title runs on; hovering holds it still to read */
-  .title.fade {
-    mask-image: linear-gradient(90deg, currentColor 88%, transparent);
-  }
-  .title:hover .marquee {
-    animation-play-state: paused;
-  }
   .sub {
     display: flex;
     align-items: center;
@@ -276,17 +271,6 @@
     font-size: var(--fs-small);
     line-height: 1.35;
     color: var(--muted);
-  }
-  .album-part {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    flex: 0 1 auto;
-  }
-  .sep {
-    flex: none;
-    color: var(--faint);
   }
   .sub-link {
     all: unset;
@@ -343,8 +327,7 @@
   .error-dismiss:hover {
     background: var(--surface);
   }
-  .fav-btn,
-  .bar-icon {
+  .player-bar .bar-icon {
     width: 32px;
     height: 32px;
   }
@@ -352,84 +335,45 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 0;
     width: 100%;
     min-width: 0;
+  }
+  .center :global(.controls .play) {
+    width: 36px;
+    height: 36px;
+  }
+  .center :global(.controls .icon) {
+    width: 34px;
+    height: 34px;
   }
   .side {
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
-  .queue-box {
-    /* the queue panel opens above this */
-    position: relative;
-  }
-  .queue-btn {
+  .sleep {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 12px;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius-pill);
-    background: transparent;
-    color: var(--muted);
-    font-size: var(--fs-small);
-    font-weight: 500;
-    white-space: nowrap;
+    gap: 5px;
+    height: 30px;
+    padding: 0 6px;
+    border: none;
+    border-radius: var(--radius-control);
+    background: none;
+    font-size: 11.5px;
+    color: var(--accent);
     cursor: pointer;
   }
-  .queue-btn:hover {
-    color: var(--text);
-    background: var(--surface);
-  }
-  .queue-btn[aria-expanded="true"] {
+  .sleep:hover {
     background: var(--raised);
-    border-color: var(--control);
-    color: var(--text);
   }
-  .queue-count {
-    font-family: var(--font-num);
-  }
-  .marquee {
-    display: inline-block;
-    width: max-content;
-  }
-  .marquee.scrolling {
-    animation: marquee 10s linear infinite;
-  }
-  /* inline spans report clientWidth 0, so the text width needs inline-block */
-  .marquee span {
-    display: inline-block;
-  }
-  /* gap between the two copies, same on both so -50% lands on the second copy;
-     margin, not padding, because clientWidth leaves margin out of the overflow check */
-  .marquee.scrolling span {
-    margin-right: 3rem;
-  }
-
-  @media (max-width: 1100px) {
+  /* narrow windows: the volume line goes first (VolumeControl), then sizes; no control is dropped */
+  @media (max-width: 900px) {
     .player-bar {
-      grid-template-columns: minmax(12rem, 1fr) minmax(16rem, 26rem) max-content;
-      gap: 14px;
-      padding: 0 14px;
-    }
-    .album-part {
-      display: none;
-    }
-    .queue-word {
-      display: none;
-    }
-    .queue-btn {
-      padding: 0 10px;
-    }
-  }
-  @media (max-width: 820px) {
-    .player-bar {
-      grid-template-columns: minmax(11rem, 1fr) minmax(14.5rem, 1.15fr) max-content;
-      gap: 10px;
+      grid-template-columns: minmax(230px, 1fr) minmax(0, 1.1fr) max-content;
+      gap: 12px;
       padding: 0 12px;
     }
     .now {
@@ -439,30 +383,22 @@
       width: 44px;
       height: 44px;
     }
-    .popout-btn {
-      display: none;
-    }
     .side {
-      gap: 4px;
+      gap: 0;
     }
-  }
-  @media (max-width: 660px) {
-    .fav-btn,
-    .lyrics-btn {
-      display: none;
+    .player-bar .bar-icon {
+      width: 30px;
+      height: 30px;
     }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .marquee.scrolling {
-      animation: none;
+    .center :global(.controls) {
+      gap: 0;
     }
-  }
-  @keyframes marquee {
-    from {
-      transform: translateX(0);
+    .center :global(.controls .icon) {
+      width: 30px;
+      height: 30px;
     }
-    to {
-      transform: translateX(-50%);
+    .center :global(.progress) {
+      gap: 6px;
     }
   }
 </style>

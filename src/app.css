@@ -38,12 +38,14 @@
   --radius-dialog: 16px;
   --radius-pill: 999px;
   --row-h: 36px;
-  --sidebar-w: 220px;
-  --top-h: 56px;
+  --sidebar-w: 236px;
+  --rail-w: 64px;
+  --panel-w: 340px;
+  --top-h: 48px;
   /* player bar: fixed so it can't jump, and the page leaves room for it */
   --bar-h: 76px;
-  --pad: 28px;
-  --fs-title: 26px;
+  --pad: 30px;
+  --fs-title: 30px;
   --fs-small: 12px;
   --ambient-blur: 70px;
 }
@@ -74,7 +76,7 @@ h3 {
   font-weight: 600;
 }
 
-/* round icon button (Lucide icons), shared by PlayerBar and QueuePopover */
+/* round icon button (Lucide icons), shared by the player bar, top strip and side panel */
 .icon {
   display: grid;
   place-items: center;
@@ -263,13 +265,6 @@ button.row.active .num:first-child {
 /* an expanded control (the queue, the popout volume) is already showing what it does, so its tip would just sit on top of that */
 [data-tip][aria-expanded="true"]::before {
   content: none;
-}
-/* the sidebar scrolls, so it clips whatever leaves it: its tips hang right and wrap sooner to stay inside */
-nav [data-tip]::before {
-  left: auto;
-  right: 0;
-  max-width: 12rem;
-  transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-tip]::before {

@@ -268,7 +268,7 @@
     onkeydown={onKeyDown}
   >
     {#if !track}
-      <p class="status">No track playing.</p>
+      <p class="status">No song playing.</p>
     {:else if loading}
       <p class="status">Looking up lyrics…</p>
     {:else if lines.length}

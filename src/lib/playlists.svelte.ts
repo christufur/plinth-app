@@ -51,7 +51,7 @@ export function add(name = `New playlist ${playlists.playlists.length + 1}`): st
 }
 
 // fixed id, so the heart always finds the same playlist
-const FAVORITES = "favorites";
+export const FAVORITES = "favorites";
 
 export const isFavorite = (path: string | null) =>
   !!path && !!playlists.playlists.find((p) => p.id === FAVORITES)?.tracks.includes(path);
