@@ -97,3 +97,28 @@ export function stepUp<T>({ context, at, queue }: { context: T[]; at: number; qu
     queue: queue.slice(returned),
   };
 }
+
+type SourceTrack = { path: string; album: string | null; artist: string | null; album_artist: string | null };
+
+// what the playing list is called, worked out from its songs; null when they share no name
+export function listName(
+  context: readonly string[],
+  trackOf: (path: string) => SourceTrack | undefined,
+  playlists: readonly { name: string; tracks: readonly string[] }[],
+): string | null {
+  if (context.length < 2) return null;
+  const set = new Set(context);
+  const list = playlists.find((p) => p.tracks.length === context.length && p.tracks.every((t) => set.has(t)));
+  if (list) return list.name;
+  const first = trackOf(context[0]);
+  if (!first) return null;
+  const all = (same: (t: SourceTrack) => boolean) =>
+    context.every((p) => {
+      const t = trackOf(p);
+      return !!t && same(t);
+    });
+  const by = (t: SourceTrack) => t.album_artist ?? t.artist;
+  if (first.album && all((t) => t.album === first.album && by(t) === by(first))) return first.album;
+  const artist = by(first);
+  return artist && all((t) => by(t) === artist) ? artist : null;
+}
