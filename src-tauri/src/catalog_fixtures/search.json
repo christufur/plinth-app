@@ -1,0 +1,35 @@
+{
+  "resultCount": 3,
+  "results": [
+    {
+      "wrapperType": "track",
+      "kind": "song",
+      "trackId": 2001,
+      "artistName": "North Hall",
+      "collectionName": "Glass Field",
+      "trackName": "Static Bloom",
+      "trackViewUrl": "https://music.apple.com/us/album/static-bloom/2000?i=2001&uo=4",
+      "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/11/22/33/cover.jpg/100x100bb.jpg",
+      "trackTimeMillis": 201000,
+      "trackExplicitness": "notExplicit",
+      "releaseDate": "2026-10-17T12:00:00Z"
+    },
+    {
+      "wrapperType": "collection",
+      "collectionType": "Album",
+      "collectionId": 1001,
+      "artistName": "North Hall",
+      "collectionName": "Glass Field",
+      "collectionViewUrl": "https://music.apple.com/us/album/glass-field/1001?uo=4",
+      "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/cover.jpg/100x100bb.jpg",
+      "collectionExplicitness": "explicit",
+      "releaseDate": "2026-11-02T08:00:00Z"
+    },
+    {
+      "wrapperType": "artist",
+      "artistId": 3001,
+      "artistName": "North Hall",
+      "artistLinkUrl": "https://music.apple.com/us/artist/north-hall/3001?uo=4"
+    }
+  ]
+}

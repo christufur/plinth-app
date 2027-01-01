@@ -37,6 +37,7 @@ use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, P
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
+mod catalog;
 mod eq;
 mod online;
 mod player;
@@ -1378,7 +1379,10 @@ pub fn run() {
             load_plays,
             clear_plays,
             open_popout,
-            set_now_playing
+            set_now_playing,
+            catalog::catalog_charts,
+            catalog::catalog_search,
+            catalog::catalog_album
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

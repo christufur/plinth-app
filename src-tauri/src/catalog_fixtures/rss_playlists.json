@@ -1,0 +1,15 @@
+{
+  "feed": {
+    "title": "Top Playlists",
+    "country": "us",
+    "results": [
+      {
+        "id": "pl.abc123",
+        "name": "Night Drive",
+        "kind": "playlists",
+        "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Features/v4/44/55/66/art.png/100x100SC.DN02.jpg?l=en-US",
+        "url": "https://music.apple.com/us/playlist/night-drive/pl.abc123"
+      }
+    ]
+  }
+}
