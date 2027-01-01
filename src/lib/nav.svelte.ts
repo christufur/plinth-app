@@ -4,6 +4,7 @@ import { tick } from "svelte";
 import { albumKey, artistOf, genreOf, library } from "$lib/library.svelte";
 import { FAVORITES, allPlaylists } from "$lib/playlists.svelte";
 import { inSource, isApple, listInSource, type Source } from "$lib/source";
+import { cut, morph } from "$lib/motion";
 import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
 
 export type NavView =
@@ -79,13 +80,20 @@ async function restore() {
   if (scroller) scroller.scrollTop = scroll;
 }
 
+// the mark of a page's own cover, shared by its tile and its header
+const coverKey = (sel: Place["sel"]) => (sel ? `${sel.kind === "albums" ? "album" : sel.kind}:${sel.v}` : null);
+
 function visit(view: NavView, sel: Place["sel"] = null, query = "") {
-  save();
-  nav.nowPlaying = false;
-  Object.assign(nav, { view, sel, query });
-  const next = push(trail, { view, sel, query, scroll: 0 });
-  if (next !== trail) trail = next;
-  restore();
+  cut();
+  // under Now Playing no tile is in sight
+  morph(nav.nowPlaying ? null : coverKey(sel), 260, () => {
+    save();
+    nav.nowPlaying = false;
+    Object.assign(nav, { view, sel, query });
+    const next = push(trail, { view, sel, query, scroll: 0 });
+    if (next !== trail) trail = next;
+    restore();
+  });
 }
 
 export const go = (view: NavView) => visit(view);
@@ -102,10 +110,13 @@ export function reselect(sel: NonNullable<Place["sel"]>) {
 export const search = (query: string) => visit("tracks", null, query);
 
 export function showNowPlaying(on: boolean) {
+  cut();
   if (on === nav.nowPlaying) return;
-  if (on) save();
-  nav.nowPlaying = on;
-  if (!on) restore();
+  morph("now", on ? 260 : 200, () => {
+    if (on) save();
+    nav.nowPlaying = on;
+    if (!on) restore();
+  });
 }
 
 let names = $derived.by(() => {
@@ -127,10 +138,21 @@ function move(dir: -1 | 1) {
   save();
   const next = step(trail, dir, exists);
   if (!next) return;
-  trail = next;
   const { view, sel, query } = next.list[next.at];
-  Object.assign(nav, { view, sel, query });
-  restore();
+  // back takes the cover of the page it leaves, forward that of the page it enters
+  const key = coverKey(dir < 0 ? (nav.sel ?? sel) : (sel ?? nav.sel));
+  morph(key, dir < 0 ? 200 : 260, () => {
+    trail = next;
+    Object.assign(nav, { view, sel, query });
+    restore();
+  });
 }
-export const back = () => (nav.nowPlaying ? showNowPlaying(false) : move(-1));
-export const forward = () => !nav.nowPlaying && move(1);
+export function back() {
+  cut();
+  if (nav.nowPlaying) showNowPlaying(false);
+  else move(-1);
+}
+export function forward() {
+  cut();
+  if (!nav.nowPlaying) move(1);
+}

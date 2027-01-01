@@ -205,7 +205,7 @@
               else collectionMenu({ kind: "album", id: album.key }, album.tracks.map((t) => t.path));
             }}
           >
-            <div class="cover-frame">
+            <div class="cover-frame" data-morph="album:{album.key}">
               <Cover path={album.coverPath} />
               <button
                 type="button"
