@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
-  import { invoke } from "@tauri-apps/api/core";
   import { getName, getVersion } from "@tauri-apps/api/app";
   import Palette from "@lucide/svelte/icons/palette";
   import Volume2 from "@lucide/svelte/icons/volume-2";
@@ -12,55 +11,25 @@
   import {
     KEYBOARD_SHORTCUTS,
     SETTINGS_SECTIONS,
-    defaultEqState,
-    defaultReplayGainState,
-    errorMessage,
     themeStatus,
-    type AudioDevice,
-    type EqState,
-    type ReplayGainState,
     type SettingsSection,
   } from "$lib/settings";
+  import { audio, autoPreamp, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
   import SoundSettings from "$lib/SoundSettings.svelte";
-
-  export type SoundController = {
-    devices: readonly AudioDevice[];
-    deviceId: string | null;
-    eq: EqState;
-    replaygain: ReplayGainState;
-    loadingDevices?: boolean;
-    error?: string | null;
-    onrefreshdevices?: () => void;
-    ondevice?: (id: string | null) => void;
-    oneq?: (next: EqState) => void;
-    onreplaygain?: (next: ReplayGainState) => void;
-    ondismisserror?: () => void;
-  };
 
   let {
     section = "appearance",
     onimport,
-    sound,
   }: {
     section?: SettingsSection;
     onimport?: () => void;
-    sound?: SoundController;
   } = $props();
 
   let activeSection = $state<SettingsSection>(untrack(() => section));
   $effect(() => {
     activeSection = section;
   });
-
-  // Fallback audio state until src/lib/audio.svelte.ts is wired into Settings.
-  let localDevices = $state<AudioDevice[]>([]);
-  let localDeviceId = $state<string | null>(null);
-  let localEq = $state<EqState>(defaultEqState());
-  let localReplayGain = $state<ReplayGainState>(defaultReplayGainState());
-  let localLoadingDevices = $state(false);
-  let localSoundError = $state<string | null>(null);
-  let devicesLoadedOnce = false;
 
   let appName = $state("Plinth");
   let appVersion = $state<string | null>(null);
@@ -71,68 +40,6 @@
     library: Folder,
     about: Info,
   } as const;
-
-  async function refreshLocalDevices() {
-    localLoadingDevices = true;
-    localSoundError = null;
-    try {
-      const res = await invoke<AudioDevice[]>("audio_devices");
-      if (Array.isArray(res)) {
-        localDevices = res;
-      } else {
-        localDevices = [];
-        localSoundError = "Audio output devices are not available in this build yet.";
-      }
-    } catch (err) {
-      localSoundError = `Could not load audio devices: ${errorMessage(err, "command unavailable")}`;
-    } finally {
-      localLoadingDevices = false;
-    }
-  }
-
-  async function setLocalDevice(id: string | null) {
-    localDeviceId = id;
-    localSoundError = null;
-    try {
-      await invoke("set_audio_device", { id });
-    } catch (err) {
-      localSoundError = `Could not switch output device: ${errorMessage(err, "command failed")}`;
-    }
-  }
-
-  async function setLocalEq(next: EqState) {
-    localEq = next;
-    localSoundError = null;
-    try {
-      await invoke("set_eq", {
-        enabled: next.enabled,
-        preamp: next.preamp,
-        gains: next.gains,
-      });
-    } catch (err) {
-      localSoundError = `Could not update equaliser: ${errorMessage(err, "command failed")}`;
-    }
-  }
-
-  async function setLocalReplayGain(next: ReplayGainState) {
-    localReplayGain = next;
-    localSoundError = null;
-    try {
-      await invoke("set_replaygain", {
-        mode: next.mode,
-        preamp: next.preamp,
-      });
-    } catch (err) {
-      localSoundError = `Could not update volume levelling: ${errorMessage(err, "command failed")}`;
-    }
-  }
-
-  $effect(() => {
-    if (activeSection === "sound" && !sound && !devicesLoadedOnce) {
-      devicesLoadedOnce = true;
-      refreshLocalDevices();
-    }
-  });
 
   onMount(async () => {
     try {
@@ -212,17 +119,16 @@
         <ThemeGallery />
       {:else if activeSection === "sound"}
         <SoundSettings
-          devices={sound ? sound.devices : localDevices}
-          deviceId={sound ? sound.deviceId : localDeviceId}
-          eq={sound ? sound.eq : localEq}
-          replaygain={sound ? sound.replaygain : localReplayGain}
-          loadingDevices={sound ? sound.loadingDevices : localLoadingDevices}
-          error={sound ? sound.error : localSoundError}
-          onrefreshdevices={sound ? sound.onrefreshdevices : refreshLocalDevices}
-          ondevice={sound ? sound.ondevice : setLocalDevice}
-          oneq={sound ? sound.oneq : setLocalEq}
-          onreplaygain={sound ? sound.onreplaygain : setLocalReplayGain}
-          ondismisserror={sound ? sound.ondismisserror : () => (localSoundError = null)}
+          devices={audio.devices}
+          deviceId={audio.device}
+          eq={audio.eq}
+          replaygain={audio.replaygain}
+          error={audio.error}
+          onrefreshdevices={refreshDevices}
+          ondevice={setDevice}
+          oneq={(next) => setEq(next.preamp === autoPreamp(next.gains) ? { ...next, autoPreamp: true } : next)}
+          onreplaygain={setReplaygain}
+          ondismisserror={() => (audio.error = null)}
         />
       {:else if activeSection === "library"}
         <div class="plain-section">

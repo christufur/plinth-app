@@ -1,20 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { EQ_BANDS, type AudioDevice, type ReplayGainMode } from "./settings";
 
-export const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
-
-export type AudioDevice = {
-  id: string;
-  name: string;
-  default: boolean;
-};
-
-export type ReplayGainMode = "off" | "track" | "album";
-
-export type EqPreset = {
-  name: string;
-  gains: number[];
-};
 
 export type EqSettings = {
   enabled: boolean;
@@ -22,7 +9,6 @@ export type EqSettings = {
   // when true, preamp tracks minus the largest positive band boost to prevent clipping
   autoPreamp: boolean;
   gains: number[];
-  preset: string | null;
 };
 
 export type ReplayGainSettings = {
@@ -35,15 +21,6 @@ type DeviceChangedEvent = {
   active: string | null;
   fallback: boolean;
 };
-
-export const EQ_PRESETS: EqPreset[] = [
-  { name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  { name: "Bass boost", gains: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0] },
-  { name: "Treble boost", gains: [0, 0, 0, 0, 0, 0, 2, 4, 5, 6] },
-  { name: "Vocal", gains: [-2, -1, 0, 2, 4, 4, 3, 1, 0, -1] },
-  { name: "Loudness", gains: [5, 4, 2, 0, -1, -1, 0, 2, 4, 5] },
-  { name: "Small speakers", gains: [-4, -2, 1, 3, 3, 2, 2, 3, 2, 0] },
-];
 
 const STORAGE_KEY = "audio";
 const MIN_GAIN = -12;
@@ -61,15 +38,6 @@ export function autoPreamp(gains: readonly number[]): number {
   return peak > 0 ? -peak : 0;
 }
 
-function matchPreset(gains: readonly number[]): string | null {
-  for (const preset of EQ_PRESETS) {
-    if (preset.gains.every((g, i) => Math.abs(g - gains[i]) < 1e-6)) {
-      return preset.name;
-    }
-  }
-  return null;
-}
-
 function defaultGains(): number[] {
   return EQ_BANDS.map(() => 0);
 }
@@ -80,7 +48,6 @@ export const audio = $state({
     preamp: 0,
     autoPreamp: true,
     gains: defaultGains(),
-    preset: "Flat" as string | null,
   } as EqSettings,
   replaygain: {
     mode: "off" as ReplayGainMode,
@@ -92,6 +59,8 @@ export const audio = $state({
   // what Rust is currently playing through, and whether it had to fall back from `device`
   activeDevice: null as string | null,
   deviceFallback: false,
+  // the last command Rust refused, in words for the settings page
+  error: null as string | null,
 });
 
 type SavedAudio = {
@@ -122,7 +91,6 @@ function loadSaved() {
         saved.eq.gains.every((g) => typeof g === "number" && Number.isFinite(g))
       ) {
         audio.eq.gains = saved.eq.gains.map((g) => clamp(g, MIN_GAIN, MAX_GAIN));
-        audio.eq.preset = matchPreset(audio.eq.gains);
       }
       if (typeof saved.eq.autoPreamp === "boolean") {
         audio.eq.autoPreamp = saved.eq.autoPreamp;
@@ -162,7 +130,6 @@ function save() {
       preamp: audio.eq.preamp,
       autoPreamp: audio.eq.autoPreamp,
       gains: [...audio.eq.gains],
-      preset: audio.eq.preset,
     },
     replaygain: {
       mode: audio.replaygain.mode,
@@ -173,19 +140,23 @@ function save() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
 }
 
+const report = (what: string) => (e: unknown) => {
+  audio.error = `Could not ${what}: ${e}`;
+};
+
 function syncEq() {
   return invoke("set_eq", {
     enabled: audio.eq.enabled,
     preamp: audio.eq.preamp,
     gains: [...audio.eq.gains],
-  }).catch(() => {});
+  }).catch(report("change the equaliser"));
 }
 
 function syncReplaygain() {
   return invoke("set_replaygain", {
     mode: audio.replaygain.mode,
     preamp: audio.replaygain.preamp,
-  }).catch(() => {});
+  }).catch(report("change volume levelling"));
 }
 
 export function setEq(patch: Partial<EqSettings>) {
@@ -198,9 +169,6 @@ export function setEq(patch: Partial<EqSettings>) {
     patch.gains.every((g) => Number.isFinite(g))
   ) {
     audio.eq.gains = patch.gains.map((g) => clamp(g, MIN_GAIN, MAX_GAIN));
-    audio.eq.preset = patch.preset !== undefined ? patch.preset : matchPreset(audio.eq.gains);
-  } else if (patch.preset !== undefined) {
-    audio.eq.preset = patch.preset;
   }
   if (typeof patch.autoPreamp === "boolean") {
     audio.eq.autoPreamp = patch.autoPreamp;
@@ -219,22 +187,6 @@ export function setEq(patch: Partial<EqSettings>) {
   return syncEq();
 }
 
-export function setBand(index: number, gain: number) {
-  if (!Number.isInteger(index) || index < 0 || index >= EQ_BANDS.length || !Number.isFinite(gain)) {
-    return Promise.resolve();
-  }
-  const gains = [...audio.eq.gains];
-  gains[index] = clamp(gain, MIN_GAIN, MAX_GAIN);
-  return setEq({ gains });
-}
-
-export function applyPreset(name: string) {
-  const preset = EQ_PRESETS.find((p) => p.name === name) ??
-    EQ_PRESETS.find((p) => p.name.toLowerCase() === name.toLowerCase());
-  if (!preset) return Promise.resolve();
-  return setEq({ gains: [...preset.gains], preset: preset.name });
-}
-
 export function setReplaygain(patch: Partial<ReplayGainSettings>) {
   if (patch.mode !== undefined && isReplayGainMode(patch.mode)) {
     audio.replaygain.mode = patch.mode;
@@ -249,7 +201,7 @@ export function setReplaygain(patch: Partial<ReplayGainSettings>) {
 export function setDevice(id: string | null) {
   audio.device = id && id.length > 0 ? id : null;
   save();
-  return invoke("set_audio_device", { id: audio.device }).catch(() => {});
+  return invoke("set_audio_device", { id: audio.device }).catch(report("switch the output device"));
 }
 
 export async function refreshDevices(): Promise<AudioDevice[]> {
@@ -257,7 +209,8 @@ export async function refreshDevices(): Promise<AudioDevice[]> {
     const list = await invoke<AudioDevice[]>("audio_devices");
     audio.devices = list;
     return list;
-  } catch {
+  } catch (e) {
+    report("list the output devices")(e);
     return audio.devices;
   }
 }
