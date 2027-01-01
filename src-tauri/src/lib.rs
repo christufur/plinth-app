@@ -41,6 +41,7 @@ mod apple;
 mod artist;
 mod catalog;
 mod eq;
+mod listenbrainz;
 mod m3u;
 mod online;
 mod player;
@@ -1431,8 +1432,48 @@ fn read_plays(path: &Path) -> Result<Vec<Play>, String> {
 
 /// **Command.** Adds a play to the log. The frontend decides when a track counts as played.
 #[tauri::command]
-fn log_play(app: AppHandle, path: String, at: u64) -> Result<(), String> {
-    append_play(&plays_file(&app)?, &Play { path, at })
+fn log_play(
+    app: AppHandle,
+    path: String,
+    at: u64,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    secs: Option<f64>,
+    a: State<'_, Audio>,
+    lb: State<'_, listenbrainz::ListenBrainz>,
+) -> Result<(), String> {
+    append_play(&plays_file(&app)?, &Play { path: path.clone(), at })?;
+    if title.is_some() || artist.is_some() {
+        if let Some(meta) = listenbrainz::ListenMeta::from_fields(
+            title.as_deref(),
+            artist.as_deref(),
+            album.as_deref(),
+            secs,
+        ) {
+            lb.submit_play(at, meta);
+        }
+    } else if apple::is_apple_path(&path) {
+        let meta = a
+            .apple_tracks
+            .lock()
+            .unwrap()
+            .get(&path)
+            .and_then(listenbrainz::ListenMeta::from_track);
+        if let Some(meta) = meta {
+            lb.submit_play(at, meta);
+        }
+    } else {
+        // Fallback when metadata was omitted: read tags off the main thread.
+        let lb = lb.inner().clone();
+        let path_buf = PathBuf::from(path);
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(meta) = listenbrainz::ListenMeta::from_track(&read_track(&path_buf)) {
+                lb.submit_play(at, meta);
+            }
+        });
+    }
+    Ok(())
 }
 
 /// **Command.** Loads every play, oldest first. See [`read_plays`].
@@ -1872,6 +1913,8 @@ pub fn run() {
             spectrum::init(app.handle());
             app.manage(Watch(Mutex::new(None)));
             app.manage(NowPlaying(Mutex::new(init_now_playing(app.handle()))));
+            let lb_dir = app.path().app_data_dir()?;
+            app.manage(listenbrainz::ListenBrainz::spawn(app.handle().clone(), lb_dir));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1922,6 +1965,11 @@ pub fn run() {
             log_play,
             load_plays,
             clear_plays,
+            listenbrainz::listenbrainz_status,
+            listenbrainz::listenbrainz_connect,
+            listenbrainz::listenbrainz_disconnect,
+            listenbrainz::listenbrainz_set_online,
+            listenbrainz::listenbrainz_playing_now,
             open_popout,
             set_now_playing,
             spectrum::set_visualizer,
