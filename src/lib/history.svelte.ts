@@ -10,6 +10,7 @@ import {
   type PlayTracker,
 } from "$lib/history";
 import { isLate } from "$lib/player.svelte";
+import { notifyPlayingNow, playMetadataFor } from "$lib/listenbrainz.svelte";
 
 // Raw state keeps 100k play entries and Maps out of deep Svelte proxies
 let plays = $state.raw<Play[]>([]);
@@ -59,7 +60,11 @@ function recordPlay(play: Play) {
   if (!loaded) early.push(play);
   plays = [...plays, play];
   stats = applyPlayStat(stats, play);
-  invoke("log_play", { path: play.path, at: play.at }).catch((e) => {
+  const meta = playMetadataFor(play.path);
+  invoke(
+    "log_play",
+    meta ? { path: play.path, at: play.at, ...meta } : { path: play.path, at: play.at },
+  ).catch((e) => {
     error = String(e);
   });
 }
@@ -85,6 +90,7 @@ let tracker: PlayTracker = createPlayTracker();
 listen<string>("track_changed", (e) => {
   if (isLate(e.payload)) return;
   tracker = stepPlayTracker(tracker, { kind: "start", path: e.payload }).state;
+  notifyPlayingNow(e.payload);
 }).catch(() => {});
 
 listen<"playing" | "paused" | "stopped">("state_changed", (e) => {
