@@ -658,7 +658,12 @@
 
   // Up and Down move from line to line (Enter seeks); the other scroll keys scroll the sheet.
   function onSheetKeyDown(e: KeyboardEvent) {
-    if (!SCROLL_KEYS.has(e.key) || !lines.length) return;
+    if (!SCROLL_KEYS.has(e.key)) return;
+    if (!lines.length) {
+      // untimed words scroll natively; without the stop the arrows change the volume instead
+      if (plain && (e.key === "ArrowUp" || e.key === "ArrowDown")) e.stopPropagation();
+      return;
+    }
     // Space on a line button is that button's click
     if (e.key === " " && e.target !== listEl) return;
     pauseFollow();
@@ -847,6 +852,7 @@
       role="dialog"
       aria-label={popoverView === "find" ? "Find lyrics" : "Lyrics options"}
       tabindex="-1"
+      {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
     >
       {#if popoverView === "menu"}
         <div class="pop-section">
