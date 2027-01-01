@@ -44,11 +44,15 @@ mod online;
 mod player;
 mod replaygain;
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One audio file in the library, as the frontend sees it. Also the value stored in the tag cache.
 ///
 /// Every file found is listed, even one whose tags cannot be read: it then has its filename as
 /// the title and no other metadata (see [`read_track_with`]).
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 struct Track {
     /// Full path to the file; it is also the track's identity everywhere.
     path: String,
@@ -81,6 +85,9 @@ struct Track {
     /// entries get a real value on the next scan.
     #[serde(default)]
     added: u64,
+    /// `true` for Apple Music songs that appear only in playlists and not in the user's library.
+    #[serde(default, skip_serializing_if = "is_false")]
+    extra: bool,
 }
 
 /// A file's creation time in unix seconds, its mtime where the OS keeps no birth time, else 0.
@@ -121,6 +128,7 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
         genre: None,
         secs: 0.0,
         added: added_at(meta),
+        extra: false,
     };
     // Truncated/mislabeled audio fails the strict read but its tags are often intact: retry without
     // parsing audio properties (duration stays 0). Still unreadable: keep it listed by filename.
@@ -573,6 +581,7 @@ fn track_for_lookup(
             genre: None,
             secs: secs.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(0.0),
             added: 0,
+            extra: false,
         };
     }
     read_track(Path::new(path))
@@ -1298,17 +1307,24 @@ async fn apple_favorites(folder: Option<String>, a: State<'_, Audio>) -> Result<
 }
 
 /// **Command.** Returns user and smart playlists from Apple Music (`apple-pl:<persistent ID>`),
-/// preserving playlist order and duplicates and mapping local-folder files to their local paths.
+/// together with deduplicated `extra: true` [`Track`] rows for playlist songs not in the library.
 #[tauri::command]
 async fn apple_playlists(
     folder: Option<String>,
     a: State<'_, Audio>,
-) -> Result<Vec<apple::ApplePlaylist>, String> {
+) -> Result<apple::ApplePlaylistsResult, String> {
     let local_folder = folder
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| a.router.lock().unwrap().local_folder.clone());
-    a.apple.playlists(local_folder).await
+    let res = a.apple.playlists(local_folder).await?;
+    {
+        let mut cache = a.apple_tracks.lock().unwrap();
+        for t in &res.songs {
+            cache.entry(t.path.clone()).or_insert_with(|| t.clone());
+        }
+    }
+    Ok(res)
 }
 
 /// **Command.** Sets `favorited` on one Apple Music track in Music.app.
@@ -2220,6 +2236,7 @@ mod tests {
                 genre: None,
                 secs: 210.0,
                 added: 1_700_000_000,
+                extra: false,
             },
         );
         let t = track_for_lookup(&cache, "apple:0123456789ABCDEF", None, None, None, None);

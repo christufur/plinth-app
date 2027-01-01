@@ -607,6 +607,7 @@ mod tests {
             genre: None,
             secs: 0.0,
             added: 0,
+            extra: false,
         }
     }
 
@@ -668,6 +669,7 @@ mod tests {
                 genre: None,
                 secs: 219.0,
                 added: 0,
+                extra: false,
             };
             let got = fetch_lyrics(&dir, &t, None, None).await.unwrap().expect("lyrics");
             assert!(got.plain.is_some() && got.synced.is_some());
