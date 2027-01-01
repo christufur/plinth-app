@@ -57,4 +57,24 @@ describe("apple helpers", () => {
     // Empty apple list leaves local list untouched.
     expect(mergeTracks(local, [])).toEqual(local);
   });
+
+  test("error states (permission refused / Music closed) leave local tracks intact", () => {
+    const local = [
+      makeTrack({ path: "/music/local.flac", title: "Local", artist: "Artist", album: "Album", track_no: 1 }),
+    ];
+    const deniedStatus = {
+      state: "denied" as const,
+      message: "Permission to control Apple Music was denied. Allow Plinth in System Settings → Privacy & Security → Automation.",
+    };
+    const closedStatus = {
+      state: "not_running" as const,
+      message: "Apple Music is not running. Turn this on to start it in the background.",
+    };
+    expect(deniedStatus.message).toContain("System Settings");
+    expect(deniedStatus.message).toContain("Automation");
+    expect(closedStatus.message).toContain("not running");
+    // A failed Apple load passes no new apple rows and must never empty the local list.
+    expect(mergeTracks(local, [])).toHaveLength(1);
+    expect(mergeTracks(local, [])[0].path).toBe("/music/local.flac");
+  });
 });

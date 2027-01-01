@@ -2474,6 +2474,84 @@ mod tests {
         assert_eq!(sm.take_detached(), Some((format!("apple:{ID_A}"), 42.0)));
     }
 
+    #[test]
+    fn sm_permission_denied_pauses_with_actionable_message_and_no_skip_loop() {
+        let mut sm = AppleStateMachine::new();
+        sm.handle(SmInput::CmdPlay {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            persistent_id: ID_A.into(),
+            start_at: 0.0,
+            duration: 200.0,
+            now_ms: 1000,
+        });
+
+        let ev = sm.handle(SmInput::PlayFailed {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            message: PERMISSION_DENIED_MESSAGE.into(),
+            fatal: true,
+        });
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_A}")
+                    && message.contains("System Settings")
+                    && message.contains("Privacy & Security")
+                    && message.contains("Automation")
+        ));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::PlayFailed { .. })));
+        assert!(!sm.should_poll());
+        assert!(!sm.has_active());
+    }
+
+    #[test]
+    fn sm_music_closed_poll_and_startup_timeout_emit_clear_messages() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 180.0);
+
+        // Music closed mid-song detected via poll (`music_running: false`).
+        let ev = sm.handle(SmInput::PositionPoll {
+            gen: 1,
+            persistent_id: None,
+            state: MusicPlayerState::Stopped,
+            pos: 0.0,
+            duration: 0.0,
+            music_running: false,
+            now_ms: 5000,
+        });
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_A}") && message.contains("quit")
+        ));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded)));
+        assert!(!sm.should_poll());
+
+        // Offline / startup stall timeout emits paused + clear message, no crash or loop.
+        sm.handle(SmInput::CmdPlay {
+            gen: 2,
+            path: format!("apple:{ID_B}"),
+            persistent_id: ID_B.into(),
+            start_at: 0.0,
+            duration: 180.0,
+            now_ms: 10_000,
+        });
+        let timeout_ev = sm.handle(SmInput::StartupTimeout { gen: 2 });
+        assert_eq!(timeout_ev.len(), 2);
+        assert_eq!(timeout_ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &timeout_ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_B}") && message.contains("internet connection")
+        ));
+        assert!(!sm.should_poll());
+    }
+
     /// Live Music.app smoke test (never prints track/artist names, restores volume).
     /// Run manually with: `cargo test -j2 -- --ignored live_apple_engine --nocapture`
     #[cfg(target_os = "macos")]
@@ -2827,5 +2905,204 @@ mod tests {
         apple.send(Cmd::Stop { gen: 4 });
         std::thread::sleep(Duration::from_millis(200));
         println!("step 9 (volume restored to 100, stopped): ok");
+    }
+
+    /// Conductor live check: measures 1st and 2nd library loads, then plays
+    /// Apple #1 -> local synthetic WAV -> Apple #2 with play, pause, resume, seek,
+    /// volume check, and natural end advancing to the next item. Never logs names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_apple_local_apple_queue() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let local_dir = std::env::temp_dir().join("plinth-test-local-2");
+        let _ = std::fs::create_dir_all(&local_dir);
+        let wav_path = local_dir.join("01 - Synth.wav");
+        {
+            let rate = 44_100u32;
+            let count = (f64::from(rate) * 1.5) as usize;
+            let data: Vec<u8> = (0..count)
+                .flat_map(|i| {
+                    let s = ((i as f64 / f64::from(rate) * 440.0 * std::f64::consts::TAU).sin() * 5_000.0) as i16;
+                    s.to_le_bytes()
+                })
+                .collect();
+            let mut out = Vec::with_capacity(44 + data.len());
+            out.extend(b"RIFF");
+            out.extend((36 + data.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt ");
+            out.extend(16u32.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(rate.to_le_bytes());
+            out.extend((rate * 2).to_le_bytes());
+            out.extend(2u16.to_le_bytes());
+            out.extend(16u16.to_le_bytes());
+            out.extend(b"data");
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            std::fs::write(&wav_path, out).unwrap();
+        }
+        let local_tracks = crate::scan(std::slice::from_ref(&local_dir), None);
+        assert_eq!(local_tracks.len(), 1);
+
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let apple = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        // 1st library load
+        let t1 = Instant::now();
+        let (tx1, rx1) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: tx1,
+        });
+        let lib1 = rx1.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let load1_ms = t1.elapsed().as_millis();
+
+        // 2nd library load
+        let t2 = Instant::now();
+        let (tx2, rx2) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: tx2,
+        });
+        let lib2 = rx2.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let load2_ms = t2.elapsed().as_millis();
+
+        let (ftx, frx) = mpsc::channel();
+        apple.send(Cmd::Favorites {
+            local_folder: Some(local_dir.clone()),
+            reply: ftx,
+        });
+        let favs = frx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+
+        println!(
+            "loads: first={}ms ({} songs), second={}ms ({} songs), favorites={} (playlists=0, songs-only API)",
+            load1_ms,
+            lib1.len(),
+            load2_ms,
+            lib2.len(),
+            favs.len()
+        );
+        assert_eq!(lib1.len(), lib2.len());
+        let candidates: Vec<&Track> = lib1.iter().filter(|t| t.secs >= 25.0).take(2).collect();
+        assert_eq!(candidates.len(), 2);
+        let (a1, a2) = (candidates[0], candidates[1]);
+
+        // Queue item 1: Apple #1 (play -> pause -> resume -> seek -> volume -> natural end)
+        apple.send(Cmd::Play {
+            gen: 1,
+            path: a1.path.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, SmEvent::Position(_, _))));
+
+        apple.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(600));
+        apple.send(Cmd::Resume { gen: 1, volume: 0.25 });
+        std::thread::sleep(Duration::from_millis(500));
+
+        apple.send(Cmd::Seek { gen: 1, secs: 12.0 });
+        std::thread::sleep(Duration::from_millis(600));
+        let seek_pos = events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        assert!((seek_pos - 12.0).abs() < 2.0, "seek landed at {seek_pos}");
+        println!("apple #1: play/pause/resume/seek(12.0s -> {:.2}s) ok", seek_pos);
+
+        // Volume change to 0.35
+        apple.send(Cmd::Volume { vol: 0.35 });
+        std::thread::sleep(Duration::from_millis(300));
+
+        // Seek near end of Apple #1 -> natural TrackEnded advances to local file
+        apple.send(Cmd::Seek {
+            gen: 1,
+            secs: (a1.secs - 3.0).max(0.0),
+        });
+        let end_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < end_deadline {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let ended_1 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_1, 1, "expected exactly 1 TrackEnded at end of Apple #1");
+        println!("apple #1 -> natural end (TrackEnded={}): ok", ended_1);
+
+        // Queue item 2: Local synthetic WAV plays to natural end
+        apple.send(Cmd::Stop { gen: 2 });
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
+        sink.log_on_drop(false);
+        let local_player = rodio::Player::connect_new(sink.mixer());
+        local_player.set_volume(0.15);
+        let src = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[0].path).unwrap()).unwrap();
+        local_player.append(src);
+        local_player.play();
+        let local_deadline = Instant::now() + Duration::from_secs(4);
+        while !local_player.empty() && Instant::now() < local_deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(local_player.empty(), "local synthetic WAV should finish naturally");
+        println!("local file -> natural end: ok");
+
+        // Queue item 3: Apple #2 plays after local finishes
+        let pos_before_a2 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        apple.send(Cmd::Play {
+            gen: 3,
+            path: a2.path.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(2200));
+        let pos_after_a2 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        assert!(pos_after_a2 > pos_before_a2, "expected position polls for Apple #2");
+        println!("apple #2 started and polled ({} new ticks): ok", pos_after_a2 - pos_before_a2);
+
+        // Pause Apple #2 cleanly and remove temp folder (caller restores volume/shuffle/repeat/paused).
+        apple.send(Cmd::Pause { gen: 3 });
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = std::fs::remove_dir_all(&local_dir);
     }
 }
