@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "everforest",
+  "name": "Everforest",
+  "author": "sainnhe",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Forest green on soft bark and moss, easy on the eyes for long hours.",
+  "tags": ["warm"],
+  "colors": {
+    "ground": { "light": "#fdf6e3", "dark": "#23292d" },
+    "surface": { "light": "#f4f0d9", "dark": "#1e2326" },
+    "raised": { "light": "#e6e2cc", "dark": "#374145" },
+    "overlay": { "light": "#fdf6e3", "dark": "#2e383c" },
+    "rule": { "light": "#e0dcc7", "dark": "#374145" },
+    "control": { "light": "#a6b0a0", "dark": "#4f5b58" },
+    "text": { "light": "#455056", "dark": "#d3c6aa" },
+    "muted": { "light": "#5b665a", "dark": "#a7b2aa" },
+    "faint": { "light": "#626d61", "dark": "#97a29b" },
+    "accent": { "light": "#5d6a01", "dark": "#a7c080" },
+    "primary": { "light": "#5d6a01", "dark": "#a7c080" },
+    "onPrimary": { "light": "#fdf6e3", "dark": "#23292d" },
+    "negative": { "light": "#ba403e", "dark": "#e67e80" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

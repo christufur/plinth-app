@@ -73,6 +73,77 @@
     },
     {
       "format": 1,
+      "id": "catppuccin",
+      "name": "Catppuccin",
+      "author": "Catppuccin",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#eff1f5",
+          "dark": "#1e1e2e"
+        },
+        "surface": {
+          "light": "#e6e9ef",
+          "dark": "#181825"
+        },
+        "raised": {
+          "light": "#ccd0da",
+          "dark": "#313244"
+        },
+        "overlay": {
+          "light": "#eff1f5",
+          "dark": "#181825"
+        },
+        "rule": {
+          "light": "#ccd0da",
+          "dark": "#313244"
+        },
+        "control": {
+          "light": "#9ca0b0",
+          "dark": "#585b70"
+        },
+        "text": {
+          "light": "#484a63",
+          "dark": "#cdd6f4"
+        },
+        "muted": {
+          "light": "#53566b",
+          "dark": "#bac2de"
+        },
+        "faint": {
+          "light": "#67697e",
+          "dark": "#a6adc8"
+        },
+        "accent": {
+          "light": "#7832d3",
+          "dark": "#cba6f7"
+        },
+        "primary": {
+          "light": "#7832d3",
+          "dark": "#cba6f7"
+        },
+        "onPrimary": {
+          "light": "#eff1f5",
+          "dark": "#1e1e2e"
+        },
+        "negative": {
+          "light": "#d20f39",
+          "dark": "#f38ba8"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Soft pastels on a warm blue-grey, with mauve on what plays. Latte by day, Mocha by night.",
+      "tags": [
+        "pastel",
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
       "id": "chalk",
       "name": "Chalk",
       "author": "christufur",
@@ -210,6 +281,76 @@
       "tags": [
         "vivid",
         "retro"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "dracula",
+      "name": "Dracula",
+      "author": "Dracula Theme",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#fffbeb",
+          "dark": "#252732"
+        },
+        "surface": {
+          "light": "#f5f0dc",
+          "dark": "#21222c"
+        },
+        "raised": {
+          "light": "#cfcfde",
+          "dark": "#44475a"
+        },
+        "overlay": {
+          "light": "#fffbeb",
+          "dark": "#21222c"
+        },
+        "rule": {
+          "light": "#e6e1cd",
+          "dark": "#44475a"
+        },
+        "control": {
+          "light": "#a8a28a",
+          "dark": "#6272a4"
+        },
+        "text": {
+          "light": "#1f1f1f",
+          "dark": "#f8f8f2"
+        },
+        "muted": {
+          "light": "#5c5740",
+          "dark": "#d0d1d6"
+        },
+        "faint": {
+          "light": "#6c664b",
+          "dark": "#818eb6"
+        },
+        "accent": {
+          "light": "#644ac9",
+          "dark": "#bd93f9"
+        },
+        "primary": {
+          "light": "#644ac9",
+          "dark": "#bd93f9"
+        },
+        "onPrimary": {
+          "light": "#fffbeb",
+          "dark": "#252732"
+        },
+        "negative": {
+          "light": "#cb3a2a",
+          "dark": "#ff5555"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Dark violet-grey with bright purple. Alucard, its pale twin, comes out by day.",
+      "tags": [
+        "vivid"
       ]
     },
     {
@@ -356,6 +497,76 @@
     },
     {
       "format": 1,
+      "id": "everforest",
+      "name": "Everforest",
+      "author": "sainnhe",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#fdf6e3",
+          "dark": "#23292d"
+        },
+        "surface": {
+          "light": "#f4f0d9",
+          "dark": "#1e2326"
+        },
+        "raised": {
+          "light": "#e6e2cc",
+          "dark": "#374145"
+        },
+        "overlay": {
+          "light": "#fdf6e3",
+          "dark": "#2e383c"
+        },
+        "rule": {
+          "light": "#e0dcc7",
+          "dark": "#374145"
+        },
+        "control": {
+          "light": "#a6b0a0",
+          "dark": "#4f5b58"
+        },
+        "text": {
+          "light": "#455056",
+          "dark": "#d3c6aa"
+        },
+        "muted": {
+          "light": "#5b665a",
+          "dark": "#a7b2aa"
+        },
+        "faint": {
+          "light": "#626d61",
+          "dark": "#97a29b"
+        },
+        "accent": {
+          "light": "#5d6a01",
+          "dark": "#a7c080"
+        },
+        "primary": {
+          "light": "#5d6a01",
+          "dark": "#a7c080"
+        },
+        "onPrimary": {
+          "light": "#fdf6e3",
+          "dark": "#23292d"
+        },
+        "negative": {
+          "light": "#ba403e",
+          "dark": "#e67e80"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Forest green on soft bark and moss, easy on the eyes for long hours.",
+      "tags": [
+        "warm"
+      ]
+    },
+    {
+      "format": 1,
       "id": "fjord",
       "name": "Fjord",
       "author": "christufur",
@@ -422,6 +633,77 @@
       "description": "Cold blue-slate surfaces with steel cerulean accents and Figtree type.",
       "tags": [
         "cool"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "kanagawa",
+      "name": "Kanagawa",
+      "author": "Tommaso Laurenzi",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#f2ecbc",
+          "dark": "#1f1f28"
+        },
+        "surface": {
+          "light": "#e5ddb0",
+          "dark": "#16161d"
+        },
+        "raised": {
+          "light": "#dcd5ac",
+          "dark": "#2a2a37"
+        },
+        "overlay": {
+          "light": "#f2ecbc",
+          "dark": "#16161d"
+        },
+        "rule": {
+          "light": "#dcd5ac",
+          "dark": "#2a2a37"
+        },
+        "control": {
+          "light": "#8a8980",
+          "dark": "#54546d"
+        },
+        "text": {
+          "light": "#434350",
+          "dark": "#dcd7ba"
+        },
+        "muted": {
+          "light": "#43436c",
+          "dark": "#c8c093"
+        },
+        "faint": {
+          "light": "#6b695c",
+          "dark": "#8e8d87"
+        },
+        "accent": {
+          "light": "#445d89",
+          "dark": "#7e9cd8"
+        },
+        "primary": {
+          "light": "#445d89",
+          "dark": "#7e9cd8"
+        },
+        "onPrimary": {
+          "light": "#f2ecbc",
+          "dark": "#1f1f28"
+        },
+        "negative": {
+          "light": "#b43a4b",
+          "dark": "#e46876"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Ink, old paper and wave blue, after the famous print by Hokusai.",
+      "tags": [
+        "warm",
+        "retro"
       ]
     },
     {
@@ -567,6 +849,76 @@
     },
     {
       "format": 1,
+      "id": "nord",
+      "name": "Nord",
+      "author": "Sven Greb",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#eceff4",
+          "dark": "#232831"
+        },
+        "surface": {
+          "light": "#e5e9f0",
+          "dark": "#2e3440"
+        },
+        "raised": {
+          "light": "#d8dee9",
+          "dark": "#3b4252"
+        },
+        "overlay": {
+          "light": "#eceff4",
+          "dark": "#2e3440"
+        },
+        "rule": {
+          "light": "#d8dee9",
+          "dark": "#3b4252"
+        },
+        "control": {
+          "light": "#a3adbf",
+          "dark": "#4c566a"
+        },
+        "text": {
+          "light": "#2e3440",
+          "dark": "#eceff4"
+        },
+        "muted": {
+          "light": "#434c5e",
+          "dark": "#d8dee9"
+        },
+        "faint": {
+          "light": "#4c566a",
+          "dark": "#d8dee9"
+        },
+        "accent": {
+          "light": "#476181",
+          "dark": "#88c0d0"
+        },
+        "primary": {
+          "light": "#476181",
+          "dark": "#88c0d0"
+        },
+        "onPrimary": {
+          "light": "#eceff4",
+          "dark": "#232831"
+        },
+        "negative": {
+          "light": "#a2525a",
+          "dark": "#c97980"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Arctic blue-grey and frost. Quiet, cool and flat.",
+      "tags": [
+        "cool"
+      ]
+    },
+    {
+      "format": 1,
       "id": "obsidian",
       "name": "Obsidian",
       "author": "christufur",
@@ -705,6 +1057,217 @@
       "tags": [
         "warm",
         "pastel"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "rose-pine",
+      "name": "Rosé Pine",
+      "author": "Rosé Pine",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#faf4ed",
+          "dark": "#191724"
+        },
+        "surface": {
+          "light": "#fffaf3",
+          "dark": "#1f1d2e"
+        },
+        "raised": {
+          "light": "#f2e9e1",
+          "dark": "#26233a"
+        },
+        "overlay": {
+          "light": "#fffaf3",
+          "dark": "#1f1d2e"
+        },
+        "rule": {
+          "light": "#dfdad9",
+          "dark": "#26233a"
+        },
+        "control": {
+          "light": "#9893a5",
+          "dark": "#524f67"
+        },
+        "text": {
+          "light": "#524d72",
+          "dark": "#e0def4"
+        },
+        "muted": {
+          "light": "#67637d",
+          "dark": "#908caa"
+        },
+        "faint": {
+          "light": "#6d6984",
+          "dark": "#908caa"
+        },
+        "accent": {
+          "light": "#286983",
+          "dark": "#ebbcba"
+        },
+        "primary": {
+          "light": "#286983",
+          "dark": "#ebbcba"
+        },
+        "onPrimary": {
+          "light": "#faf4ed",
+          "dark": "#191724"
+        },
+        "negative": {
+          "light": "#a2596e",
+          "dark": "#eb6f92"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "All natural pine, faux fur and a bit of soho vibes, with rose by night and pine by day.",
+      "tags": [
+        "warm",
+        "pastel"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "solarized",
+      "name": "Solarized",
+      "author": "Ethan Schoonover",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#fdf6e3",
+          "dark": "#002b36"
+        },
+        "surface": {
+          "light": "#eee8d5",
+          "dark": "#073642"
+        },
+        "raised": {
+          "light": "#e4dcc4",
+          "dark": "#0d4452"
+        },
+        "overlay": {
+          "light": "#fdf6e3",
+          "dark": "#073642"
+        },
+        "rule": {
+          "light": "#e4dcc4",
+          "dark": "#0d4452"
+        },
+        "control": {
+          "light": "#93a1a1",
+          "dark": "#586e75"
+        },
+        "text": {
+          "light": "#073642",
+          "dark": "#eee8d5"
+        },
+        "muted": {
+          "light": "#4f6369",
+          "dark": "#a3afaf"
+        },
+        "faint": {
+          "light": "#5b6f76",
+          "dark": "#8f9fa1"
+        },
+        "accent": {
+          "light": "#1b6294",
+          "dark": "#66addf"
+        },
+        "primary": {
+          "light": "#1b6294",
+          "dark": "#66addf"
+        },
+        "onPrimary": {
+          "light": "#fdf6e3",
+          "dark": "#002b36"
+        },
+        "negative": {
+          "light": "#d1302d",
+          "dark": "#e7706d"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Cream paper or deep sea green, with the same calm accents on both.",
+      "tags": [
+        "retro"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "tokyo-night",
+      "name": "Tokyo Night",
+      "author": "Enkia",
+      "version": "1.0.0",
+      "license": "MIT",
+      "colors": {
+        "ground": {
+          "light": "#e7e8ee",
+          "dark": "#1a1b26"
+        },
+        "surface": {
+          "light": "#d6d8df",
+          "dark": "#16161e"
+        },
+        "raised": {
+          "light": "#c9ccd6",
+          "dark": "#202330"
+        },
+        "overlay": {
+          "light": "#e6e7ed",
+          "dark": "#16161e"
+        },
+        "rule": {
+          "light": "#c1c2c7",
+          "dark": "#2a2c3d"
+        },
+        "control": {
+          "light": "#9a9cab",
+          "dark": "#3b3f5c"
+        },
+        "text": {
+          "light": "#343b59",
+          "dark": "#c0caf5"
+        },
+        "muted": {
+          "light": "#363c4d",
+          "dark": "#a9b1d6"
+        },
+        "faint": {
+          "light": "#5a607d",
+          "dark": "#7f839e"
+        },
+        "accent": {
+          "light": "#2754a0",
+          "dark": "#7aa2f7"
+        },
+        "primary": {
+          "light": "#2754a0",
+          "dark": "#7aa2f7"
+        },
+        "onPrimary": {
+          "light": "#e7e8ee",
+          "dark": "#1a1b26"
+        },
+        "negative": {
+          "light": "#8c4351",
+          "dark": "#f7768e"
+        }
+      },
+      "radius": "soft",
+      "density": "normal",
+      "font": "system",
+      "display": "system",
+      "description": "Deep night blue with the neon lights of the city. Its light side is a pale morning.",
+      "tags": [
+        "cool"
       ]
     },
     {

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "nord",
+  "name": "Nord",
+  "author": "Sven Greb",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Arctic blue-grey and frost. Quiet, cool and flat.",
+  "tags": ["cool"],
+  "colors": {
+    "ground": { "light": "#eceff4", "dark": "#232831" },
+    "surface": { "light": "#e5e9f0", "dark": "#2e3440" },
+    "raised": { "light": "#d8dee9", "dark": "#3b4252" },
+    "overlay": { "light": "#eceff4", "dark": "#2e3440" },
+    "rule": { "light": "#d8dee9", "dark": "#3b4252" },
+    "control": { "light": "#a3adbf", "dark": "#4c566a" },
+    "text": { "light": "#2e3440", "dark": "#eceff4" },
+    "muted": { "light": "#434c5e", "dark": "#d8dee9" },
+    "faint": { "light": "#4c566a", "dark": "#d8dee9" },
+    "accent": { "light": "#476181", "dark": "#88c0d0" },
+    "primary": { "light": "#476181", "dark": "#88c0d0" },
+    "onPrimary": { "light": "#eceff4", "dark": "#232831" },
+    "negative": { "light": "#a2525a", "dark": "#c97980" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}
