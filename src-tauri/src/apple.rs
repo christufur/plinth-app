@@ -199,7 +199,7 @@ pub struct LibraryIndex {
     pub apple_song_ids: HashSet<String>,
     pub local_by_pid: HashMap<String, String>,
     pub playlist_by_song_pid: HashMap<String, String>,
-    pub local_folder: Option<PathBuf>,
+    pub local_folders: Vec<PathBuf>,
 }
 
 /// Raw fields extracted from one playlist in Music.app.
@@ -214,18 +214,30 @@ pub struct RawApplePlaylist {
     pub track_ids: Vec<String>,
 }
 
-/// Resolves `file` to a path rooted under `folder` if it lies inside `folder` (accounting for
-/// macOS symlinks such as `/var` vs `/private/var`).
-pub fn resolve_inside_folder(file: &Path, folder: &Path) -> Option<String> {
-    if file.starts_with(folder) {
+/// A music folder as chosen, and where it really is. Made once per read (see [`music_folders`]).
+pub type MusicFolder = (PathBuf, PathBuf);
+
+/// Canonicalizes each folder. One that is not there keeps its written path.
+pub fn music_folders(folders: &[PathBuf]) -> Vec<MusicFolder> {
+    folders
+        .iter()
+        .map(|f| (f.clone(), std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())))
+        .collect()
+}
+
+/// Resolves `file` to a path rooted under the folder that holds it, if one of `folders` does
+/// (accounting for macOS symlinks such as `/var` vs `/private/var`).
+pub fn resolve_inside_folder(file: &Path, folders: &[MusicFolder]) -> Option<String> {
+    if folders.iter().any(|(folder, _)| file.starts_with(folder)) {
         return Some(file.to_string_lossy().into_owned());
     }
-    if let (Ok(cf), Ok(cd)) = (std::fs::canonicalize(file), std::fs::canonicalize(folder)) {
-        if let Ok(rel) = cf.strip_prefix(&cd) {
-            return Some(folder.join(rel).to_string_lossy().into_owned());
-        }
+    if folders.is_empty() {
+        return None;
     }
-    None
+    let real = std::fs::canonicalize(file).ok()?;
+    folders
+        .iter()
+        .find_map(|(folder, dir)| Some(folder.join(real.strip_prefix(dir).ok()?).to_string_lossy().into_owned()))
 }
 
 /// Maps one raw Music playlist to an [`ApplePlaylist`] using `index`, returning
@@ -300,30 +312,18 @@ pub struct RawAppleRow {
     pub location: Option<String>,
 }
 
-/// Whether `file` is located inside `folder`. Checks direct prefix first and falls back to
-/// canonicalized paths when both exist on disk (handles `/var` vs `/private/var` on macOS).
-pub fn is_inside_folder(file: &Path, folder: &Path) -> bool {
-    if file.starts_with(folder) {
-        return true;
-    }
-    if let (Ok(cf), Ok(cd)) = (std::fs::canonicalize(file), std::fs::canonicalize(folder)) {
-        return cf.starts_with(cd);
-    }
-    false
-}
-
 /// Maps one raw Music library row to a Plinth [`Track`].
 ///
 /// Returns `None` for non-songs, rows with invalid persistent IDs, and local files whose known
-/// location already lies inside `local_folder` (Plinth's own music folder).
-pub fn map_apple_row(row: RawAppleRow, local_folder: Option<&Path>) -> Option<Track> {
+/// location already lies inside one of `local_folders` (Plinth's own music folders).
+pub fn map_apple_row(row: RawAppleRow, local_folders: &[MusicFolder]) -> Option<Track> {
     if row.media_kind != MEDIA_KIND_SONG {
         return None;
     }
     let path = format_apple_id(&row.persistent_id)?;
-    if let (Some(folder), Some(loc)) = (local_folder, row.location.as_deref()) {
+    if let Some(loc) = row.location.as_deref() {
         let loc_trimmed = loc.trim();
-        if !loc_trimmed.is_empty() && is_inside_folder(Path::new(loc_trimmed), folder) {
+        if !loc_trimmed.is_empty() && resolve_inside_folder(Path::new(loc_trimmed), local_folders).is_some() {
             return None;
         }
     }
@@ -359,7 +359,7 @@ pub fn map_extra_playlist_song(row: RawAppleRow, cloud_status: u32) -> Option<Tr
     if !is_playable_cloud_status(cloud_status) {
         return None;
     }
-    let mut track = map_apple_row(row, None)?;
+    let mut track = map_apple_row(row, &[])?;
     track.extra = true;
     Some(track)
 }
@@ -1087,15 +1087,15 @@ impl AppleStateMachine {
 pub enum Cmd {
     Status(Sender<AppleStatus>),
     Library {
-        local_folder: Option<std::path::PathBuf>,
+        local_folders: Vec<std::path::PathBuf>,
         reply: Sender<Result<Vec<Track>, String>>,
     },
     Favorites {
-        local_folder: Option<std::path::PathBuf>,
+        local_folders: Vec<std::path::PathBuf>,
         reply: Sender<Result<Vec<String>, String>>,
     },
     Playlists {
-        local_folder: Option<std::path::PathBuf>,
+        local_folders: Vec<std::path::PathBuf>,
         reply: Sender<Result<(ApplePlaylistsResult, usize), String>>,
     },
     SetFavorite {
@@ -1281,10 +1281,10 @@ impl AppleHandle {
     }
 
     /// Reads the Music library on the worker thread.
-    pub async fn library(&self, local_folder: Option<std::path::PathBuf>) -> Result<Vec<Track>, String> {
+    pub async fn library(&self, local_folders: Vec<std::path::PathBuf>) -> Result<Vec<Track>, String> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Library {
-            local_folder,
+            local_folders,
             reply: tx,
         });
         tauri::async_runtime::spawn_blocking(move || rx.recv())
@@ -1294,10 +1294,10 @@ impl AppleHandle {
     }
 
     /// Reads favorited song IDs from Music on the worker thread.
-    pub async fn favorites(&self, local_folder: Option<std::path::PathBuf>) -> Result<Vec<String>, String> {
+    pub async fn favorites(&self, local_folders: Vec<std::path::PathBuf>) -> Result<Vec<String>, String> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Favorites {
-            local_folder,
+            local_folders,
             reply: tx,
         });
         tauri::async_runtime::spawn_blocking(move || rx.recv())
@@ -1309,11 +1309,11 @@ impl AppleHandle {
     /// Reads user and smart playlists plus extra playlist-only songs from Music on the worker thread.
     pub async fn playlists(
         &self,
-        local_folder: Option<std::path::PathBuf>,
+        local_folders: Vec<std::path::PathBuf>,
     ) -> Result<ApplePlaylistsResult, String> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Playlists {
-            local_folder,
+            local_folders,
             reply: tx,
         });
         tauri::async_runtime::spawn_blocking(move || rx.recv())
@@ -1924,14 +1924,14 @@ mod macos {
 
     fn read_library(
         sb_app: &AnyObject,
-        local_folder: Option<&Path>,
+        local_folders: &[PathBuf],
         on_yield: &mut dyn FnMut(),
     ) -> Result<(Vec<Track>, LibraryIndex), BridgeErr> {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
             local_by_pid: HashMap::new(),
             playlist_by_song_pid: HashMap::new(),
-            local_folder: local_folder.map(Path::to_path_buf),
+            local_folders: local_folders.to_vec(),
         };
         let lib_pl = library_playlist(sb_app)?;
         on_yield();
@@ -1965,7 +1965,8 @@ mod macos {
         let dates_added = fetch_col(sel!(dateAdded));
         let media_kinds = fetch_col(sel!(mediaKind));
 
-        let locations = if local_folder.is_some() {
+        let folders = music_folders(local_folders);
+        let locations = if !folders.is_empty() {
             let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
@@ -1986,10 +1987,8 @@ mod macos {
                 .and_then(|o| obj_to_u32(&o))
                 .unwrap_or(0);
             if media_kind == MEDIA_KIND_SONG {
-                if let (Some(norm), Some(folder), Some(loc)) =
-                    (norm_pid.as_ref(), local_folder, location.as_deref())
-                {
-                    if let Some(resolved) = resolve_inside_folder(Path::new(loc), folder) {
+                if let (Some(norm), Some(loc)) = (norm_pid.as_ref(), location.as_deref()) {
+                    if let Some(resolved) = resolve_inside_folder(Path::new(loc), &folders) {
                         index.local_by_pid.insert(norm.clone(), resolved);
                     }
                 }
@@ -2011,7 +2010,7 @@ mod macos {
                 media_kind,
                 location,
             };
-            if let Some(track) = map_apple_row(row, local_folder) {
+            if let Some(track) = map_apple_row(row, &folders) {
                 if let Some(norm) = norm_pid {
                     index.apple_song_ids.insert(norm);
                 }
@@ -2023,14 +2022,14 @@ mod macos {
 
     fn read_library_index(
         sb_app: &AnyObject,
-        local_folder: Option<&Path>,
+        local_folders: &[PathBuf],
         on_yield: &mut dyn FnMut(),
     ) -> Result<LibraryIndex, BridgeErr> {
         let mut index = LibraryIndex {
             apple_song_ids: HashSet::new(),
             local_by_pid: HashMap::new(),
             playlist_by_song_pid: HashMap::new(),
-            local_folder: local_folder.map(Path::to_path_buf),
+            local_folders: local_folders.to_vec(),
         };
         let lib_pl = library_playlist(sb_app)?;
         on_yield();
@@ -2045,7 +2044,8 @@ mod macos {
         };
         on_yield();
         let media_kinds = aligned_column(&tracks, &ids, sel!(mediaKind), "databaseID", on_yield);
-        let locations = if local_folder.is_some() {
+        let folders = music_folders(local_folders);
+        let locations = if !folders.is_empty() {
             let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
@@ -2060,8 +2060,8 @@ mod macos {
             let Some(norm) = obj_to_string(&ids.objectAtIndex(i)).and_then(|s| normalize_persistent_id(&s)) else {
                 continue;
             };
-            if let (Some(folder), Some(loc)) = (local_folder, locations.get(&norm)) {
-                if let Some(resolved) = resolve_inside_folder(Path::new(loc), folder) {
+            if let Some(loc) = locations.get(&norm) {
+                if let Some(resolved) = resolve_inside_folder(Path::new(loc), &folders) {
                     index.local_by_pid.insert(norm, resolved);
                     continue;
                 }
@@ -2277,7 +2277,7 @@ mod macos {
 
     fn read_favorites(
         sb_app: &AnyObject,
-        local_folder: Option<&Path>,
+        local_folders: &[PathBuf],
         on_yield: &mut dyn FnMut(),
     ) -> Result<Vec<String>, BridgeErr> {
         let lib_pl = library_playlist(sb_app)?;
@@ -2294,7 +2294,8 @@ mod macos {
         on_yield();
         let favs = aligned_column(&tracks, &ids, sel!(favorited), "databaseID", on_yield);
         let media_kinds = aligned_column(&tracks, &ids, sel!(mediaKind), "databaseID", on_yield);
-        let locations = if local_folder.is_some() {
+        let folders = music_folders(local_folders);
+        let locations = if !folders.is_empty() {
             let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
@@ -2318,8 +2319,8 @@ mod macos {
             let Some(norm) = normalize_persistent_id(&pid) else {
                 continue;
             };
-            if let (Some(folder), Some(loc)) = (local_folder, locations.get(&norm)) {
-                if is_inside_folder(Path::new(loc), folder) {
+            if let Some(loc) = locations.get(&norm) {
+                if resolve_inside_folder(Path::new(loc), &folders).is_some() {
                     continue;
                 }
             }
@@ -2982,14 +2983,14 @@ mod macos {
                     let _ = reply.send(query_status());
                 }
                 Cmd::Library {
-                    local_folder,
+                    local_folders,
                     reply,
                 } => {
                     let res = self
                         .ensure_ready(None)
                         .and_then(|app| {
                             let mut yield_fn = || self.service_pending_transport();
-                            read_library(&app, local_folder.as_deref(), &mut yield_fn)
+                            read_library(&app, &local_folders, &mut yield_fn)
                         })
                         .map(|(tracks, mut idx)| {
                             // Preserve remembered playlist locations until the next playlist refresh.
@@ -3003,20 +3004,20 @@ mod macos {
                     let _ = reply.send(res);
                 }
                 Cmd::Favorites {
-                    local_folder,
+                    local_folders,
                     reply,
                 } => {
                     let res = self
                         .ensure_ready(None)
                         .and_then(|app| {
                             let mut yield_fn = || self.service_pending_transport();
-                            read_favorites(&app, local_folder.as_deref(), &mut yield_fn)
+                            read_favorites(&app, &local_folders, &mut yield_fn)
                         })
                         .map_err(|e| e.message());
                     let _ = reply.send(res);
                 }
                 Cmd::Playlists {
-                    local_folder,
+                    local_folders,
                     reply,
                 } => {
                     let res = self
@@ -3025,12 +3026,12 @@ mod macos {
                             let use_cached = self
                                 .library_index
                                 .as_ref()
-                                .is_some_and(|idx| idx.local_folder == local_folder);
+                                .is_some_and(|idx| idx.local_folders == local_folders);
                             let mut idx = if use_cached {
                                 self.library_index.clone().unwrap()
                             } else {
                                 let mut yield_fn = || self.service_pending_transport();
-                                read_library_index(&app, local_folder.as_deref(), &mut yield_fn)?
+                                read_library_index(&app, &local_folders, &mut yield_fn)?
                             };
                             idx.playlist_by_song_pid.clear();
                             let mut yield_fn = || self.service_pending_transport();
@@ -3411,7 +3412,7 @@ mod tests {
         let apple = macos::spawn_with_emitter(|_| {});
 
         let t = std::time::Instant::now();
-        let songs = tauri::async_runtime::block_on(apple.library(None)).unwrap();
+        let songs = tauri::async_runtime::block_on(apple.library(Vec::new())).unwrap();
         let dated = songs.iter().filter(|s| s.added > 0).count();
         println!("library: {} songs, {dated} with a date, {} ms", songs.len(), t.elapsed().as_millis());
 
@@ -3479,6 +3480,48 @@ mod tests {
         assert_eq!(parse_apple_id("apple:"), None);
     }
 
+    fn one(folder: &str) -> Vec<MusicFolder> {
+        music_folders(&[PathBuf::from(folder)])
+    }
+
+    #[test]
+    fn a_song_in_any_music_folder_is_the_local_file() {
+        let dir = std::env::temp_dir().join("plinth_apple_folders_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let song = dir.join("b/song.m4a");
+        std::fs::write(&song, b"x").unwrap();
+        let folders = music_folders(&[dir.join("a"), dir.join("b")]);
+        let row = RawAppleRow {
+            persistent_id: "0123456789abcdef".into(),
+            title: None,
+            artist: None,
+            album_artist: None,
+            album: None,
+            track_no: None,
+            disc: None,
+            year: None,
+            genre: None,
+            secs: 1.0,
+            added: None,
+            media_kind: MEDIA_KIND_SONG,
+            location: Some(song.to_string_lossy().into_owned()),
+        };
+        // in the second folder: not listed again, and playlists get the file's path
+        assert!(map_apple_row(row.clone(), &folders).is_none());
+        assert_eq!(resolve_inside_folder(&song, &folders), Some(song.to_string_lossy().into_owned()));
+        // no folder chosen: the Apple song stays
+        assert!(map_apple_row(row.clone(), &[]).is_some());
+        assert_eq!(resolve_inside_folder(&song, &[]), None);
+        // a folder that is missing does not stop the others, and still claims its own paths
+        let gone = music_folders(&[dir.join("gone"), dir.join("b")]);
+        assert!(map_apple_row(row, &gone).is_none());
+        assert!(resolve_inside_folder(&dir.join("gone/x.m4a"), &gone).is_some());
+        assert_eq!(resolve_inside_folder(&dir.join("a/x.m4a"), &gone), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn maps_library_row_and_filters_non_songs_and_local_folder() {
         let base_row = || RawAppleRow {
@@ -3497,7 +3540,7 @@ mod tests {
             location: None,
         };
 
-        let t = map_apple_row(base_row(), Some(Path::new("/Users/me/Music/Plinth"))).unwrap();
+        let t = map_apple_row(base_row(), &one("/Users/me/Music/Plinth")).unwrap();
         assert_eq!(t.path, "apple:0123456789ABCDEF");
         assert_eq!(t.title, "Track One");
         assert_eq!(t.artist.as_deref(), Some("Artist"));
@@ -3516,21 +3559,21 @@ mod tests {
         // Non-song media kind (e.g., music video 'kVdV') is skipped.
         let mut video = base_row();
         video.media_kind = u32::from_be_bytes(*b"kVdV");
-        assert!(map_apple_row(video, None).is_none());
+        assert!(map_apple_row(video, &[]).is_none());
 
         // Local file already inside Plinth's folder is skipped.
         let mut local_dup = base_row();
         local_dup.location = Some("/Users/me/Music/Plinth/Album/03.m4a".into());
-        assert!(map_apple_row(local_dup.clone(), Some(Path::new("/Users/me/Music/Plinth"))).is_none());
+        assert!(map_apple_row(local_dup.clone(), &one("/Users/me/Music/Plinth")).is_none());
         // Local file outside Plinth's folder is kept.
-        assert!(map_apple_row(local_dup, Some(Path::new("/Users/me/Other"))).is_some());
+        assert!(map_apple_row(local_dup, &one("/Users/me/Other")).is_some());
 
         // Negative or NaN duration becomes 0.0; missing added becomes 0.
         let mut bad_nums = base_row();
         bad_nums.secs = f64::NAN;
         bad_nums.added = None;
         bad_nums.year = Some(-1);
-        let t2 = map_apple_row(bad_nums, None).unwrap();
+        let t2 = map_apple_row(bad_nums, &[]).unwrap();
         assert_eq!(t2.secs, 0.0);
         assert_eq!(t2.added, 0);
         assert_eq!(t2.year, None);
@@ -4246,7 +4289,7 @@ mod tests {
             media_kind: MEDIA_KIND_SONG,
             location: None,
         };
-        let lib_track = map_apple_row(row.clone(), None).unwrap();
+        let lib_track = map_apple_row(row.clone(), &[]).unwrap();
         assert!(!lib_track.extra);
         let lib_json = serde_json::to_string(&lib_track).unwrap();
         assert!(!lib_json.contains("\"extra\""));
@@ -4290,7 +4333,7 @@ mod tests {
         let t_lib = Instant::now();
         let (lib_tx, lib_rx) = mpsc::channel();
         handle.send(Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: lib_tx,
         });
         let tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4301,7 +4344,7 @@ mod tests {
         let t_fav = Instant::now();
         let (fav_tx, fav_rx) = mpsc::channel();
         handle.send(Cmd::Favorites {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: fav_tx,
         });
         let favs = fav_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4447,7 +4490,7 @@ mod tests {
         let (lib_tx, lib_rx) = mpsc::channel();
         let t_lib = Instant::now();
         apple.send(Cmd::Library {
-            local_folder: Some(local_dir.clone()),
+            local_folders: vec![local_dir.clone()],
             reply: lib_tx,
         });
         let apple_tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4671,7 +4714,7 @@ mod tests {
         let t1 = Instant::now();
         let (tx1, rx1) = mpsc::channel();
         apple.send(Cmd::Library {
-            local_folder: Some(local_dir.clone()),
+            local_folders: vec![local_dir.clone()],
             reply: tx1,
         });
         let lib1 = rx1.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4681,7 +4724,7 @@ mod tests {
         let t2 = Instant::now();
         let (tx2, rx2) = mpsc::channel();
         apple.send(Cmd::Library {
-            local_folder: Some(local_dir.clone()),
+            local_folders: vec![local_dir.clone()],
             reply: tx2,
         });
         let lib2 = rx2.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4689,7 +4732,7 @@ mod tests {
 
         let (ftx, frx) = mpsc::channel();
         apple.send(Cmd::Favorites {
-            local_folder: Some(local_dir.clone()),
+            local_folders: vec![local_dir.clone()],
             reply: ftx,
         });
         let favs = frx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4830,7 +4873,7 @@ mod tests {
         let t_lib = Instant::now();
         let (ltx, lrx) = mpsc::channel();
         apple.send(Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ltx,
         });
         let lib = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4839,7 +4882,7 @@ mod tests {
         let t_pl = Instant::now();
         let (ptx, prx) = mpsc::channel();
         apple.send(Cmd::Playlists {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ptx,
         });
         let (res, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4881,7 +4924,7 @@ mod tests {
 
         let (ltx, lrx) = mpsc::channel();
         apple.send(Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ltx,
         });
         let _lib = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4889,7 +4932,7 @@ mod tests {
         let t_pl = Instant::now();
         let (ptx, prx) = mpsc::channel();
         apple.send(Cmd::Playlists {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ptx,
         });
         let (res, unmatched) = prx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -4983,7 +5026,7 @@ mod tests {
         // Start a library reload on the same worker, then immediately switch to a local file.
         let (rl_tx, rl_rx) = mpsc::channel();
         apple.send(Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: rl_tx,
         });
         std::thread::sleep(Duration::from_millis(30));

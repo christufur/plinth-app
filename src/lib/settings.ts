@@ -5,7 +5,7 @@ export type SettingsSection = "appearance" | "sound" | "library" | "about";
 export const SETTINGS_SECTIONS: readonly { id: SettingsSection; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "sound", label: "Sound" },
-  { id: "library", label: "Library" },
+  { id: "library", label: "Sources" },
   { id: "about", label: "About" },
 ];
 

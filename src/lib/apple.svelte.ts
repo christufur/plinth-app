@@ -70,23 +70,23 @@ export async function loadApple(force = false): Promise<void> {
   apple.loading = true;
   apple.error = null;
   const seq = ++loadSeq;
-  // songs inside this folder are left out: the folder scan already lists them
-  const folder = library.folder;
+  // songs inside these folders are left out: the folder scan already lists them
+  const folders = library.folders;
   try {
-    const tracks = await invoke<Track[]>("apple_library", { folder });
+    const tracks = await invoke<Track[]>("apple_library", { folders });
     if (!apple.enabled || seq !== loadSeq) return;
     setAppleTracks(tracks);
     apple.count = tracks.length;
     lastLoadedAt = Date.now();
     // Strict sequence: songs first, then favourites, then playlists (never blocking playback).
-    void invoke<string[]>("apple_favorites", { folder })
+    void invoke<string[]>("apple_favorites", { folders })
       .then((favs) => {
         if (apple.enabled && seq === loadSeq) apple.favorites = favs;
       })
       .catch(() => {})
       .then(() => {
         if (!apple.enabled || seq !== loadSeq) return;
-        return invoke<ApplePlaylistsResult<Track>>("apple_playlists", { folder })
+        return invoke<ApplePlaylistsResult<Track>>("apple_playlists", { folders })
           .then((res) => {
             if (apple.enabled && seq === loadSeq) {
               apple.playlists = res.playlists;
@@ -101,7 +101,7 @@ export async function loadApple(force = false): Promise<void> {
     apple.loading = false;
     await refreshStatus();
   }
-  if (apple.enabled && folder !== library.folder) await loadApple(true);
+  if (apple.enabled && folders !== library.folders) await loadApple(true);
 }
 
 export async function toggleApple(): Promise<void> {
@@ -124,10 +124,10 @@ export async function toggleApple(): Promise<void> {
 
 if (typeof window !== "undefined") {
   void refreshStatus();
-  // at start, and again when the user picks another music folder
+  // at start, and again when the user adds or removes a music folder
   $effect.root(() => {
     $effect(() => {
-      void library.folder;
+      void library.folders;
       untrack(() => void loadApple(true));
     });
   });

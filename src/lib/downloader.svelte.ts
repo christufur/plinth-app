@@ -16,7 +16,7 @@ export const dl = $state({
 });
 
 // Parent folder of a path, for both / and \ separators.
-function folderName(path: string): string {
+function parentName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts.length > 1 ? parts[parts.length - 2] : (parts[0] ?? path);
 }
@@ -31,12 +31,16 @@ export async function download() {
   dl.pct = null;
   dl.saved = null;
   try {
-    const t = await invoke<Track>("download_audio", { url: link, dir: library.folder });
+    // the first folder that is there; none chosen: the app's own downloads folder
+    const dir = library.folders.find((f) => !library.missing.includes(f)) ?? null;
+    // creating a folder of a removed disk would put the file somewhere unseen
+    if (!dir && library.folders.length) throw "No music folder was found. Connect its disk or add another folder.";
+    const t = await invoke<Track>("download_audio", { url: link, dir });
     // sorted position + fresh tags; cache keeps it cheap
-    if (library.folder) await load(library.folder);
+    if (dir) await load();
     // no folder: keep in localTracks so Apple refreshes never overwrite it
     else addLocalTrack(t);
-    dl.saved = { name: folderName(t.path), path: t.path };
+    dl.saved = { name: parentName(t.path), path: t.path };
     dl.url = "";
     await play(t.path, inSource(library.tracks, "all").map((x) => x.path));
   } catch (e) {

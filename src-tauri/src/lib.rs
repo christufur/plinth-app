@@ -4,7 +4,7 @@
 //! that needs the OS. Each `#[tauri::command]` function here is called from the frontend with
 //! `invoke`, and the backend reports back with Tauri events. In brief:
 //!
-//! - **Library**: [`scan_folder`] walks a folder for audio files and reads their tags with
+//! - **Library**: [`scan_folders`] walks the chosen folders for audio files and reads their tags with
 //!   `lofty`, keeping a tag cache (`tags-v4.json` in app data) so unchanged files are not read
 //!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
 //!   A file watcher then rescans on changes and emits `library_changed`.
@@ -350,7 +350,7 @@ async fn write_tags(
         disc,
     };
     let path = PathBuf::from(path);
-    // writing is disk I/O: keep it off the main thread, like scan_folder
+    // writing is disk I/O: keep it off the main thread, like scan_folders
     tauri::async_runtime::spawn_blocking(move || write_tags_at(&path, tags))
         .await
         .map_err(|e| e.to_string())?
@@ -499,7 +499,7 @@ struct Router {
     active: ActiveEngine,
     gen: u64,
     volume: f32,
-    local_folder: Option<PathBuf>,
+    local_folders: Vec<PathBuf>,
     /// Commands for the local engine, kept back while Music.app stops: a file's start and what the
     /// user did since (pause, seek). `None` when nothing waits.
     waiting: Option<Vec<player::Cmd>>,
@@ -602,15 +602,24 @@ fn track_for_lookup(
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a", "aif", "aiff"];
 
 /// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
-/// skipped.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+/// skipped. So is what a link reaches inside `others`, the other chosen folders (canonical):
+/// their own walk lists it. `linked` says a link led to `dir`.
+fn walk(dir: &Path, others: &[PathBuf], linked: bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            walk(&path, out);
+        let link = entry.file_type().is_ok_and(|t| t.is_symlink());
+        let is_dir = path.is_dir();
+        if (link || (linked && is_dir))
+            && !others.is_empty()
+            && std::fs::canonicalize(&path).is_ok_and(|real| others.iter().any(|o| real.starts_with(o)))
+        {
+            continue;
+        }
+        if is_dir {
+            walk(&path, others, linked || link, out);
         } else if is_audio(&path) {
             out.push(path);
         }
@@ -625,9 +634,9 @@ fn is_audio(path: &Path) -> bool {
         .is_some_and(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Tauri-managed state: the watcher on the library folder, if one is running.
+/// Tauri-managed state: the watcher on the library folders, if one is running.
 ///
-/// There is only ever one; [`watch`] replaces it when the library folder changes, and dropping
+/// There is only ever one; [`watch`] replaces it when the library folders change, and dropping
 /// the old one stops it.
 struct Watch(Mutex<Option<Debouncer<RecommendedWatcher>>>);
 
@@ -635,24 +644,32 @@ struct Watch(Mutex<Option<Debouncer<RecommendedWatcher>>>);
 /// rescan rather than one per chunk written.
 const WATCH_DEBOUNCE: Duration = Duration::from_secs(1);
 
-/// The watcher's event: the folder it scanned along with its tracks. A scan of the folder the user
-/// just switched away from can finish last, and the frontend must be able to tell it apart.
+/// A scan's result, and the watcher's event. The frontend compares `roots` with its present folders:
+/// a scan of an older set can finish last.
 #[derive(serde::Serialize, Clone)]
-struct LibraryChanged {
-    /// The library folder that was scanned.
-    root: String,
-    /// Every track in it, sorted as [`sort_tracks`] does.
+struct Scanned {
+    /// The folders that were asked for.
+    roots: Vec<String>,
+    /// Those of `roots` that are not there now (disk removed, folder deleted).
+    missing: Vec<String>,
+    /// Every track, sorted as [`sort_tracks`] does.
     tracks: Vec<Track>,
 }
 
-/// Starts watching `root` recursively, replacing any earlier watcher (see [`Watch`]).
+fn scan_library(roots: Vec<String>, cache: &Path) -> Scanned {
+    let missing = roots.iter().filter(|r| !Path::new(r).is_dir()).cloned().collect();
+    let paths: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    let tracks = scan(&paths, Some(cache));
+    Scanned { roots, missing, tracks }
+}
+
+/// Starts watching `roots` recursively, replacing any earlier watcher (see [`Watch`]). A folder
+/// that cannot be watched is left out.
 ///
-/// When audio files or folders change, it waits for [`WATCH_DEBOUNCE`] of quiet, rescans the
-/// whole folder through the tag cache at `cache`, and emits `library_changed` with a
-/// [`LibraryChanged`]. If the folder has gone (an unplugged drive, say) it does not rescan, so the
-/// cache and the list are not wiped.
-fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
-    let (emit_app, scan_root, scan_cache) = (app.clone(), root.clone(), cache);
+/// When audio files or folders change, it waits for [`WATCH_DEBOUNCE`] of quiet, rescans all
+/// folders through the tag cache at `cache`, and emits `library_changed` with a [`Scanned`].
+fn watch(app: &AppHandle, roots: Vec<String>, cache: PathBuf) -> Result<(), String> {
+    let (emit_app, scan_roots) = (app.clone(), roots.clone());
     let mut debouncer = new_debouncer(WATCH_DEBOUNCE, move |res: DebounceEventResult| {
         // Rescan is the backend saying it dropped events: take it as "something changed"
         let changed = match &res {
@@ -666,65 +683,93 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
         if !changed {
             return;
         }
-        let (app, root, cache) = (emit_app.clone(), scan_root.clone(), scan_cache.clone());
+        let (app, roots, cache) = (emit_app.clone(), scan_roots.clone(), cache.clone());
         tauri::async_runtime::spawn_blocking(move || {
-            // an unplugged drive reads as an empty folder: scanning it would wipe the cache and the list
-            if !root.is_dir() {
-                return;
-            }
-            let tracks = scan(&[root.clone()], Some(&cache));
-            let root = root.to_string_lossy().into_owned();
-            let _ = app.emit("library_changed", LibraryChanged { root, tracks });
+            let _ = app.emit("library_changed", scan_library(roots, &cache));
         });
     })
     .map_err(|e| e.to_string())?;
-    debouncer
-        .watcher()
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|e| e.to_string())?;
+    for root in &roots {
+        let _ = debouncer.watcher().watch(Path::new(root), RecursiveMode::Recursive);
+    }
     // dropping the old one stops it
     *app.state::<Watch>().0.lock().unwrap() = Some(debouncer);
     Ok(())
 }
 
-/// **Command.** Scans a library folder and returns all its tracks, sorted as [`sort_tracks`] does.
-///
-/// Uses and refreshes the tag cache, so only new or changed files are read. Afterwards it starts
-/// a watcher on the folder (see [`watch`]) for live updates; if that fails the scan result is
-/// still returned.
-///
-/// # Errors
-///
-/// When the folder does not exist. This is an error rather than an empty list so that a missing
-/// drive cannot wipe the tag cache.
-#[tauri::command]
-async fn scan_folder(app: AppHandle, path: String, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
-    let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (root, cache) = (PathBuf::from(&path), base.join("tags-v4.json"));
-    // a missing folder (drive unplugged) must not scan as empty: that would wipe the tag cache
-    if !root.is_dir() {
-        return Err(format!("Folder not found: {}", root.display()));
+/// Whether two paths name one folder. On Unix this compares device and inode, so links and another
+/// letter case on a case-blind file system count as the same.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        a == b || id(a).is_some_and(|i| id(b) == Some(i))
     }
-    a.router.lock().unwrap().local_folder = Some(root.clone());
-    let (scan_root, scan_cache) = (root.clone(), cache.clone());
-    // sync commands run on the main thread; tag reads would freeze the UI
-    let tracks = tauri::async_runtime::spawn_blocking(move || scan(&[scan_root], Some(&scan_cache)))
-        .await
-        .map_err(|e| e.to_string())?;
-    // no watcher only means no live updates; the scan itself still worked
-    let _ = watch(&app, root, cache);
-    Ok(tracks)
+    #[cfg(not(unix))]
+    {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        real(a) == real(b)
+    }
 }
 
-/// **Command.** The tracks the tag cache holds for a folder, without reading any audio file.
+/// Whether `child` is somewhere below `parent`, by its written path or where its links lead.
+fn is_below(child: &Path, parent: &Path) -> bool {
+    let real = std::fs::canonicalize(child).unwrap_or_else(|_| child.to_path_buf());
+    [child, &real].iter().any(|c| c.ancestors().skip(1).any(|a| same_dir(a, parent)))
+}
+
+/// **Command.** Refuses a folder that would list songs of `folders` a second time.
+#[tauri::command]
+fn check_folder(path: String, folders: Vec<String>) -> Result<(), String> {
+    let new = Path::new(&path);
+    for f in &folders {
+        let old = Path::new(f);
+        if same_dir(new, old) {
+            return Err(format!("This folder is already in your library as {f}."));
+        }
+        if is_below(new, old) {
+            return Err(format!("This folder is inside {f}, which is already in your library."));
+        }
+        if is_below(old, new) {
+            return Err(format!("This folder holds {f}. Remove that folder first, then add this one."));
+        }
+    }
+    Ok(())
+}
+
+/// **Command.** Scans the library folders and returns all their tracks.
 ///
-/// The frontend calls this on launch to show the library at once, then calls [`scan_folder`] to
+/// Uses and refreshes the tag cache, so only new or changed files are read. A folder that is not
+/// there is reported in `missing` and keeps its cached tracks. Afterwards it starts a watcher on
+/// the folders (see [`watch`]); if that fails the scan result is still returned.
+#[tauri::command]
+async fn scan_folders(app: AppHandle, paths: Vec<String>, a: State<'_, Audio>) -> Result<Scanned, String> {
+    let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v4.json");
+    let roots: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    a.router.lock().unwrap().local_folders = roots.clone();
+    let (scan_roots, scan_cache) = (paths.clone(), cache.clone());
+    // sync commands run on the main thread; tag reads would freeze the UI
+    let scanned = tauri::async_runtime::spawn_blocking(move || scan_library(scan_roots, &scan_cache))
+        .await
+        .map_err(|e| e.to_string())?;
+    // a slower scan of an older set must not take the watcher back
+    if a.router.lock().unwrap().local_folders == roots {
+        // no watcher only means no live updates; the scan itself still worked
+        let _ = watch(&app, paths, cache);
+    }
+    Ok(scanned)
+}
+
+/// **Command.** The tracks the tag cache holds for the folders, without reading any audio file.
+///
+/// The frontend calls this on launch to show the library at once, then calls [`scan_folders`] to
 /// catch up with whatever changed.
 #[tauri::command]
-async fn cached_tracks(app: AppHandle, path: String, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
-    a.router.lock().unwrap().local_folder = Some(PathBuf::from(&path));
+async fn cached_tracks(app: AppHandle, paths: Vec<String>) -> Result<Vec<Track>, String> {
     let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v4.json");
-    tauri::async_runtime::spawn_blocking(move || cached(&cache, Path::new(&path)))
+    let roots: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    tauri::async_runtime::spawn_blocking(move || cached(&cache, &roots))
         .await
         .map_err(|e| e.to_string())
 }
@@ -761,11 +806,19 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 ///
 /// With a `cache_file`, a file whose stamp matches its cache entry is taken from the cache and
 /// only the rest are read. The cache is then rewritten with just the files seen, so deleted files
-/// drop out. Without one every file is read.
+/// drop out. A root that is not there (disk removed) keeps its cache entries and lists them, so one
+/// missing folder never empties it. Without a cache every file is read.
 fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
     let mut files = Vec::new();
+    let mut gone = Vec::new();
     for r in roots {
-        walk(r, &mut files);
+        if r.is_dir() {
+            let others: Vec<PathBuf> =
+                roots.iter().filter(|o| *o != r).filter_map(|o| std::fs::canonicalize(o).ok()).collect();
+            walk(r, &others, false, &mut files);
+        } else {
+            gone.push(r);
+        }
     }
     files.sort();
     // roots may overlap (library folder inside app data)
@@ -790,6 +843,12 @@ fn scan(roots: &[PathBuf], cache_file: Option<&Path>) -> Vec<Track> {
         // only seen files survive: deleted ones are pruned
         fresh.insert(key, (st, t.clone()));
         out.push(t);
+    }
+    for (key, (st, t)) in &old {
+        if gone.iter().any(|r| Path::new(key).starts_with(r)) && !fresh.contains_key(key) {
+            fresh.insert(key.clone(), (*st, t.clone()));
+            out.push(t.clone());
+        }
     }
     if let (Some(f), Ok(b)) = (cache_file, serde_json::to_vec(&fresh)) {
         // a second scan may be writing too: never half a file
@@ -817,9 +876,9 @@ fn sort_tracks(tracks: &mut [Track]) {
     });
 }
 
-/// The cache entries for files under `root`, sorted, without touching the files themselves.
+/// The cache entries for files under `roots`, sorted, without touching the files themselves.
 /// A missing or unreadable cache gives an empty list.
-fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
+fn cached(cache_file: &Path, roots: &[PathBuf]) -> Vec<Track> {
     let cache: Cache = std::fs::read(cache_file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -827,7 +886,7 @@ fn cached(cache_file: &Path, root: &Path) -> Vec<Track> {
     let mut out: Vec<Track> = cache
         .into_values()
         .map(|(_, t)| t)
-        .filter(|t| Path::new(&t.path).starts_with(root))
+        .filter(|t| roots.iter().any(|r| Path::new(&t.path).starts_with(r)))
         .collect();
     sort_tracks(&mut out);
     out
@@ -1396,15 +1455,16 @@ async fn apple_status(a: State<'_, Audio>) -> Result<apple::AppleStatus, String>
     Ok(a.apple.status().await)
 }
 
+/// The frontend's folder list as paths. An empty string would hold every file.
+fn music_paths(folders: Vec<String>) -> Vec<PathBuf> {
+    folders.into_iter().filter(|s| !s.is_empty()).map(PathBuf::from).collect()
+}
+
 /// **Command.** Reads songs from the macOS Music app library (excluding local files already inside
-/// Plinth's music folder when their location is known).
+/// Plinth's music folders when their location is known).
 #[tauri::command]
-async fn apple_library(folder: Option<String>, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
-    let local_folder = folder
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| a.router.lock().unwrap().local_folder.clone());
-    let mut tracks = a.apple.library(local_folder).await?;
+async fn apple_library(folders: Vec<String>, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
+    let mut tracks = a.apple.library(music_paths(folders)).await?;
     sort_tracks(&mut tracks);
     {
         let mut cache = a.apple_tracks.lock().unwrap();
@@ -1419,26 +1479,18 @@ async fn apple_library(folder: Option<String>, a: State<'_, Audio>) -> Result<Ve
 
 /// **Command.** Returns `"apple:<persistent ID>"` paths of favorited songs in Apple Music.
 #[tauri::command]
-async fn apple_favorites(folder: Option<String>, a: State<'_, Audio>) -> Result<Vec<String>, String> {
-    let local_folder = folder
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| a.router.lock().unwrap().local_folder.clone());
-    a.apple.favorites(local_folder).await
+async fn apple_favorites(folders: Vec<String>, a: State<'_, Audio>) -> Result<Vec<String>, String> {
+    a.apple.favorites(music_paths(folders)).await
 }
 
 /// **Command.** Returns user and smart playlists from Apple Music (`apple-pl:<persistent ID>`),
 /// together with deduplicated `extra: true` [`Track`] rows for playlist songs not in the library.
 #[tauri::command]
 async fn apple_playlists(
-    folder: Option<String>,
+    folders: Vec<String>,
     a: State<'_, Audio>,
 ) -> Result<apple::ApplePlaylistsResult, String> {
-    let local_folder = folder
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| a.router.lock().unwrap().local_folder.clone());
-    let res = a.apple.playlists(local_folder).await?;
+    let res = a.apple.playlists(music_paths(folders)).await?;
     {
         let mut cache = a.apple_tracks.lock().unwrap();
         cache.retain(|_, t| !t.extra);
@@ -1808,7 +1860,7 @@ pub fn run() {
                     active: ActiveEngine::None,
                     gen: 0,
                     volume: 1.0,
-                    local_folder: None,
+                    local_folders: Vec::new(),
                     waiting: None,
                 })),
                 apple_tracks: Mutex::new(std::collections::HashMap::new()),
@@ -1832,7 +1884,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            scan_folder,
+            check_folder,
+            scan_folders,
             cached_tracks,
             apple_status,
             apple_library,
@@ -2067,6 +2120,86 @@ mod tests {
         assert_eq!(leftovers, vec![std::ffi::OsString::from("tags.json")]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_link_into_another_chosen_folder_does_not_list_songs_twice() {
+        use std::os::unix::fs::symlink;
+        let dir = library_fixture("plinth_link_test", &["a", "mid/b", "elsewhere"]);
+        let (a, b) = (dir.join("a"), dir.join("mid/b"));
+        // a link to the other folder's file, to the folder itself, and to the folder above it
+        symlink(b.join("song.mp3"), a.join("file_link.mp3")).unwrap();
+        symlink(&b, a.join("dir_link")).unwrap();
+        symlink(dir.join("mid"), a.join("above_link")).unwrap();
+        // a folder that was not chosen is still followed
+        symlink(dir.join("elsewhere"), a.join("else_link")).unwrap();
+        assert_eq!(scan(&[a.clone(), b], None).len(), 3);
+        // `a` alone follows every link, as before
+        assert_eq!(scan(std::slice::from_ref(&a), None).len(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // an empty temp folder with one song in each of the named subfolders
+    fn library_fixture(name: &str, subs: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in subs {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("song.mp3"), b"x").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn refuses_nested_and_double_folders() {
+        let dir = library_fixture("plinth_nested_test", &["music/inner", "musical"]);
+        let s = |p: &str| dir.join(p).to_string_lossy().into_owned();
+        let check = |new: &str, old: &str| check_folder(s(new), vec![s(old)]);
+        assert!(check("music", "music").unwrap_err().contains("already"));
+        assert!(check("music/inner", "music").unwrap_err().contains("inside"));
+        assert!(check("music", "music/inner").unwrap_err().contains("holds"));
+        // a name that only starts the same is another folder
+        assert!(check("musical", "music").is_ok());
+        // a folder that is gone still counts by its path
+        assert!(check("music", "music/gone").is_err());
+        assert!(check("musical", "gone").is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("music"), dir.join("link")).unwrap();
+            assert!(check("link", "music").is_err());
+            assert!(check("link/inner", "music").is_err());
+            assert!(check("music", "link").is_err());
+        }
+        // only where the file system ignores case
+        if dir.join("MUSIC").is_dir() {
+            assert!(check("MUSIC", "music").is_err());
+            assert!(check("MUSIC/inner", "music").is_err());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_folder_keeps_its_songs_and_a_removed_one_drops_them() {
+        let dir = library_fixture("plinth_missing_test", &["a", "b"]);
+        let cf = dir.join("tags.json");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        assert_eq!(scan(&[a.clone(), b.clone()], Some(&cf)).len(), 2);
+        // disk removed: the other folder is still scanned and nothing is lost
+        std::fs::rename(&b, dir.join("away")).unwrap();
+        std::fs::write(a.join("new.mp3"), b"y").unwrap();
+        let roots = vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+        let got = scan_library(roots.clone(), &cf);
+        assert_eq!(got.missing, roots[1..]);
+        assert_eq!(got.tracks.len(), 3);
+        assert_eq!(cached(&cf, std::slice::from_ref(&b)).len(), 1);
+        // removed in Plinth: its songs go, no file is touched
+        assert_eq!(scan(std::slice::from_ref(&a), Some(&cf)).len(), 2);
+        assert!(cached(&cf, std::slice::from_ref(&b)).is_empty());
+        assert!(dir.join("away/song.mp3").is_file());
+        assert!(scan(&[], Some(&cf)).is_empty());
+        assert!(a.join("song.mp3").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn cached_reads_only_the_given_folder() {
         let dir = std::env::temp_dir().join("plinth_cached_test");
@@ -2077,13 +2210,13 @@ mod tests {
         let cf = dir.join("tags.json");
         assert_eq!(scan(&[dir.clone()], Some(&cf)).len(), 2);
         // no file reads at all: the cache alone, filtered to the folder, in scan order
-        let got = cached(&cf, &dir.join("lib"));
+        let got = cached(&cf, &[dir.join("lib")]);
         assert_eq!(got.len(), 1);
         assert!(Path::new(&got[0].path).ends_with("lib/a.mp3"));
         assert!(got[0].title == "a");
         // the files can go: the entries still come back
         std::fs::remove_dir_all(dir.join("lib")).unwrap();
-        assert_eq!(cached(&cf, &dir.join("lib")).len(), 1);
+        assert_eq!(cached(&cf, &[dir.join("lib")]).len(), 1);
     }
 
     #[test]
@@ -2393,7 +2526,7 @@ mod tests {
             active: ActiveEngine::Local,
             gen: 5,
             volume: 1.0,
-            local_folder: None,
+            local_folders: Vec::new(),
             waiting: Some(vec![Cmd::Play("/a.wav".into(), 1.5)]),
         });
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2470,7 +2603,7 @@ mod tests {
 
         let (ltx, lrx) = mpsc::channel();
         handle.send(apple::Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ltx,
         });
         let tracks = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
@@ -2526,7 +2659,7 @@ mod tests {
         // --- Scenario 2: Apple -> file A (gen 4) -> file B (gen 5) within 20 ms during a library read ---
         let (rl_tx, rl_rx) = mpsc::channel();
         handle.send(apple::Cmd::Library {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: rl_tx,
         });
         std::thread::sleep(Duration::from_millis(20));
@@ -2535,7 +2668,7 @@ mod tests {
             active: ActiveEngine::Local,
             gen: 4,
             volume: 0.25,
-            local_folder: None,
+            local_folders: Vec::new(),
             waiting: Some(vec![player::Cmd::Play("/file-A.wav".into(), 0.0)]),
         }));
         let (local_tx_raw, local_rx) = mpsc::channel::<player::Cmd>();
@@ -2629,7 +2762,7 @@ mod tests {
 
         let (ftx, frx) = mpsc::channel();
         handle.send(apple::Cmd::Favorites {
-            local_folder: None,
+            local_folders: Vec::new(),
             reply: ftx,
         });
         std::thread::sleep(Duration::from_millis(10));
