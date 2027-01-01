@@ -638,6 +638,37 @@ impl StartSeekMute {
     }
 }
 
+/// Whether quitting Plinth pauses Music: only while it plays the song Plinth itself started.
+pub fn pauses_on_quit(plinth_song: Option<&str>, music_song: Option<&str>) -> bool {
+    plinth_song.is_some_and(|p| music_song.is_some_and(|m| p.eq_ignore_ascii_case(m)))
+}
+
+/// Reads the values of the songs whose key lies in `lo..=hi`, by persistent ID. Music leaves a song with
+/// no value out of a bulk column, so a short column does not say which value belongs to which song:
+/// the range is halved until every part is full (or empty), and a value never moves to another song.
+///
+/// `read` answers the IDs and the values of one range, each in Music's order.
+// shortcut: about 2·log2(range) reads per song with no value; read such a column song by song if many lack it
+pub fn read_aligned<V>(
+    lo: i64,
+    hi: i64,
+    read: &mut dyn FnMut(i64, i64) -> (Vec<String>, Vec<V>),
+    out: &mut HashMap<String, V>,
+) {
+    let (ids, values) = read(lo, hi);
+    if ids.len() == values.len() {
+        out.extend(ids.into_iter().zip(values));
+        return;
+    }
+    // no value at all: nothing to find in here
+    if values.is_empty() || lo >= hi {
+        return;
+    }
+    let mid = lo + (hi - lo) / 2;
+    read_aligned(lo, mid, read, out);
+    read_aligned(mid + 1, hi, read, out);
+}
+
 /// Pure playback state machine for the Apple Music engine.
 #[derive(Clone, Debug, Default)]
 pub struct AppleStateMachine {
@@ -1100,8 +1131,8 @@ pub enum Cmd {
     Volume {
         vol: f32,
     },
-    /// Called on Plinth exit: restores a muted `start_at` volume if Music is running and does
-    /// nothing else (never launches Music, never stops an active Apple song).
+    /// Called on Plinth exit: pauses the song Plinth started and restores a muted `start_at`
+    /// volume, if Music is running (never launches it, never touches the owner's own music).
     Shutdown(Sender<()>),
 }
 
@@ -1227,8 +1258,8 @@ impl AppleHandle {
         rx.recv_timeout(timeout).is_ok()
     }
 
-    /// Restores any muted `start_at` volume on Plinth exit, waiting at most `timeout`.
-    /// Never launches Music and does nothing else.
+    /// Pauses Plinth's song and restores a muted `start_at` volume on exit, waiting at most `timeout`.
+    /// Never launches Music.
     pub fn shutdown(&self, timeout: Duration) {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Shutdown(tx));
@@ -1806,7 +1837,70 @@ mod macos {
         unsafe { msg_send![arr, arrayByApplyingSelector: sel] }
     }
 
-    fn file_track_locations(lib_pl: &AnyObject) -> HashMap<String, String> {
+    type Column = Vec<Option<Retained<AnyObject>>>;
+
+    /// One bulk column lined up with `ids`, `None` where that item has no value. `key` is a number
+    /// every item has (`databaseID` for tracks, `index` for playlists), used to read parts of `arr`.
+    /// Calls `on_yield` after each Apple Event so transport commands get through.
+    fn aligned_column(
+        arr: &AnyObject,
+        ids: &NSArray<AnyObject>,
+        sel: objc2::runtime::Sel,
+        key: &str,
+        on_yield: &mut dyn FnMut(),
+    ) -> Column {
+        let count = ids.count();
+        let column = bulk_column(arr, sel);
+        on_yield();
+        if let Some(c) = column.as_ref().filter(|c| c.count() == count) {
+            return (0..count).map(|i| Some(c.objectAtIndex(i))).collect();
+        }
+        let none = || (0..count).map(|_| None).collect();
+        let key_sel = if key == "index" { sel!(index) } else { sel!(databaseID) };
+        let Some(keys) = bulk_column(arr, key_sel) else {
+            return none();
+        };
+        on_yield();
+        let keys: Vec<i64> = (0..keys.count())
+            .filter_map(|i| obj_to_i64(&keys.objectAtIndex(i)))
+            .collect();
+        let (Some(&lo), Some(&hi)) = (keys.iter().min(), keys.iter().max()) else {
+            return none();
+        };
+        let mut read = |lo: i64, hi: i64| {
+            let format = NSString::from_str(&format!("{key} >= {lo} AND {key} <= {hi}"));
+            let predicate: Retained<AnyObject> = unsafe {
+                msg_send![objc2::class!(NSPredicate), predicateWithFormat: &*format, argumentArray: std::ptr::null::<AnyObject>()]
+            };
+            let part: Option<Retained<AnyObject>> =
+                unsafe { msg_send![arr, filteredArrayUsingPredicate: &*predicate] };
+            let part_ids = part.as_deref().and_then(|p| bulk_column(p, sel!(persistentID)));
+            on_yield();
+            let part_ids: Vec<String> = part_ids
+                .map(|a| {
+                    (0..a.count())
+                        .map(|i| obj_to_string(&a.objectAtIndex(i)).unwrap_or_default())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if part_ids.is_empty() {
+                return (part_ids, Vec::new());
+            }
+            let values = part.as_deref().and_then(|p| bulk_column(p, sel));
+            on_yield();
+            let values: Vec<Retained<AnyObject>> = values
+                .map(|a| (0..a.count()).map(|i| a.objectAtIndex(i)).collect())
+                .unwrap_or_default();
+            (part_ids, values)
+        };
+        let mut found = HashMap::new();
+        read_aligned(lo, hi, &mut read, &mut found);
+        (0..count)
+            .map(|i| obj_to_string(&ids.objectAtIndex(i)).and_then(|id| found.get(&id).cloned()))
+            .collect()
+    }
+
+    fn file_track_locations(lib_pl: &AnyObject, on_yield: &mut dyn FnMut()) -> HashMap<String, String> {
         let mut map = HashMap::new();
         let file_tracks: Option<Retained<AnyObject>> = unsafe { msg_send![lib_pl, fileTracks] };
         let Some(file_tracks) = file_tracks else {
@@ -1815,14 +1909,12 @@ mod macos {
         let Some(ids) = bulk_column(&file_tracks, sel!(persistentID)) else {
             return map;
         };
-        let Some(locs) = bulk_column(&file_tracks, sel!(location)) else {
-            return map;
-        };
-        let n = ids.count().min(locs.count());
-        for i in 0..n {
+        on_yield();
+        let locs = aligned_column(&file_tracks, &ids, sel!(location), "databaseID", on_yield);
+        for (i, loc) in locs.iter().enumerate() {
             if let (Some(id), Some(loc)) = (
                 obj_to_string(&ids.objectAtIndex(i)).and_then(|s| normalize_persistent_id(&s)),
-                obj_to_file_path(&locs.objectAtIndex(i)),
+                loc.as_deref().and_then(obj_to_file_path),
             ) {
                 map.insert(id, loc);
             }
@@ -1859,11 +1951,7 @@ mod macos {
             return Ok((Vec::new(), index));
         }
 
-        let mut fetch_col = |s: objc2::runtime::Sel| -> Option<Retained<NSArray<AnyObject>>> {
-            let col = bulk_column(&tracks, s);
-            on_yield();
-            col
-        };
+        let mut fetch_col = |s: objc2::runtime::Sel| aligned_column(&tracks, &ids, s, "databaseID", on_yield);
 
         let names = fetch_col(sel!(name));
         let artists = fetch_col(sel!(artist));
@@ -1878,18 +1966,14 @@ mod macos {
         let media_kinds = fetch_col(sel!(mediaKind));
 
         let locations = if local_folder.is_some() {
-            let locs = file_track_locations(&lib_pl);
+            let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
         } else {
             HashMap::new()
         };
 
-        let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
-            col.as_ref()
-                .filter(|a| a.count() == count && idx < a.count())
-                .map(|a| a.objectAtIndex(idx))
-        };
+        let at = |col: &Column, idx: usize| col[idx].clone();
 
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
@@ -1960,21 +2044,16 @@ mod macos {
             return Ok(index);
         };
         on_yield();
-        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
-        on_yield();
+        let media_kinds = aligned_column(&tracks, &ids, sel!(mediaKind), "databaseID", on_yield);
         let locations = if local_folder.is_some() {
-            let locs = file_track_locations(&lib_pl);
+            let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
         } else {
             HashMap::new()
         };
         for i in 0..ids.count() {
-            let mk = media_kinds
-                .as_ref()
-                .filter(|a| i < a.count())
-                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
-                .unwrap_or(0);
+            let mk = media_kinds[i].as_deref().and_then(obj_to_u32).unwrap_or(0);
             if mk != MEDIA_KIND_SONG {
                 continue;
             }
@@ -2021,20 +2100,12 @@ mod macos {
             return Ok((empty(), 0));
         }
 
-        let names = bulk_column(user_pls_obj, sel!(name));
-        on_yield();
-        let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
-        on_yield();
-        let visibles = bulk_column(user_pls_obj, sel!(visible));
-        on_yield();
-        let smarts = bulk_column(user_pls_obj, sel!(smart));
-        on_yield();
+        let names = aligned_column(user_pls_obj, &ids, sel!(name), "index", on_yield);
+        let special_kinds = aligned_column(user_pls_obj, &ids, sel!(specialKind), "index", on_yield);
+        let visibles = aligned_column(user_pls_obj, &ids, sel!(visible), "index", on_yield);
+        let smarts = aligned_column(user_pls_obj, &ids, sel!(smart), "index", on_yield);
 
-        let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
-            col.as_ref()
-                .filter(|a| a.count() == count && idx < a.count())
-                .map(|a| a.objectAtIndex(idx))
-        };
+        let at = |col: &Column, idx: usize| col[idx].clone();
 
         let mut playlists = Vec::new();
         let mut extra_by_pid: HashMap<String, Track> = HashMap::new();
@@ -2221,32 +2292,22 @@ mod macos {
             return Ok(Vec::new());
         };
         on_yield();
-        let Some(favs) = bulk_column(&tracks, sel!(favorited)) else {
-            check_last_error(sb_app)?;
-            return Ok(Vec::new());
-        };
-        on_yield();
-        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
-        on_yield();
+        let favs = aligned_column(&tracks, &ids, sel!(favorited), "databaseID", on_yield);
+        let media_kinds = aligned_column(&tracks, &ids, sel!(mediaKind), "databaseID", on_yield);
         let locations = if local_folder.is_some() {
-            let locs = file_track_locations(&lib_pl);
+            let locs = file_track_locations(&lib_pl, on_yield);
             on_yield();
             locs
         } else {
             HashMap::new()
         };
 
-        let n = ids.count().min(favs.count());
         let mut out = Vec::new();
-        for i in 0..n {
-            if !obj_to_bool(&favs.objectAtIndex(i)) {
+        for i in 0..ids.count() {
+            if !favs[i].as_deref().is_some_and(obj_to_bool) {
                 continue;
             }
-            if let Some(mk) = media_kinds
-                .as_ref()
-                .filter(|a| i < a.count())
-                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
-            {
+            if let Some(mk) = media_kinds[i].as_deref().and_then(obj_to_u32) {
                 if mk != MEDIA_KIND_SONG {
                     continue;
                 }
@@ -2351,41 +2412,31 @@ mod macos {
         }
 
         // Cold-start fallback (restored session before playlist index is built): scan visible user playlists.
-        let ids = bulk_column(user_pls_obj, sel!(persistentID));
-        if on_yield() {
+        let Some(ids) = bulk_column(user_pls_obj, sel!(persistentID)) else {
+            return Err(BridgeErr::NotFound(
+                "This Apple Music song was not found in your library or playlists.".into(),
+            ));
+        };
+        let mut cancelled = on_yield();
+        let mut step = || cancelled |= on_yield();
+        let special_kinds = aligned_column(user_pls_obj, &ids, sel!(specialKind), "index", &mut step);
+        let visibles = aligned_column(user_pls_obj, &ids, sel!(visible), "index", &mut step);
+        if cancelled {
             return Err(BridgeErr::Cancelled);
         }
-        let special_kinds = bulk_column(user_pls_obj, sel!(specialKind));
-        if on_yield() {
-            return Err(BridgeErr::Cancelled);
-        }
-        let visibles = bulk_column(user_pls_obj, sel!(visible));
-        if on_yield() {
-            return Err(BridgeErr::Cancelled);
-        }
-        let count = user_pls.count();
+        let count = ids.count();
         for i in 0..count {
             if on_yield() {
                 return Err(BridgeErr::Cancelled);
             }
-            let sk = special_kinds
-                .as_ref()
-                .filter(|a| a.count() == count)
-                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
-                .unwrap_or(0);
-            let vis = visibles
-                .as_ref()
-                .filter(|a| a.count() == count)
-                .is_some_and(|a| obj_to_bool(&a.objectAtIndex(i)));
+            let sk = special_kinds.get(i).and_then(|o| obj_to_u32(o.as_deref()?)).unwrap_or(0);
+            let vis = visibles.get(i).and_then(Option::as_deref).is_some_and(obj_to_bool);
             if sk != SPECIAL_KIND_NONE || !vis {
                 continue;
             }
             let pl = user_pls.objectAtIndex(i);
             if let Some(found) = find_track_in_playlist(sb_app, &pl, persistent_id)? {
-                if let Some(pl_pid) = ids
-                    .as_ref()
-                    .filter(|a| a.count() == count)
-                    .and_then(|a| obj_to_string(&a.objectAtIndex(i)))
+                if let Some(pl_pid) = obj_to_string(&ids.objectAtIndex(i))
                     .and_then(|s| normalize_persistent_id(&s))
                 {
                     let idx = index.get_or_insert_with(LibraryIndex::default);
@@ -3108,19 +3159,20 @@ mod macos {
                     self.schedule_volume(vol);
                 }
                 Cmd::Shutdown(reply) => {
-                    // Only undo an active/deferred start_at mute if Music is already running.
-                    // Never launch Music and never disturb an active Apple song.
-                    if is_music_running()
-                        && (self.start_seek_mute.is_muted()
-                            || self.start_seek_mute.has_deferred_restore())
-                        && determine_permission(false) == 0
-                    {
+                    // Quit pauses Plinth's own song and undoes a `start_at` mute. Never launches Music.
+                    let active = self.sm.active_persistent_id().map(str::to_owned);
+                    let muted = self.start_seek_mute.is_muted() || self.start_seek_mute.has_deferred_restore();
+                    if (active.is_some() || muted) && is_music_running() && determine_permission(false) == 0 {
                         if self.sb_app.is_none() {
                             if let Ok(a) = sb_application() {
                                 self.sb_app = Some(a);
                             }
                         }
-                        if self.sb_app.is_some() {
+                        if let Some(app) = self.sb_app.clone() {
+                            // The owner may have picked another song since the last poll: ask Music.
+                            if active.is_some() && pauses_on_quit(active.as_deref(), poll_music_state(&app).0.as_deref()) {
+                                let _: () = unsafe { msg_send![&*app, pause] };
+                            }
                             if let Some(vol) = self.start_seek_mute.cancel() {
                                 self.write_volume_now(vol);
                             }
@@ -3320,6 +3372,86 @@ mod tests {
     const ID_A: &str = "0123456789ABCDEF";
     const ID_B: &str = "FEDCBA9876543210";
     const ID_C: &str = "1122334455667788";
+
+    /// Songs keyed 10, 20, … with the values Music would give: none for the keys in `bare`.
+    fn split_source(bare: &[i64], songs: i64) -> (HashMap<String, i64>, usize) {
+        let bare = bare.to_vec();
+        let mut reads = 0;
+        let mut read = |lo: i64, hi: i64| {
+            reads += 1;
+            let keys: Vec<i64> = (1..=songs).map(|n| n * 10).filter(|k| (lo..=hi).contains(k)).collect();
+            let ids = keys.iter().map(|k| format!("id{k}")).collect();
+            (ids, keys.into_iter().filter(|k| !bare.contains(k)).collect())
+        };
+        let mut found = HashMap::new();
+        read_aligned(10, songs * 10, &mut read, &mut found);
+        (found, reads)
+    }
+
+    #[test]
+    fn quit_pauses_only_plinths_own_song() {
+        assert!(pauses_on_quit(Some("00AB"), Some("00ab")));
+        assert!(!pauses_on_quit(Some("00AB"), Some("00CD")), "the owner changed the song");
+        assert!(!pauses_on_quit(None, Some("00AB")), "the owner's own music");
+        assert!(!pauses_on_quit(Some("00AB"), None), "Music is stopped");
+    }
+
+    /// `cargo test --lib live_dates_and_quit -- --ignored --nocapture`: counts dates, then quits mid-song.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_dates_and_quit() {
+        let osa = |script: &str| {
+            let out = std::process::Command::new("osascript").args(["-e", script]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let state = || osa(r#"tell application "Music" to return player state as text"#);
+        assert_ne!(state(), "playing", "the owner is listening");
+        let volume = osa(r#"tell application "Music" to return sound volume"#);
+        let apple = macos::spawn_with_emitter(|_| {});
+
+        let t = std::time::Instant::now();
+        let songs = tauri::async_runtime::block_on(apple.library(None)).unwrap();
+        let dated = songs.iter().filter(|s| s.added > 0).count();
+        println!("library: {} songs, {dated} with a date, {} ms", songs.len(), t.elapsed().as_millis());
+
+        let song = songs.iter().find(|s| s.secs > 60.0).unwrap();
+        apple.send(Cmd::Play { gen: 1, path: song.path.clone(), start_at: 0.0, volume: 0.1 });
+        std::thread::sleep(Duration::from_secs(5));
+        let before = state();
+        let t = std::time::Instant::now();
+        apple.shutdown(Duration::from_millis(500));
+        let ms = t.elapsed().as_millis();
+        std::thread::sleep(Duration::from_millis(500));
+        println!("quit: {before} -> {} in {ms} ms", state());
+
+        // the owner's own music: Plinth has no song, so quit leaves it playing
+        let idle = macos::spawn_with_emitter(|_| {});
+        osa(r#"tell application "Music" to play"#);
+        std::thread::sleep(Duration::from_secs(2));
+        idle.shutdown(Duration::from_millis(500));
+        println!("owner's music after quit: {}", state());
+        osa(r#"tell application "Music" to stop"#);
+        osa(&format!(r#"tell application "Music" to set sound volume to {volume}"#));
+        println!("restored: {} volume {}", state(), osa(r#"tell application "Music" to return sound volume"#));
+    }
+
+    #[test]
+    fn a_short_column_is_split_and_never_shifts_a_value() {
+        let (found, reads) = split_source(&[370, 380, 9000], 1000);
+        assert_eq!(found.len(), 997);
+        assert!(found.iter().all(|(id, v)| id == &format!("id{v}")));
+        assert!(!found.contains_key("id370") && !found.contains_key("id9000"));
+        assert!(reads < 60, "{reads} reads for 3 odd songs in 1000");
+    }
+
+    #[test]
+    fn a_full_or_empty_column_takes_one_read() {
+        assert_eq!(split_source(&[], 500).1, 1);
+        let all: Vec<i64> = (1..=500).map(|n| n * 10).collect();
+        let (found, reads) = split_source(&all, 500);
+        assert!(found.is_empty() && reads == 1);
+    }
 
     #[test]
     fn id_parse_and_format() {
