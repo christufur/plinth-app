@@ -37,6 +37,7 @@ use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, P
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
+mod apple;
 mod catalog;
 mod eq;
 mod online;
@@ -201,6 +202,9 @@ struct Tags {
 /// When the path is not a file, is not an audio file by extension, cannot be parsed, cannot
 /// hold tags, or cannot be saved, or when the year does not fit in a `u16`.
 fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
+    if path.to_str().is_some_and(apple::is_apple_path) {
+        return Err("Tags cannot be edited for Apple Music tracks.".into());
+    }
     use lofty::{config::WriteOptions, file::AudioFile, prelude::*, tag::{items::Timestamp, Tag}};
     if !path.is_file() {
         return Err(format!("No such file: {}", path.display()));
@@ -266,6 +270,9 @@ fn write_tags_at(path: &Path, t: Tags) -> Result<Track, String> {
 ///
 /// When the path is not a file, is not an audio file, or cannot be read or saved.
 fn write_online_at(path: &Path, art: Option<Vec<u8>>, lyrics: Option<online::Lyrics>) -> Result<(), String> {
+    if path.to_str().is_some_and(apple::is_apple_path) {
+        return Err("Cannot save art or lyrics into an Apple Music track.".into());
+    }
     use lofty::{
         config::WriteOptions,
         file::AudioFile,
@@ -319,6 +326,9 @@ async fn write_tags(
     track_no: Option<u32>,
     disc: Option<u32>,
 ) -> Result<Track, String> {
+    if apple::is_apple_path(&path) {
+        return Err("Tags cannot be edited for Apple Music tracks.".into());
+    }
     // blank fields read as "remove", so the UI can send its text boxes untouched
     let own = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let tags = Tags {
@@ -467,9 +477,29 @@ async fn download_audio(
     Ok(read_track(Path::new(&final_path)))
 }
 
-/// Tauri-managed state: the channel to the audio thread and the shared live DSP settings.
+/// Which playback engine currently owns transport controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveEngine {
+    None,
+    Local,
+    Apple,
+}
+
+/// Shared router state coordinating the local rodio engine and the macOS Apple Music engine.
+struct Router {
+    active: ActiveEngine,
+    gen: u64,
+    volume: f32,
+    local_folder: Option<PathBuf>,
+}
+
+/// Tauri-managed state: channels to both playback engines, router state, Apple library metadata
+/// cache, and the shared live DSP settings.
 struct Audio {
     tx: Mutex<Sender<player::Cmd>>,
+    apple: apple::AppleHandle,
+    router: Mutex<Router>,
+    apple_tracks: Mutex<std::collections::HashMap<String, Track>>,
     eq: Arc<eq::EqState>,
     rg: Arc<replaygain::ReplayGainState>,
 }
@@ -477,6 +507,47 @@ struct Audio {
 /// Sends a command to the audio thread. If the thread is gone it is dropped.
 fn send(a: &State<Audio>, c: player::Cmd) {
     let _ = a.tx.lock().unwrap().send(c);
+}
+
+/// Builds a [`Track`] for online lyrics/cover look-ups: from the cached Apple library row (or
+/// supplied metadata) for `"apple:"` paths, or from disk for local files.
+fn track_for_lookup(
+    apple_tracks: &std::collections::HashMap<String, Track>,
+    path: &str,
+    artist: Option<&str>,
+    title: Option<&str>,
+    album: Option<&str>,
+    secs: Option<f64>,
+) -> Track {
+    if apple::is_apple_path(path) {
+        if let Some(mut t) = apple_tracks.get(path).cloned() {
+            if t.album.is_none() {
+                t.album = album.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+            }
+            if t.secs <= 0.0 {
+                if let Some(s) = secs.filter(|s| s.is_finite() && *s > 0.0) {
+                    t.secs = s;
+                }
+            }
+            return t;
+        }
+        let clean = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+        return Track {
+            path: path.to_owned(),
+            title: clean(title).unwrap_or_default(),
+            artist: clean(artist),
+            album_artist: None,
+            album: clean(album),
+            track_no: None,
+            disc: None,
+            year: None,
+            isrc: None,
+            genre: None,
+            secs: secs.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(0.0),
+            added: 0,
+        };
+    }
+    read_track(Path::new(path))
 }
 
 /// File extensions treated as audio, compared case-insensitively.
@@ -579,13 +650,14 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
 /// When the folder does not exist. This is an error rather than an empty list so that a missing
 /// drive cannot wipe the tag cache.
 #[tauri::command]
-async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
+async fn scan_folder(app: AppHandle, path: String, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (root, cache) = (PathBuf::from(path), base.join("tags-v4.json"));
+    let (root, cache) = (PathBuf::from(&path), base.join("tags-v4.json"));
     // a missing folder (drive unplugged) must not scan as empty: that would wipe the tag cache
     if !root.is_dir() {
         return Err(format!("Folder not found: {}", root.display()));
     }
+    a.router.lock().unwrap().local_folder = Some(root.clone());
     let (scan_root, scan_cache) = (root.clone(), cache.clone());
     // sync commands run on the main thread; tag reads would freeze the UI
     let tracks = tauri::async_runtime::spawn_blocking(move || scan(&[scan_root], Some(&scan_cache)))
@@ -601,7 +673,8 @@ async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String>
 /// The frontend calls this on launch to show the library at once, then calls [`scan_folder`] to
 /// catch up with whatever changed.
 #[tauri::command]
-async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
+async fn cached_tracks(app: AppHandle, path: String, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
+    a.router.lock().unwrap().local_folder = Some(PathBuf::from(&path));
     let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v4.json");
     tauri::async_runtime::spawn_blocking(move || cached(&cache, Path::new(&path)))
         .await
@@ -726,6 +799,22 @@ async fn cover_art(
     title: Option<String>,
 ) -> Option<String> {
     let base = app.path().app_data_dir().ok();
+    if apple::is_apple_path(&path) {
+        let a = app.state::<Audio>();
+        if let Some(bytes) = a.apple.cover_art(path.clone()).await {
+            return Some(online::data_url(&bytes));
+        }
+        let t = {
+            let map = a.apple_tracks.lock().unwrap();
+            track_for_lookup(&map, &path, artist.as_deref(), title.as_deref(), None, None)
+        };
+        return tauri::async_runtime::spawn_blocking(move || {
+            online::cached_cover(&base?, &t, artist.as_deref(), title.as_deref())
+        })
+        .await
+        .ok()
+        .flatten();
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let path = Path::new(&path);
         find_cover(path).or_else(|| online::cached_cover(&base?, &read_track(path), artist.as_deref(), title.as_deref()))
@@ -741,6 +830,9 @@ async fn cover_art(
 ///
 /// A TTML sheet is handed over as is in `synced`; the frontend tells it from LRC by its `<`.
 fn own_lyrics(path: &Path) -> Option<online::Lyrics> {
+    if path.to_str().is_some_and(apple::is_apple_path) {
+        return None;
+    }
     use lofty::{file::TaggedFileExt, tag::ItemKey};
     // a real sheet is a few KB; anything larger is not lyrics
     const MAX: u64 = 2 << 20;
@@ -826,22 +918,64 @@ async fn fetch_lyrics(
     path: String,
     artist: Option<String>,
     title: Option<String>,
+    album: Option<String>,
+    secs: Option<f64>,
+    a: State<'_, Audio>,
 ) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let own = own_lyrics(Path::new(&path));
+    let own = if apple::is_apple_path(&path) {
+        None
+    } else {
+        own_lyrics(Path::new(&path))
+    };
     if own.as_ref().is_some_and(|l| l.synced.is_some()) {
         return Ok(own);
     }
-    let t = read_track(Path::new(&path));
+    let t = {
+        let map = a.apple_tracks.lock().unwrap();
+        track_for_lookup(
+            &map,
+            &path,
+            artist.as_deref(),
+            title.as_deref(),
+            album.as_deref(),
+            secs,
+        )
+    };
     best_lyrics(own, online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await)
 }
 
 /// **Command.** The user's own lyrics or those already cached for a track, with no request made. The lyrics panel uses
 /// this when online look-ups are switched off.
 #[tauri::command]
-async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Lyrics>, String> {
+async fn cached_lyrics(
+    app: AppHandle,
+    path: String,
+    artist: Option<String>,
+    title: Option<String>,
+    album: Option<String>,
+    secs: Option<f64>,
+    a: State<'_, Audio>,
+) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let is_apple = apple::is_apple_path(&path);
+    let apple_track = if is_apple {
+        let map = a.apple_tracks.lock().unwrap();
+        Some(track_for_lookup(
+            &map,
+            &path,
+            artist.as_deref(),
+            title.as_deref(),
+            album.as_deref(),
+            secs,
+        ))
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(t) = apple_track {
+            return Ok(online::cached_lyrics(&base, &t));
+        }
         let p = Path::new(&path);
         let own = own_lyrics(p);
         if own.as_ref().is_some_and(|l| l.synced.is_some()) {
@@ -864,9 +998,22 @@ async fn fetch_cover(
     path: String,
     artist: Option<String>,
     title: Option<String>,
+    album: Option<String>,
+    secs: Option<f64>,
+    a: State<'_, Audio>,
 ) -> Result<Option<String>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let t = read_track(Path::new(&path));
+    let t = {
+        let map = a.apple_tracks.lock().unwrap();
+        track_for_lookup(
+            &map,
+            &path,
+            artist.as_deref(),
+            title.as_deref(),
+            album.as_deref(),
+            secs,
+        )
+    };
     online::fetch_cover(&base, &t, artist.as_deref(), title.as_deref()).await
 }
 
@@ -883,6 +1030,9 @@ struct Cached {
 /// offers "Save into file" when there is something to save. Never touches the network.
 #[tauri::command]
 async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
+    if apple::is_apple_path(&path) {
+        return Ok(Cached { art: false, lyrics: false });
+    }
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let path = PathBuf::from(path);
     tauri::async_runtime::spawn_blocking(move || {
@@ -903,6 +1053,9 @@ async fn cached_online(app: AppHandle, path: String) -> Result<Cached, String> {
 /// When nothing has been fetched for the track yet, or the file cannot be written.
 #[tauri::command]
 async fn save_online_tags(app: AppHandle, path: String) -> Result<Track, String> {
+    if apple::is_apple_path(&path) {
+        return Err("Cannot save art or lyrics into an Apple Music track.".into());
+    }
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let path = PathBuf::from(path);
     tauri::async_runtime::spawn_blocking(move || {
@@ -1076,42 +1229,143 @@ fn clear_plays(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// **Command.** Plays a file now, from `start_at` seconds in (from the start if absent). See
-/// [`player::Cmd::Play`].
+/// **Command.** Checks Apple Music availability and permission without launching the Music app.
+#[tauri::command]
+async fn apple_status(a: State<'_, Audio>) -> Result<apple::AppleStatus, String> {
+    Ok(a.apple.status().await)
+}
+
+/// **Command.** Reads songs from the macOS Music app library (excluding local files already inside
+/// Plinth's music folder when their location is known).
+#[tauri::command]
+async fn apple_library(folder: Option<String>, a: State<'_, Audio>) -> Result<Vec<Track>, String> {
+    let local_folder = folder
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| a.router.lock().unwrap().local_folder.clone());
+    let mut tracks = a.apple.library(local_folder).await?;
+    sort_tracks(&mut tracks);
+    {
+        let mut cache = a.apple_tracks.lock().unwrap();
+        cache.clear();
+        for t in &tracks {
+            cache.insert(t.path.clone(), t.clone());
+        }
+    }
+    Ok(tracks)
+}
+
+/// **Command.** Returns `"apple:<persistent ID>"` paths of favorited songs in Apple Music.
+#[tauri::command]
+async fn apple_favorites(folder: Option<String>, a: State<'_, Audio>) -> Result<Vec<String>, String> {
+    let local_folder = folder
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| a.router.lock().unwrap().local_folder.clone());
+    a.apple.favorites(local_folder).await
+}
+
+/// **Command.** Plays a local file or `"apple:"` track now, from `start_at` seconds in (from the
+/// start if absent). Always stops the other engine first so two songs never sound together.
 #[tauri::command]
 fn play(path: String, start_at: Option<f64>, a: State<Audio>) {
-    send(&a, player::Cmd::Play(path, start_at.unwrap_or(0.0)))
+    let start = start_at.unwrap_or(0.0);
+    let is_apple = apple::is_apple_path(&path);
+    let (prev, gen, volume) = {
+        let mut r = a.router.lock().unwrap();
+        let prev = r.active;
+        r.gen = r.gen.wrapping_add(1);
+        r.active = if is_apple {
+            ActiveEngine::Apple
+        } else {
+            ActiveEngine::Local
+        };
+        (prev, r.gen, r.volume)
+    };
+    if is_apple {
+        send(&a, player::Cmd::Stop);
+        a.apple.send(apple::Cmd::Play {
+            gen,
+            path,
+            start_at: start,
+            volume,
+        });
+    } else {
+        if prev == ActiveEngine::Apple {
+            a.apple.send(apple::Cmd::Stop { gen });
+        }
+        send(&a, player::Cmd::Play(path, start));
+    }
 }
 
-/// **Command.** Stages the next track behind the playing one so it starts with no gap; `None`
-/// cancels the staged track. See [`player::Cmd::Preload`].
+/// **Command.** Stages the next local track behind a playing local track for gapless playback;
+/// `None` cancels the staged track. Preloading an `"apple:"` id or from an Apple song cancels any
+/// staged local track and does nothing on Apple.
 #[tauri::command]
 fn preload(path: Option<String>, a: State<Audio>) {
-    send(&a, player::Cmd::Preload(path))
+    let active = a.router.lock().unwrap().active;
+    if active == ActiveEngine::Apple || path.as_deref().is_some_and(apple::is_apple_path) {
+        send(&a, player::Cmd::Preload(None));
+        return;
+    }
+    send(&a, player::Cmd::Preload(path));
 }
 
-/// **Command.** Pauses playback.
+/// **Command.** Pauses playback on the active engine.
 #[tauri::command]
 fn pause(a: State<Audio>) {
-    send(&a, player::Cmd::Pause)
+    let (active, gen) = {
+        let r = a.router.lock().unwrap();
+        (r.active, r.gen)
+    };
+    if active == ActiveEngine::Apple {
+        a.apple.send(apple::Cmd::Pause { gen });
+    } else {
+        send(&a, player::Cmd::Pause);
+    }
 }
 
-/// **Command.** Resumes paused playback.
+/// **Command.** Resumes paused playback on the active engine.
 #[tauri::command]
 fn resume(a: State<Audio>) {
-    send(&a, player::Cmd::Resume)
+    let (active, gen, volume) = {
+        let r = a.router.lock().unwrap();
+        (r.active, r.gen, r.volume)
+    };
+    if active == ActiveEngine::Apple {
+        a.apple.send(apple::Cmd::Resume { gen, volume });
+    } else {
+        send(&a, player::Cmd::Resume);
+    }
 }
 
-/// **Command.** Jumps to `secs` seconds into the current track.
+/// **Command.** Jumps to `secs` seconds into the current track on the active engine.
 #[tauri::command]
 fn seek(secs: f64, a: State<Audio>) {
-    send(&a, player::Cmd::Seek(secs))
+    let (active, gen) = {
+        let r = a.router.lock().unwrap();
+        (r.active, r.gen)
+    };
+    if active == ActiveEngine::Apple {
+        a.apple.send(apple::Cmd::Seek { gen, secs });
+    } else {
+        send(&a, player::Cmd::Seek(secs));
+    }
 }
 
 /// **Command.** Sets the volume, from `0.0` (silent) to `1.0` (full).
 #[tauri::command]
 fn set_volume(vol: f32, a: State<Audio>) {
-    send(&a, player::Cmd::Volume(vol))
+    let v = vol.clamp(0.0, 1.0);
+    let active = {
+        let mut r = a.router.lock().unwrap();
+        r.volume = v;
+        r.active
+    };
+    send(&a, player::Cmd::Volume(v));
+    if active == ActiveEngine::Apple {
+        a.apple.send(apple::Cmd::Volume { vol: v });
+    }
 }
 
 /// **Command.** Lists available audio output devices, default first.
@@ -1359,7 +1613,20 @@ pub fn run() {
             let eq = Arc::new(eq::EqState::new());
             let rg = Arc::new(replaygain::ReplayGainState::new());
             let tx = player::spawn(app.handle().clone(), Arc::clone(&eq), Arc::clone(&rg));
-            app.manage(Audio { tx: Mutex::new(tx), eq, rg });
+            let apple = apple::spawn(app.handle().clone());
+            app.manage(Audio {
+                tx: Mutex::new(tx),
+                apple,
+                router: Mutex::new(Router {
+                    active: ActiveEngine::None,
+                    gen: 0,
+                    volume: 1.0,
+                    local_folder: None,
+                }),
+                apple_tracks: Mutex::new(std::collections::HashMap::new()),
+                eq,
+                rg,
+            });
             app.manage(Watch(Mutex::new(None)));
             app.manage(NowPlaying(Mutex::new(init_now_playing(app.handle()))));
             Ok(())
@@ -1379,6 +1646,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             scan_folder,
             cached_tracks,
+            apple_status,
+            apple_library,
+            apple_favorites,
             cover_art,
             fetch_lyrics,
             cached_lyrics,
@@ -1851,5 +2121,61 @@ mod tests {
             assert_eq!(read_track(&dst).title, "Tone");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apple_paths_refuse_file_writes_and_own_lyrics_and_lookup_uses_library_row() {
+        let apple_path = Path::new("apple:0123456789ABCDEF");
+        assert!(own_lyrics(apple_path).is_none());
+        let empty_tags = Tags {
+            title: Some("X".into()),
+            artist: None,
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc: None,
+        };
+        assert!(write_tags_at(apple_path, empty_tags).is_err());
+        assert!(write_online_at(apple_path, None, None).is_err());
+
+        // Cached Apple library row supplies artist, title, album, and length for online lyrics.
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(
+            "apple:0123456789ABCDEF".into(),
+            Track {
+                path: "apple:0123456789ABCDEF".into(),
+                title: "Cached Title".into(),
+                artist: Some("Cached Artist".into()),
+                album_artist: Some("Cached Album Artist".into()),
+                album: Some("Cached Album".into()),
+                track_no: Some(1),
+                disc: None,
+                year: Some(2025),
+                isrc: None,
+                genre: None,
+                secs: 210.0,
+                added: 1_700_000_000,
+            },
+        );
+        let t = track_for_lookup(&cache, "apple:0123456789ABCDEF", None, None, None, None);
+        assert_eq!(t.title, "Cached Title");
+        assert_eq!(t.album_artist.as_deref(), Some("Cached Album Artist"));
+        assert_eq!(t.album.as_deref(), Some("Cached Album"));
+        assert_eq!(t.secs, 210.0);
+
+        // Fallback when not yet in cache uses the supplied row fields, never reading a file.
+        let fallback = track_for_lookup(
+            &cache,
+            "apple:FEDCBA9876543210",
+            Some("Row Artist"),
+            Some("Row Title"),
+            Some("Row Album"),
+            Some(195.5),
+        );
+        assert_eq!(fallback.title, "Row Title");
+        assert_eq!(fallback.artist.as_deref(), Some("Row Artist"));
+        assert_eq!(fallback.album.as_deref(), Some("Row Album"));
+        assert_eq!(fallback.secs, 195.5);
     }
 }

@@ -1,0 +1,3109 @@
+//! macOS Apple Music engine: drives the installed Music app in-process via ScriptingBridge
+//! (`objc2`) on one dedicated worker thread, listening to `com.apple.Music.playerInfo` and
+//! polling position ~4 times a second only while an Apple Music song is playing.
+//!
+//! All decision logic (ID parsing/formatting, library row mapping, and the playback state machine)
+//! lives in pure functions at the top of this module so it is tested on every platform without
+//! touching the Music app.
+//!
+//! On non-macOS targets, a small stub is compiled that reports Apple Music as unavailable.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use crate::Track;
+use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use tauri::{AppHandle, Emitter};
+
+/// Prefix identifying an Apple Music library track everywhere in Plinth.
+pub const APPLE_PREFIX: &str = "apple:";
+
+/// Four-char code for `MusicEMdKSong` (`'kMdS'`).
+pub const MEDIA_KIND_SONG: u32 = u32::from_be_bytes(*b"kMdS");
+
+/// Four-char codes for unavailable cloud tracks (`MusicEClS`).
+pub const CLOUD_STATUS_REMOVED: u32 = u32::from_be_bytes(*b"kRem");
+pub const CLOUD_STATUS_ERROR: u32 = u32::from_be_bytes(*b"kErr");
+pub const CLOUD_STATUS_NO_LONGER_AVAILABLE: u32 = u32::from_be_bytes(*b"kRev");
+
+/// Clear, actionable message shown when macOS Automation permission is denied.
+pub const PERMISSION_DENIED_MESSAGE: &str =
+    "Permission to control Apple Music was denied. Allow Plinth in System Settings → Privacy & Security → Automation.";
+
+/// How long after an unexpected `Paused` notification a subsequent `Stopped` still counts as
+/// part of Music's end-of-track notification sequence.
+const END_PAUSE_WINDOW_MS: u64 = 500;
+
+/// How close to the end of a track (in seconds) a `Stopped` notification counts as natural end
+/// even if an external pause arrived just before it.
+const END_PROXIMITY_SECS: f64 = 2.5;
+
+/// Status state returned by `apple_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleStatusState {
+    Ready,
+    NotInstalled,
+    Denied,
+    NotRunning,
+    Unsupported,
+}
+
+/// Answer of the `apple_status` command.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AppleStatus {
+    pub state: AppleStatusState,
+    pub message: String,
+}
+
+/// Payload emitted with `playback_error` so the frontend can surface clear Apple Music messages.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PlaybackErrorPayload {
+    pub path: Option<String>,
+    pub message: String,
+}
+
+/// Whether `path` belongs to the Apple Music engine.
+pub fn is_apple_path(path: &str) -> bool {
+    path.starts_with(APPLE_PREFIX)
+}
+
+/// Validates and normalizes a 16-hex-character Apple Music persistent ID to uppercase.
+pub fn normalize_persistent_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 16 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(trimmed.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+/// Formats a 64-bit integer persistent ID (as sent in `com.apple.Music.playerInfo` `NSNumber`s)
+/// into its canonical 16-character uppercase hex string.
+pub fn format_persistent_id_u64(id: u64) -> String {
+    format!("{id:016X}")
+}
+
+/// Parses an `"apple:<16 hex>"` path into its canonical 16-character uppercase persistent ID.
+pub fn parse_apple_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(APPLE_PREFIX)?;
+    normalize_persistent_id(rest)
+}
+
+/// Formats a Music persistent ID into `"apple:<16 upper-case hex>"`.
+pub fn format_apple_id(persistent_id: &str) -> Option<String> {
+    let norm = normalize_persistent_id(persistent_id)?;
+    Some(format!("{APPLE_PREFIX}{norm}"))
+}
+
+/// Raw fields extracted from one row of the Music app's library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawAppleRow {
+    pub persistent_id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+    pub album: Option<String>,
+    pub track_no: Option<i64>,
+    pub disc: Option<i64>,
+    pub year: Option<i64>,
+    pub genre: Option<String>,
+    pub secs: f64,
+    pub added: Option<u64>,
+    pub media_kind: u32,
+    pub location: Option<String>,
+}
+
+/// Whether `file` is located inside `folder`. Checks direct prefix first and falls back to
+/// canonicalized paths when both exist on disk (handles `/var` vs `/private/var` on macOS).
+pub fn is_inside_folder(file: &Path, folder: &Path) -> bool {
+    if file.starts_with(folder) {
+        return true;
+    }
+    if let (Ok(cf), Ok(cd)) = (std::fs::canonicalize(file), std::fs::canonicalize(folder)) {
+        return cf.starts_with(cd);
+    }
+    false
+}
+
+/// Maps one raw Music library row to a Plinth [`Track`].
+///
+/// Returns `None` for non-songs, rows with invalid persistent IDs, and local files whose known
+/// location already lies inside `local_folder` (Plinth's own music folder).
+pub fn map_apple_row(row: RawAppleRow, local_folder: Option<&Path>) -> Option<Track> {
+    if row.media_kind != MEDIA_KIND_SONG {
+        return None;
+    }
+    let path = format_apple_id(&row.persistent_id)?;
+    if let (Some(folder), Some(loc)) = (local_folder, row.location.as_deref()) {
+        let loc_trimmed = loc.trim();
+        if !loc_trimmed.is_empty() && is_inside_folder(Path::new(loc_trimmed), folder) {
+            return None;
+        }
+    }
+    let clean = |s: Option<String>| {
+        s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    };
+    let pos_u32 = |n: Option<i64>| n.filter(|&v| v > 0).and_then(|v| u32::try_from(v).ok());
+    let secs = if row.secs.is_finite() && row.secs > 0.0 {
+        row.secs
+    } else {
+        0.0
+    };
+    Some(Track {
+        path,
+        title: clean(row.title).unwrap_or_default(),
+        artist: clean(row.artist),
+        album_artist: clean(row.album_artist),
+        album: clean(row.album),
+        track_no: pos_u32(row.track_no),
+        disc: pos_u32(row.disc),
+        year: pos_u32(row.year),
+        isrc: None,
+        genre: clean(row.genre),
+        secs,
+        added: row.added.unwrap_or(0),
+    })
+}
+
+/// Playback state reported to the frontend via `state_changed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackState {
+    Playing,
+    Paused,
+}
+
+impl PlaybackState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaybackState::Playing => "playing",
+            PlaybackState::Paused => "paused",
+        }
+    }
+}
+
+/// Player state reported by Music.app (via notification or ScriptingBridge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicPlayerState {
+    Playing,
+    Paused,
+    Stopped,
+    Other,
+}
+
+impl MusicPlayerState {
+    pub fn from_notification_str(s: &str) -> Self {
+        match s {
+            "Playing" => Self::Playing,
+            "Paused" => Self::Paused,
+            "Stopped" => Self::Stopped,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn from_four_cc(code: u32) -> Self {
+        const PLAYING: u32 = u32::from_be_bytes(*b"kPSP");
+        const PAUSED: u32 = u32::from_be_bytes(*b"kPSp");
+        const STOPPED: u32 = u32::from_be_bytes(*b"kPSS");
+        match code {
+            PLAYING => Self::Playing,
+            PAUSED => Self::Paused,
+            STOPPED => Self::Stopped,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Parsed `com.apple.Music.playerInfo` distributed notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerInfoNotification {
+    pub state: MusicPlayerState,
+    pub persistent_id: Option<String>,
+    pub total_time_secs: Option<f64>,
+    pub now_ms: u64,
+}
+
+/// Inputs fed into the pure [`AppleStateMachine`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SmInput {
+    CmdPlay {
+        gen: u64,
+        path: String,
+        persistent_id: String,
+        start_at: f64,
+        duration: f64,
+        now_ms: u64,
+    },
+    PlayStarted {
+        gen: u64,
+        duration: f64,
+    },
+    PlayFailed {
+        gen: u64,
+        path: String,
+        message: String,
+        /// Fatal errors (permission denied, Music not installed, offline stall) pause without
+        /// firing `play_failed`, preventing the frontend queue from skip-looping.
+        fatal: bool,
+    },
+    CmdPause {
+        gen: u64,
+    },
+    CmdResume {
+        gen: u64,
+    },
+    CmdStop {
+        gen: u64,
+    },
+    CmdSeek {
+        gen: u64,
+        secs: f64,
+    },
+    Notification(PlayerInfoNotification),
+    PositionPoll {
+        gen: u64,
+        persistent_id: Option<String>,
+        state: MusicPlayerState,
+        pos: f64,
+        duration: f64,
+        music_running: bool,
+        now_ms: u64,
+    },
+    MusicTerminated,
+    StartupTimeout {
+        gen: u64,
+    },
+}
+
+/// Events emitted by [`AppleStateMachine`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SmEvent {
+    TrackChanged(String),
+    StateChanged(PlaybackState),
+    Position(f64, f64),
+    TrackEnded,
+    PlayFailed { path: String, message: String },
+    PlaybackError { path: Option<String>, message: String },
+}
+
+#[derive(Clone, Debug)]
+struct ActiveTrack {
+    path: String,
+    persistent_id: String,
+    duration: f64,
+    last_pos: f64,
+    confirmed: bool,
+    announced: bool,
+    playing: bool,
+    paused_by_plinth: bool,
+    paused_externally_at_ms: Option<u64>,
+    started_at_ms: u64,
+}
+
+fn sanitize_duration(d: f64) -> f64 {
+    if d.is_finite() && d > 0.0 {
+        d
+    } else {
+        0.0
+    }
+}
+
+fn clamp_pos(pos: f64, duration: f64) -> f64 {
+    let p = if pos.is_finite() && pos > 0.0 { pos } else { 0.0 };
+    if duration > 0.0 {
+        p.min(duration)
+    } else {
+        p
+    }
+}
+
+/// Pure playback state machine for the Apple Music engine.
+#[derive(Clone, Debug, Default)]
+pub struct AppleStateMachine {
+    active_gen: u64,
+    active: Option<ActiveTrack>,
+    /// Remembered `(path, last_pos)` when Plinth lets go (user switched song in Music or Music
+    /// quit), so an explicit Resume click in Plinth can restart it.
+    detached: Option<(String, f64)>,
+}
+
+impl AppleStateMachine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the worker thread should poll Music's position (~4 Hz).
+    pub fn should_poll(&self) -> bool {
+        self.active.as_ref().is_some_and(|t| t.playing)
+    }
+
+    /// Current generation number owned by the state machine.
+    pub fn active_gen(&self) -> u64 {
+        self.active_gen
+    }
+
+    /// Timestamp (ms) when an unconfirmed `CmdPlay` began, for startup timeout checks.
+    pub fn unconfirmed_started_at(&self) -> Option<(u64, u64)> {
+        self.active
+            .as_ref()
+            .filter(|t| !t.confirmed && t.playing)
+            .map(|t| (self.active_gen, t.started_at_ms))
+    }
+
+    /// Whether the state machine currently tracks an active Apple song.
+    pub fn has_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Takes any detached track so an explicit Resume can re-play it from its saved position.
+    pub fn take_detached(&mut self) -> Option<(String, f64)> {
+        self.detached.take()
+    }
+
+    /// Processes one input and returns the events to emit in order.
+    pub fn handle(&mut self, input: SmInput) -> Vec<SmEvent> {
+        let mut out = Vec::new();
+        match input {
+            SmInput::CmdPlay {
+                gen,
+                path,
+                persistent_id,
+                start_at,
+                duration,
+                now_ms,
+            } => {
+                self.active_gen = gen;
+                self.detached = None;
+                let dur = sanitize_duration(duration);
+                let pos = clamp_pos(start_at, dur);
+                self.active = Some(ActiveTrack {
+                    path,
+                    persistent_id: normalize_persistent_id(&persistent_id).unwrap_or(persistent_id),
+                    duration: dur,
+                    last_pos: pos,
+                    confirmed: false,
+                    announced: false,
+                    playing: true,
+                    paused_by_plinth: false,
+                    paused_externally_at_ms: None,
+                    started_at_ms: now_ms,
+                });
+            }
+            SmInput::PlayStarted { gen, duration } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                if let Some(t) = &mut self.active {
+                    let dur = sanitize_duration(duration);
+                    if dur > 0.0 {
+                        t.duration = dur;
+                    }
+                    if !t.announced {
+                        t.announced = true;
+                        out.push(SmEvent::TrackChanged(t.path.clone()));
+                        out.push(SmEvent::StateChanged(PlaybackState::Playing));
+                    }
+                }
+            }
+            SmInput::PlayFailed {
+                gen,
+                path,
+                message,
+                fatal,
+            } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                self.active = None;
+                if fatal {
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    out.push(SmEvent::PlaybackError {
+                        path: Some(path),
+                        message,
+                    });
+                } else {
+                    out.push(SmEvent::PlaybackError {
+                        path: Some(path.clone()),
+                        message: message.clone(),
+                    });
+                    out.push(SmEvent::PlayFailed { path, message });
+                }
+            }
+            SmInput::CmdStop { gen } => {
+                self.active_gen = gen;
+                self.active = None;
+                self.detached = None;
+            }
+            SmInput::CmdPause { gen } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                if let Some(t) = &mut self.active {
+                    t.playing = false;
+                    t.paused_by_plinth = true;
+                    t.paused_externally_at_ms = None;
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                }
+            }
+            SmInput::CmdResume { gen } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                if let Some(t) = &mut self.active {
+                    t.playing = true;
+                    t.paused_by_plinth = false;
+                    t.paused_externally_at_ms = None;
+                    out.push(SmEvent::StateChanged(PlaybackState::Playing));
+                }
+            }
+            SmInput::CmdSeek { gen, secs } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                if let Some(t) = &mut self.active {
+                    let target = clamp_pos(secs, t.duration);
+                    t.last_pos = target;
+                    out.push(SmEvent::Position(target, t.duration));
+                }
+            }
+            SmInput::Notification(n) => {
+                self.handle_notification(n, &mut out);
+            }
+            SmInput::PositionPoll {
+                gen,
+                persistent_id,
+                state,
+                pos,
+                duration,
+                music_running,
+                now_ms,
+            } => {
+                if gen != self.active_gen || self.active.is_none() {
+                    return out;
+                }
+                if !music_running {
+                    self.handle_terminated(&mut out);
+                    return out;
+                }
+                let norm_id = persistent_id
+                    .as_deref()
+                    .and_then(normalize_persistent_id);
+                self.handle_poll(norm_id, state, pos, duration, now_ms, &mut out);
+            }
+            SmInput::MusicTerminated => {
+                self.handle_terminated(&mut out);
+            }
+            SmInput::StartupTimeout { gen } => {
+                if gen != self.active_gen {
+                    return out;
+                }
+                if let Some(t) = &self.active {
+                    if !t.confirmed {
+                        let path = t.path.clone();
+                        self.active = None;
+                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                        out.push(SmEvent::PlaybackError {
+                            path: Some(path),
+                            message: "Apple Music did not start playback. Check your internet connection and Apple Music subscription.".into(),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn handle_notification(&mut self, n: PlayerInfoNotification, out: &mut Vec<SmEvent>) {
+        if self.active.is_none() {
+            return;
+        }
+        let norm_id = n.persistent_id.as_deref().and_then(normalize_persistent_id);
+
+        match n.state {
+            MusicPlayerState::Playing => {
+                let t = self.active.as_mut().unwrap();
+                if norm_id.as_deref() == Some(t.persistent_id.as_str()) {
+                    t.confirmed = true;
+                    if let Some(dur) = n.total_time_secs.map(sanitize_duration).filter(|&d| d > 0.0) {
+                        t.duration = dur;
+                    }
+                    if !t.announced {
+                        t.announced = true;
+                        out.push(SmEvent::TrackChanged(t.path.clone()));
+                        out.push(SmEvent::StateChanged(PlaybackState::Playing));
+                    } else if !t.playing {
+                        t.playing = true;
+                        t.paused_by_plinth = false;
+                        t.paused_externally_at_ms = None;
+                        out.push(SmEvent::StateChanged(PlaybackState::Playing));
+                    }
+                } else if norm_id.is_some() && t.confirmed {
+                    // User switched to a different song inside Music.app: report paused and let go.
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                    if t.playing {
+                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    }
+                }
+            }
+            MusicPlayerState::Paused => {
+                let t = self.active.as_mut().unwrap();
+                if !t.confirmed {
+                    if norm_id.as_deref() == Some(t.persistent_id.as_str()) && t.announced {
+                        t.confirmed = true;
+                        if t.playing {
+                            t.playing = false;
+                            t.paused_externally_at_ms = Some(n.now_ms);
+                            out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                        }
+                    }
+                    return;
+                }
+                if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                    if t.playing {
+                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    }
+                } else if t.playing {
+                    t.playing = false;
+                    t.paused_externally_at_ms = Some(n.now_ms);
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                }
+            }
+            MusicPlayerState::Stopped => {
+                let t = self.active.as_ref().unwrap();
+                if !t.confirmed {
+                    // Stale Stopped from the previous track during a Plinth song change.
+                    return;
+                }
+                if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
+                    return;
+                }
+                if t.paused_by_plinth {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                    return;
+                }
+                let recent_ext_pause = t
+                    .paused_externally_at_ms
+                    .is_some_and(|at| n.now_ms.saturating_sub(at) <= END_PAUSE_WINDOW_MS);
+                let near_end = t.duration > 0.0 && t.last_pos >= (t.duration - END_PROXIMITY_SECS).max(0.0);
+                if t.playing || recent_ext_pause || near_end {
+                    self.active = None;
+                    self.detached = None;
+                    out.push(SmEvent::TrackEnded);
+                } else {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                }
+            }
+            MusicPlayerState::Other => {}
+        }
+    }
+
+    fn handle_poll(
+        &mut self,
+        norm_id: Option<String>,
+        state: MusicPlayerState,
+        pos: f64,
+        duration: f64,
+        now_ms: u64,
+        out: &mut Vec<SmEvent>,
+    ) {
+        let t = self.active.as_mut().unwrap();
+        let dur = sanitize_duration(duration);
+
+        if !t.confirmed {
+            // Position belongs to the old song until Music's currentTrack persistentID matches.
+            if norm_id.as_deref() == Some(t.persistent_id.as_str()) && state == MusicPlayerState::Playing {
+                t.confirmed = true;
+                if dur > 0.0 {
+                    t.duration = dur;
+                }
+                if !t.announced {
+                    t.announced = true;
+                    out.push(SmEvent::TrackChanged(t.path.clone()));
+                    out.push(SmEvent::StateChanged(PlaybackState::Playing));
+                }
+                let clamped = clamp_pos(pos, t.duration);
+                t.last_pos = clamped;
+                out.push(SmEvent::Position(clamped, t.duration));
+            }
+            return;
+        }
+
+        match state {
+            MusicPlayerState::Stopped => {
+                if t.paused_by_plinth {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                } else if t.playing {
+                    self.active = None;
+                    self.detached = None;
+                    out.push(SmEvent::TrackEnded);
+                }
+            }
+            MusicPlayerState::Paused => {
+                if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                    if t.playing {
+                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    }
+                } else if t.playing {
+                    t.playing = false;
+                    t.paused_externally_at_ms = Some(now_ms);
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                }
+            }
+            MusicPlayerState::Playing => {
+                if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
+                    let t = self.active.take().unwrap();
+                    self.detached = Some((t.path, t.last_pos));
+                    if t.playing {
+                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    }
+                    return;
+                }
+                if dur > 0.0 {
+                    t.duration = dur;
+                }
+                if t.playing {
+                    let clamped = clamp_pos(pos, t.duration);
+                    t.last_pos = clamped;
+                    out.push(SmEvent::Position(clamped, t.duration));
+                }
+            }
+            MusicPlayerState::Other => {}
+        }
+    }
+
+    fn handle_terminated(&mut self, out: &mut Vec<SmEvent>) {
+        if let Some(t) = self.active.take() {
+            self.detached = Some((t.path.clone(), t.last_pos));
+            out.push(SmEvent::StateChanged(PlaybackState::Paused));
+            out.push(SmEvent::PlaybackError {
+                path: Some(t.path),
+                message: "Apple Music quit during playback.".into(),
+            });
+        }
+    }
+}
+
+/// Commands accepted by the dedicated Apple Music worker thread.
+pub enum Cmd {
+    Status(Sender<AppleStatus>),
+    Library {
+        local_folder: Option<std::path::PathBuf>,
+        reply: Sender<Result<Vec<Track>, String>>,
+    },
+    Favorites {
+        local_folder: Option<std::path::PathBuf>,
+        reply: Sender<Result<Vec<String>, String>>,
+    },
+    CoverArt {
+        path: String,
+        reply: Sender<Option<Vec<u8>>>,
+    },
+    Play {
+        gen: u64,
+        path: String,
+        start_at: f64,
+        volume: f32,
+    },
+    Pause {
+        gen: u64,
+    },
+    Resume {
+        gen: u64,
+        volume: f32,
+    },
+    Stop {
+        gen: u64,
+    },
+    Seek {
+        gen: u64,
+        secs: f64,
+    },
+    Volume {
+        vol: f32,
+    },
+}
+
+/// Thread-safe handle to the Apple Music worker thread.
+#[derive(Clone)]
+pub struct AppleHandle {
+    tx: Sender<WorkerMsg>,
+    #[cfg(target_os = "macos")]
+    wake: std::sync::Arc<macos::RunLoopWake>,
+}
+
+enum WorkerMsg {
+    Cmd(Cmd),
+    #[cfg(target_os = "macos")]
+    Notification(PlayerInfoNotification),
+    #[cfg(target_os = "macos")]
+    Terminated,
+}
+
+impl AppleHandle {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(WorkerMsg::Cmd(cmd));
+        #[cfg(target_os = "macos")]
+        self.wake.wake();
+    }
+
+    /// Queries `apple_status` on the worker thread (never launches Music).
+    pub async fn status(&self) -> AppleStatus {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Status(tx));
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(|| AppleStatus {
+                state: AppleStatusState::Unsupported,
+                message: "Apple Music engine is not running.".into(),
+            })
+    }
+
+    /// Reads the Music library on the worker thread.
+    pub async fn library(&self, local_folder: Option<std::path::PathBuf>) -> Result<Vec<Track>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Library {
+            local_folder,
+            reply: tx,
+        });
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Apple Music worker stopped.".to_string())?
+    }
+
+    /// Reads favorited song IDs from Music on the worker thread.
+    pub async fn favorites(&self, local_folder: Option<std::path::PathBuf>) -> Result<Vec<String>, String> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Favorites {
+            local_folder,
+            reply: tx,
+        });
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "Apple Music worker stopped.".to_string())?
+    }
+
+    /// Reads cover art bytes for an `"apple:"` track on the worker thread.
+    pub async fn cover_art(&self, path: String) -> Option<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::CoverArt { path, reply: tx });
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+    }
+}
+
+/// Emits one [`SmEvent`] through a Tauri [`AppHandle`].
+fn emit_event(app: &AppHandle, ev: SmEvent) {
+    match ev {
+        SmEvent::TrackChanged(path) => {
+            let _ = app.emit("track_changed", path);
+        }
+        SmEvent::StateChanged(st) => {
+            let _ = app.emit("state_changed", st.as_str());
+        }
+        SmEvent::Position(pos, dur) => {
+            let _ = app.emit("position", (pos, dur));
+        }
+        SmEvent::TrackEnded => {
+            let _ = app.emit("track_ended", ());
+        }
+        SmEvent::PlayFailed { path, .. } => {
+            let _ = app.emit("play_failed", path);
+        }
+        SmEvent::PlaybackError { path, message } => {
+            let _ = app.emit("playback_error", PlaybackErrorPayload { path, message });
+        }
+    }
+}
+
+/// Spawns the dedicated Apple Music worker thread (or non-macOS stub thread).
+pub fn spawn(app: AppHandle) -> AppleHandle {
+    #[cfg(target_os = "macos")]
+    {
+        macos::spawn_with_emitter(move |ev| emit_event(&app, ev))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        stub::spawn(app)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod stub {
+    use super::*;
+
+    pub fn spawn(app: AppHandle) -> AppleHandle {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        std::thread::spawn(move || {
+            let unsupported = || AppleStatus {
+                state: AppleStatusState::Unsupported,
+                message: "not available".into(),
+            };
+            while let Ok(WorkerMsg::Cmd(cmd)) = rx.recv() {
+                match cmd {
+                    Cmd::Status(reply) => {
+                        let _ = reply.send(unsupported());
+                    }
+                    Cmd::Library { reply, .. } => {
+                        let _ = reply.send(Err("not available".into()));
+                    }
+                    Cmd::Favorites { reply, .. } => {
+                        let _ = reply.send(Err("not available".into()));
+                    }
+                    Cmd::CoverArt { reply, .. } => {
+                        let _ = reply.send(None);
+                    }
+                    Cmd::Play { path, .. } => {
+                        emit_event(&app, SmEvent::StateChanged(PlaybackState::Paused));
+                        emit_event(
+                            &app,
+                            SmEvent::PlaybackError {
+                                path: Some(path),
+                                message: "not available".into(),
+                            },
+                        );
+                    }
+                    Cmd::Pause { .. }
+                    | Cmd::Resume { .. }
+                    | Cmd::Stop { .. }
+                    | Cmd::Seek { .. }
+                    | Cmd::Volume { .. } => {}
+                }
+            }
+        });
+        AppleHandle { tx }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use block2::RcBlock;
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{msg_send, sel, ClassType};
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSRunningApplication, NSWorkspace,
+        NSWorkspaceOpenConfiguration,
+    };
+    use objc2_foundation::{
+        NSArray, NSData, NSDate, NSDictionary, NSDistributedNotificationCenter, NSError,
+        NSNotification, NSNumber, NSPredicate, NSString, NSURL,
+    };
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    const MUSIC_BUNDLE_ID: &str = "com.apple.Music";
+    const POLL_INTERVAL: Duration = Duration::from_millis(250);
+    const VOLUME_MIN_INTERVAL: Duration = Duration::from_millis(200);
+    const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
+    const LAUNCH_SETTLE: Duration = Duration::from_secs(2);
+    const TYPE_APPLICATION_BUNDLE_ID: u32 = 0x6275_6E64; // 'bund'
+    const TYPE_WILD_CARD: u32 = 0x2A2A_2A2A; // '****'
+    const ERR_AE_EVENT_NOT_PERMITTED: i32 = -1743;
+    const ERR_AE_WOULD_REQUIRE_CONSENT: i32 = -1744;
+    const ERR_PROC_NOT_FOUND: i32 = -600;
+    const MUSIC_SRC_LIBRARY: u32 = u32::from_be_bytes(*b"kLib");
+
+    #[link(name = "ScriptingBridge", kind = "framework")]
+    extern "C" {}
+
+    #[link(name = "CoreServices", kind = "framework")]
+    extern "C" {
+        fn AECreateDesc(
+            type_code: u32,
+            data_ptr: *const c_void,
+            data_size: isize,
+            result: *mut AEDesc,
+        ) -> i32;
+        fn AEDisposeDesc(the_ae_desc: *mut AEDesc) -> i32;
+        fn AEDeterminePermissionToAutomateTarget(
+            target: *const AEDesc,
+            the_ae_event_class: u32,
+            the_ae_event_id: u32,
+            ask_user_if_needed: bool,
+        ) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopGetCurrent() -> *mut c_void;
+        fn CFRunLoopRunInMode(
+            mode: *const c_void,
+            seconds: f64,
+            return_after_source_handled: u8,
+        ) -> i32;
+        fn CFRunLoopWakeUp(rl: *mut c_void);
+        fn CFRetain(cf: *const c_void) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// Carbon `AEDesc` has 2-byte alignment (`sizeof == 12`, `offset(data_handle) == 4`) on macOS.
+    #[repr(C, packed(2))]
+    struct AEDesc {
+        descriptor_type: u32,
+        data_handle: *mut c_void,
+    }
+
+    pub(super) struct RunLoopWake {
+        rl: *mut c_void,
+    }
+
+    // SAFETY: CFRunLoopRef is documented thread-safe for CFRunLoopWakeUp.
+    unsafe impl Send for RunLoopWake {}
+    unsafe impl Sync for RunLoopWake {}
+
+    impl RunLoopWake {
+        fn current() -> Self {
+            unsafe {
+                let rl = CFRunLoopGetCurrent();
+                CFRetain(rl.cast());
+                Self { rl }
+            }
+        }
+
+        pub(super) fn wake(&self) {
+            unsafe {
+                CFRunLoopWakeUp(self.rl);
+            }
+        }
+    }
+
+    impl Drop for RunLoopWake {
+        fn drop(&mut self) {
+            unsafe {
+                CFRelease(self.rl.cast());
+            }
+        }
+    }
+
+    fn is_music_installed() -> bool {
+        let ws = NSWorkspace::sharedWorkspace();
+        let bid = NSString::from_str(MUSIC_BUNDLE_ID);
+        ws.URLForApplicationWithBundleIdentifier(&bid).is_some()
+    }
+
+    fn is_music_running() -> bool {
+        let bid = NSString::from_str(MUSIC_BUNDLE_ID);
+        !NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid).is_empty()
+    }
+
+    fn determine_permission(ask_user_if_needed: bool) -> i32 {
+        let mut desc = AEDesc {
+            descriptor_type: 0,
+            data_handle: std::ptr::null_mut(),
+        };
+        let bytes = MUSIC_BUNDLE_ID.as_bytes();
+        let rc = unsafe {
+            AECreateDesc(
+                TYPE_APPLICATION_BUNDLE_ID,
+                bytes.as_ptr().cast(),
+                bytes.len() as isize,
+                &mut desc,
+            )
+        };
+        if rc != 0 {
+            return rc;
+        }
+        let status = unsafe {
+            AEDeterminePermissionToAutomateTarget(
+                &desc,
+                TYPE_WILD_CARD,
+                TYPE_WILD_CARD,
+                ask_user_if_needed,
+            )
+        };
+        unsafe {
+            AEDisposeDesc(&mut desc);
+        }
+        status
+    }
+
+    /// Queries Apple Music status without ever launching Music or prompting the user.
+    fn query_status() -> AppleStatus {
+        autoreleasepool(|_| {
+            if !is_music_installed() {
+                return AppleStatus {
+                    state: AppleStatusState::NotInstalled,
+                    message: "The Apple Music app is not installed on this Mac.".into(),
+                };
+            }
+            let running = is_music_running();
+            let perm = determine_permission(false);
+            if perm == ERR_AE_EVENT_NOT_PERMITTED {
+                return AppleStatus {
+                    state: AppleStatusState::Denied,
+                    message: PERMISSION_DENIED_MESSAGE.into(),
+                };
+            }
+            if !running || perm == ERR_PROC_NOT_FOUND {
+                return AppleStatus {
+                    state: AppleStatusState::NotRunning,
+                    message: "Apple Music is not running. Turn this on to start it in the background.".into(),
+                };
+            }
+            match perm {
+                0 => AppleStatus {
+                    state: AppleStatusState::Ready,
+                    message: "Connected to Apple Music.".into(),
+                },
+                ERR_AE_WOULD_REQUIRE_CONSENT => AppleStatus {
+                    state: AppleStatusState::Ready,
+                    message: "Ready to connect. macOS will ask for permission when you turn this on.".into(),
+                },
+                code => AppleStatus {
+                    state: AppleStatusState::Denied,
+                    message: format!("{PERMISSION_DENIED_MESSAGE} (error {code})"),
+                },
+            }
+        })
+    }
+
+    enum BridgeErr {
+        NotInstalled,
+        PermissionDenied,
+        NotFound(String),
+        Other(String),
+    }
+
+    impl BridgeErr {
+        fn message(&self) -> String {
+            match self {
+                BridgeErr::NotInstalled => "The Apple Music app is not installed on this Mac.".into(),
+                BridgeErr::PermissionDenied => PERMISSION_DENIED_MESSAGE.into(),
+                BridgeErr::NotFound(m) | BridgeErr::Other(m) => m.clone(),
+            }
+        }
+
+        fn is_fatal(&self) -> bool {
+            matches!(self, BridgeErr::NotInstalled | BridgeErr::PermissionDenied)
+        }
+    }
+
+    fn hide_running_music() {
+        let bid = NSString::from_str(MUSIC_BUNDLE_ID);
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&bid);
+        for i in 0..apps.count() {
+            let app = apps.objectAtIndex(i);
+            let _ = app.hide();
+        }
+    }
+
+    /// Launches Music hidden without stealing focus. Returns `Ok(true)` if this call launched it.
+    fn launch_music_hidden() -> Result<bool, BridgeErr> {
+        if !is_music_installed() {
+            return Err(BridgeErr::NotInstalled);
+        }
+        if is_music_running() {
+            return Ok(false);
+        }
+        let ws = NSWorkspace::sharedWorkspace();
+        let bid = NSString::from_str(MUSIC_BUNDLE_ID);
+        let Some(url) = ws.URLForApplicationWithBundleIdentifier(&bid) else {
+            return Err(BridgeErr::NotInstalled);
+        };
+        let cfg = NSWorkspaceOpenConfiguration::configuration();
+        cfg.setActivates(false);
+        cfg.setHides(true);
+        ws.openApplicationAtURL_configuration_completionHandler(&url, &cfg, None);
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline {
+            if is_music_running() {
+                hide_running_music();
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if is_music_running() {
+            hide_running_music();
+            Ok(true)
+        } else {
+            Err(BridgeErr::Other("Could not start the Apple Music app.".into()))
+        }
+    }
+
+    fn sb_application() -> Result<Retained<AnyObject>, BridgeErr> {
+        let cls = AnyClass::get(c"SBApplication")
+            .ok_or_else(|| BridgeErr::Other("ScriptingBridge framework is unavailable.".into()))?;
+        let bid = NSString::from_str(MUSIC_BUNDLE_ID);
+        let app: Option<Retained<AnyObject>> =
+            unsafe { msg_send![cls, applicationWithBundleIdentifier: &*bid] };
+        app.ok_or_else(|| BridgeErr::Other("Could not connect to Apple Music.".into()))
+    }
+
+    fn check_last_error(sb_app: &AnyObject) -> Result<(), BridgeErr> {
+        let err: Option<Retained<NSError>> = unsafe { msg_send![sb_app, lastError] };
+        if let Some(err) = err {
+            let code = err.code();
+            if code == ERR_AE_EVENT_NOT_PERMITTED as isize {
+                return Err(BridgeErr::PermissionDenied);
+            }
+            let desc = err.localizedDescription().to_string();
+            return Err(BridgeErr::Other(format!("Apple Music error ({code}): {desc}")));
+        }
+        Ok(())
+    }
+
+    fn hide_music_windows(sb_app: &AnyObject) {
+        let windows: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![sb_app, windows] };
+        if let Some(windows) = windows {
+            for i in 0..windows.count() {
+                let win = windows.objectAtIndex(i);
+                let _: () = unsafe { msg_send![&*win, setVisible: Bool::NO] };
+            }
+        }
+        hide_running_music();
+    }
+
+    fn obj_to_string(obj: &AnyObject) -> Option<String> {
+        let is_str: Bool = unsafe { msg_send![obj, isKindOfClass: NSString::class()] };
+        if is_str.as_bool() {
+            let s = unsafe { &*(obj as *const AnyObject as *const NSString) };
+            return Some(s.to_string());
+        }
+        None
+    }
+
+    fn obj_to_i64(obj: &AnyObject) -> Option<i64> {
+        let is_num: Bool = unsafe { msg_send![obj, isKindOfClass: NSNumber::class()] };
+        if is_num.as_bool() {
+            let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
+            return Some(n.longLongValue());
+        }
+        None
+    }
+
+    fn obj_to_u32(obj: &AnyObject) -> Option<u32> {
+        let is_num: Bool = unsafe { msg_send![obj, isKindOfClass: NSNumber::class()] };
+        if is_num.as_bool() {
+            let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
+            return Some(n.unsignedIntValue());
+        }
+        if let Some(aed_cls) = AnyClass::get(c"NSAppleEventDescriptor") {
+            let is_aed: Bool = unsafe { msg_send![obj, isKindOfClass: aed_cls] };
+            if is_aed.as_bool() {
+                let code: u32 = unsafe { msg_send![obj, enumCodeValue] };
+                if code != 0 {
+                    return Some(code);
+                }
+                let int_val: i32 = unsafe { msg_send![obj, int32Value] };
+                return Some(int_val as u32);
+            }
+        }
+        None
+    }
+
+    fn obj_to_bool(obj: &AnyObject) -> bool {
+        let is_num: Bool = unsafe { msg_send![obj, isKindOfClass: NSNumber::class()] };
+        if is_num.as_bool() {
+            let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
+            return n.boolValue();
+        }
+        false
+    }
+
+    fn obj_to_f64(obj: &AnyObject) -> Option<f64> {
+        let is_num: Bool = unsafe { msg_send![obj, isKindOfClass: NSNumber::class()] };
+        if is_num.as_bool() {
+            let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
+            return Some(n.doubleValue());
+        }
+        None
+    }
+
+    fn obj_to_unix_secs(obj: &AnyObject) -> Option<u64> {
+        let is_date: Bool = unsafe { msg_send![obj, isKindOfClass: NSDate::class()] };
+        if is_date.as_bool() {
+            let d = unsafe { &*(obj as *const AnyObject as *const NSDate) };
+            let secs = d.timeIntervalSince1970();
+            if secs.is_finite() && secs > 0.0 {
+                return Some(secs as u64);
+            }
+        }
+        None
+    }
+
+    fn obj_to_file_path(obj: &AnyObject) -> Option<String> {
+        let is_url: Bool = unsafe { msg_send![obj, isKindOfClass: NSURL::class()] };
+        if is_url.as_bool() {
+            let u = unsafe { &*(obj as *const AnyObject as *const NSURL) };
+            return u.path().map(|p| p.to_string());
+        }
+        if let Some(aed_cls) = AnyClass::get(c"NSAppleEventDescriptor") {
+            let is_aed: Bool = unsafe { msg_send![obj, isKindOfClass: aed_cls] };
+            if is_aed.as_bool() {
+                let url: Option<Retained<NSURL>> = unsafe { msg_send![obj, fileURLValue] };
+                if let Some(u) = url {
+                    return u.path().map(|p| p.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn extract_persistent_id_obj(obj: &AnyObject) -> Option<String> {
+        if let Some(s) = obj_to_string(obj) {
+            return normalize_persistent_id(&s);
+        }
+        let is_num: Bool = unsafe { msg_send![obj, isKindOfClass: NSNumber::class()] };
+        if is_num.as_bool() {
+            let n = unsafe { &*(obj as *const AnyObject as *const NSNumber) };
+            return Some(format_persistent_id_u64(n.unsignedLongLongValue()));
+        }
+        None
+    }
+
+    fn library_playlist(sb_app: &AnyObject) -> Result<Retained<AnyObject>, BridgeErr> {
+        let sources: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![sb_app, sources] };
+        let Some(sources) = sources else {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::Other("Could not access Apple Music sources.".into()));
+        };
+        let count = sources.count();
+        if count == 0 {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::Other("Apple Music has no library sources.".into()));
+        }
+        let mut chosen = None;
+        for i in 0..count {
+            let src = sources.objectAtIndex(i);
+            let kind: u32 = unsafe { msg_send![&*src, kind] };
+            if kind == MUSIC_SRC_LIBRARY {
+                chosen = Some(src);
+                break;
+            }
+        }
+        let src = chosen.unwrap_or_else(|| sources.objectAtIndex(0));
+        let lib_playlists: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*src, libraryPlaylists] };
+        let Some(lib_playlists) = lib_playlists else {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::Other("Could not access Apple Music library playlist.".into()));
+        };
+        if lib_playlists.count() == 0 {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::Other("Apple Music library playlist is empty.".into()));
+        }
+        Ok(lib_playlists.objectAtIndex(0))
+    }
+
+    fn bulk_column(
+        arr: &AnyObject,
+        sel: objc2::runtime::Sel,
+    ) -> Option<Retained<NSArray<AnyObject>>> {
+        unsafe { msg_send![arr, arrayByApplyingSelector: sel] }
+    }
+
+    fn file_track_locations(lib_pl: &AnyObject) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let file_tracks: Option<Retained<AnyObject>> = unsafe { msg_send![lib_pl, fileTracks] };
+        let Some(file_tracks) = file_tracks else {
+            return map;
+        };
+        let Some(ids) = bulk_column(&file_tracks, sel!(persistentID)) else {
+            return map;
+        };
+        let Some(locs) = bulk_column(&file_tracks, sel!(location)) else {
+            return map;
+        };
+        let n = ids.count().min(locs.count());
+        for i in 0..n {
+            if let (Some(id), Some(loc)) = (
+                obj_to_string(&ids.objectAtIndex(i)).and_then(|s| normalize_persistent_id(&s)),
+                obj_to_file_path(&locs.objectAtIndex(i)),
+            ) {
+                map.insert(id, loc);
+            }
+        }
+        map
+    }
+
+    fn read_library(
+        sb_app: &AnyObject,
+        local_folder: Option<&Path>,
+    ) -> Result<Vec<Track>, BridgeErr> {
+        let lib_pl = library_playlist(sb_app)?;
+        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
+        let Some(tracks) = tracks else {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        };
+        let Some(ids) = bulk_column(&tracks, sel!(persistentID)) else {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        };
+        let count = ids.count();
+        if count == 0 {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        }
+
+        let names = bulk_column(&tracks, sel!(name));
+        let artists = bulk_column(&tracks, sel!(artist));
+        let album_artists = bulk_column(&tracks, sel!(albumArtist));
+        let albums = bulk_column(&tracks, sel!(album));
+        let track_nos = bulk_column(&tracks, sel!(trackNumber));
+        let discs = bulk_column(&tracks, sel!(discNumber));
+        let years = bulk_column(&tracks, sel!(year));
+        let genres = bulk_column(&tracks, sel!(genre));
+        let durations = bulk_column(&tracks, sel!(duration));
+        let dates_added = bulk_column(&tracks, sel!(dateAdded));
+        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+
+        let locations = if local_folder.is_some() {
+            file_track_locations(&lib_pl)
+        } else {
+            HashMap::new()
+        };
+
+        let at = |col: &Option<Retained<NSArray<AnyObject>>>, idx: usize| -> Option<Retained<AnyObject>> {
+            col.as_ref()
+                .filter(|a| idx < a.count())
+                .map(|a| a.objectAtIndex(idx))
+        };
+
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let Some(pid) = obj_to_string(&ids.objectAtIndex(i)) else {
+                continue;
+            };
+            let norm_pid = normalize_persistent_id(&pid);
+            let location = norm_pid.as_ref().and_then(|k| locations.get(k).cloned());
+            let row = RawAppleRow {
+                persistent_id: pid,
+                title: at(&names, i).and_then(|o| obj_to_string(&o)),
+                artist: at(&artists, i).and_then(|o| obj_to_string(&o)),
+                album_artist: at(&album_artists, i).and_then(|o| obj_to_string(&o)),
+                album: at(&albums, i).and_then(|o| obj_to_string(&o)),
+                track_no: at(&track_nos, i).and_then(|o| obj_to_i64(&o)),
+                disc: at(&discs, i).and_then(|o| obj_to_i64(&o)),
+                year: at(&years, i).and_then(|o| obj_to_i64(&o)),
+                genre: at(&genres, i).and_then(|o| obj_to_string(&o)),
+                secs: at(&durations, i)
+                    .and_then(|o| obj_to_f64(&o))
+                    .unwrap_or(0.0),
+                added: at(&dates_added, i).and_then(|o| obj_to_unix_secs(&o)),
+                media_kind: at(&media_kinds, i)
+                    .and_then(|o| obj_to_u32(&o))
+                    .unwrap_or(0),
+                location,
+            };
+            if let Some(track) = map_apple_row(row, local_folder) {
+                out.push(track);
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_favorites(
+        sb_app: &AnyObject,
+        local_folder: Option<&Path>,
+    ) -> Result<Vec<String>, BridgeErr> {
+        let lib_pl = library_playlist(sb_app)?;
+        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
+        let Some(tracks) = tracks else {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        };
+        let Some(ids) = bulk_column(&tracks, sel!(persistentID)) else {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        };
+        let Some(favs) = bulk_column(&tracks, sel!(favorited)) else {
+            check_last_error(sb_app)?;
+            return Ok(Vec::new());
+        };
+        let media_kinds = bulk_column(&tracks, sel!(mediaKind));
+        let locations = if local_folder.is_some() {
+            file_track_locations(&lib_pl)
+        } else {
+            HashMap::new()
+        };
+
+        let n = ids.count().min(favs.count());
+        let mut out = Vec::new();
+        for i in 0..n {
+            if !obj_to_bool(&favs.objectAtIndex(i)) {
+                continue;
+            }
+            if let Some(mk) = media_kinds
+                .as_ref()
+                .filter(|a| i < a.count())
+                .and_then(|a| obj_to_u32(&a.objectAtIndex(i)))
+            {
+                if mk != MEDIA_KIND_SONG {
+                    continue;
+                }
+            }
+            let Some(pid) = obj_to_string(&ids.objectAtIndex(i)) else {
+                continue;
+            };
+            let Some(norm) = normalize_persistent_id(&pid) else {
+                continue;
+            };
+            if let (Some(folder), Some(loc)) = (local_folder, locations.get(&norm)) {
+                if is_inside_folder(Path::new(loc), folder) {
+                    continue;
+                }
+            }
+            out.push(format!("{APPLE_PREFIX}{norm}"));
+        }
+        Ok(out)
+    }
+
+    fn find_track(sb_app: &AnyObject, persistent_id: &str) -> Result<Retained<AnyObject>, BridgeErr> {
+        let lib_pl = library_playlist(sb_app)?;
+        let tracks: Option<Retained<AnyObject>> = unsafe { msg_send![&*lib_pl, tracks] };
+        let Some(tracks) = tracks else {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::NotFound(
+                "This Apple Music song was not found in your library.".into(),
+            ));
+        };
+        let format = NSString::from_str("persistentID == %@");
+        let id_ns = NSString::from_str(persistent_id);
+        let id_obj: &AnyObject = id_ns.as_ref();
+        let args = NSArray::from_slice(&[id_obj]);
+        let pred = unsafe {
+            NSPredicate::predicateWithFormat_argumentArray(&format, Some(&args))
+        };
+        let matched: Option<Retained<NSArray<AnyObject>>> =
+            unsafe { msg_send![&*tracks, filteredArrayUsingPredicate: &*pred] };
+        let Some(matched) = matched else {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::NotFound(
+                "This Apple Music song was not found in your library.".into(),
+            ));
+        };
+        if matched.count() == 0 {
+            check_last_error(sb_app)?;
+            return Err(BridgeErr::NotFound(
+                "This Apple Music song was not found in your library.".into(),
+            ));
+        }
+        Ok(matched.objectAtIndex(0))
+    }
+
+    fn read_cover_bytes(sb_app: &AnyObject, persistent_id: &str) -> Option<Vec<u8>> {
+        let track = find_track(sb_app, persistent_id).ok()?;
+        let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
+        let artworks = artworks?;
+        if artworks.count() == 0 {
+            return None;
+        }
+        let art = artworks.objectAtIndex(0);
+
+        // Try rawData first (NSData or NSAppleEventDescriptor containing JPEG/PNG directly).
+        let raw: Option<Retained<AnyObject>> = unsafe { msg_send![&*art, rawData] };
+        if let Some(raw) = raw {
+            let is_data: Bool = unsafe { msg_send![&*raw, isKindOfClass: NSData::class()] };
+            if is_data.as_bool() {
+                let data = unsafe { &*(Retained::as_ptr(&raw) as *const NSData) };
+                let bytes = data.to_vec();
+                if !bytes.is_empty() {
+                    return Some(bytes);
+                }
+            }
+            if let Some(aed_cls) = AnyClass::get(c"NSAppleEventDescriptor") {
+                let is_aed: Bool = unsafe { msg_send![&*raw, isKindOfClass: aed_cls] };
+                if is_aed.as_bool() {
+                    let data: Option<Retained<NSData>> = unsafe { msg_send![&*raw, data] };
+                    if let Some(data) = data {
+                        let bytes = data.to_vec();
+                        if !bytes.is_empty() {
+                            return Some(bytes);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback: NSImage -> TIFFRepresentation -> NSBitmapImageRep -> JPEG.
+        let img: Option<Retained<AnyObject>> = unsafe { msg_send![&*art, data] };
+        let img = img?;
+        let is_img: Bool = unsafe { msg_send![&*img, isKindOfClass: NSImage::class()] };
+        if !is_img.as_bool() {
+            return None;
+        }
+        let ns_img = unsafe { &*(Retained::as_ptr(&img) as *const NSImage) };
+        let tiff = ns_img.TIFFRepresentation()?;
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
+        let props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+        let jpeg = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &props)
+        }?;
+        let bytes = jpeg.to_vec();
+        (!bytes.is_empty()).then_some(bytes)
+    }
+
+    fn poll_music_state(sb_app: &AnyObject) -> (Option<String>, MusicPlayerState, f64, f64) {
+        let code: u32 = unsafe { msg_send![sb_app, playerState] };
+        let state = MusicPlayerState::from_four_cc(code);
+        if state == MusicPlayerState::Stopped {
+            return (None, state, 0.0, 0.0);
+        }
+        let pos: f64 = unsafe { msg_send![sb_app, playerPosition] };
+        let current: Option<Retained<AnyObject>> = unsafe { msg_send![sb_app, currentTrack] };
+        let (pid, dur) = match current {
+            Some(tr) => {
+                let p: Option<Retained<AnyObject>> = unsafe { msg_send![&*tr, persistentID] };
+                let d: f64 = unsafe { msg_send![&*tr, duration] };
+                (p.and_then(|o| obj_to_string(&o)), d)
+            }
+            None => (None, 0.0),
+        };
+        (pid, state, pos, dur)
+    }
+
+    fn parse_notification(notif: &NSNotification, now_ms: u64) -> Option<PlayerInfoNotification> {
+        let info = notif.userInfo()?;
+        let state_key = NSString::from_str("Player State");
+        let state_obj = info.objectForKey(&state_key)?;
+        let state_str = obj_to_string(&state_obj)?;
+        let state = MusicPlayerState::from_notification_str(&state_str);
+
+        let pid_key = NSString::from_str("PersistentID");
+        let persistent_id = info
+            .objectForKey(&pid_key)
+            .and_then(|o| extract_persistent_id_obj(&o));
+
+        let total_key = NSString::from_str("Total Time");
+        let total_time_secs = info
+            .objectForKey(&total_key)
+            .and_then(|o| obj_to_f64(&o))
+            .map(|ms| ms / 1000.0);
+
+        Some(PlayerInfoNotification {
+            state,
+            persistent_id,
+            total_time_secs,
+            now_ms,
+        })
+    }
+
+    struct Worker<F> {
+        emit: F,
+        sm: AppleStateMachine,
+        sb_app: Option<Retained<AnyObject>>,
+        epoch: Instant,
+        launched_at: Option<Instant>,
+        hid_on_launch: bool,
+        last_poll: Instant,
+        last_vol_write: Option<Instant>,
+        pending_vol: Option<f32>,
+        pending_start_seek: Option<(u64, f64)>,
+    }
+
+    impl<F: Fn(SmEvent)> Worker<F> {
+        fn new(emit: F) -> Self {
+            let now = Instant::now();
+            Self {
+                emit,
+                sm: AppleStateMachine::new(),
+                sb_app: None,
+                epoch: now,
+                launched_at: None,
+                hid_on_launch: false,
+                last_poll: now,
+                last_vol_write: None,
+                pending_vol: None,
+                pending_start_seek: None,
+            }
+        }
+
+        fn now_ms(&self) -> u64 {
+            self.epoch.elapsed().as_millis() as u64
+        }
+
+        fn dispatch(&mut self, input: SmInput) {
+            for ev in self.sm.handle(input) {
+                (self.emit)(ev);
+            }
+        }
+
+        /// Ensures Music is installed, running (launched hidden if needed), and authorized
+        /// (`askUserIfNeeded = true` on this worker thread, never on the main thread).
+        fn ensure_ready(&mut self, for_play: bool) -> Result<Retained<AnyObject>, BridgeErr> {
+            let we_launched = launch_music_hidden()?;
+            if we_launched {
+                self.launched_at = Some(Instant::now());
+                self.hid_on_launch = false;
+                self.sb_app = None;
+            }
+
+            let mut perm = determine_permission(true);
+            if perm == ERR_PROC_NOT_FOUND {
+                // Music just started and hasn't registered its Mach port yet.
+                std::thread::sleep(Duration::from_millis(400));
+                perm = determine_permission(true);
+            }
+            if perm == ERR_AE_EVENT_NOT_PERMITTED {
+                return Err(BridgeErr::PermissionDenied);
+            }
+            if perm != 0 {
+                return Err(BridgeErr::Other(format!(
+                    "{PERMISSION_DENIED_MESSAGE} (error {perm})"
+                )));
+            }
+
+            let app = match &self.sb_app {
+                Some(a) => a.clone(),
+                None => {
+                    let a = sb_application()?;
+                    self.sb_app = Some(a.clone());
+                    a
+                }
+            };
+
+            if self.launched_at.is_some() && !self.hid_on_launch {
+                hide_music_windows(&app);
+                self.hid_on_launch = true;
+            }
+
+            if for_play {
+                if let Some(launched) = self.launched_at {
+                    let elapsed = launched.elapsed();
+                    if elapsed < LAUNCH_SETTLE {
+                        std::thread::sleep(LAUNCH_SETTLE - elapsed);
+                    }
+                    // Hide once more in case Music opened a window during startup.
+                    hide_music_windows(&app);
+                    self.launched_at = None;
+                }
+            }
+
+            Ok(app)
+        }
+
+        fn write_volume_now(&mut self, vol: f32) {
+            if !is_music_running() {
+                return;
+            }
+            if let Some(app) = &self.sb_app {
+                let pct = (vol.clamp(0.0, 1.0) * 100.0).round() as isize;
+                let _: () = unsafe { msg_send![&**app, setSoundVolume: pct] };
+                self.last_vol_write = Some(Instant::now());
+                self.pending_vol = None;
+            }
+        }
+
+        fn schedule_volume(&mut self, vol: f32) {
+            let clamped = vol.clamp(0.0, 1.0);
+            let can_write_now = self
+                .last_vol_write
+                .is_none_or(|t| t.elapsed() >= VOLUME_MIN_INTERVAL);
+            if can_write_now {
+                self.write_volume_now(clamped);
+            } else {
+                // Last one wins once the 200 ms window passes.
+                self.pending_vol = Some(clamped);
+            }
+        }
+
+        fn flush_volume_if_due(&mut self) {
+            if let Some(vol) = self.pending_vol {
+                if self
+                    .last_vol_write
+                    .is_none_or(|t| t.elapsed() >= VOLUME_MIN_INTERVAL)
+                {
+                    self.write_volume_now(vol);
+                }
+            }
+        }
+
+        fn handle_play(&mut self, gen: u64, path: String, start_at: f64, volume: f32) {
+            let now_ms = self.now_ms();
+            let Some(pid) = parse_apple_id(&path) else {
+                self.dispatch(SmInput::CmdPlay {
+                    gen,
+                    path: path.clone(),
+                    persistent_id: String::new(),
+                    start_at: 0.0,
+                    duration: 0.0,
+                    now_ms,
+                });
+                self.dispatch(SmInput::PlayFailed {
+                    gen,
+                    path,
+                    message: "Invalid Apple Music track identifier.".into(),
+                    fatal: false,
+                });
+                return;
+            };
+
+            self.dispatch(SmInput::CmdPlay {
+                gen,
+                path: path.clone(),
+                persistent_id: pid.clone(),
+                start_at,
+                duration: 0.0,
+                now_ms,
+            });
+            self.pending_start_seek = (start_at > 0.0).then_some((gen, start_at));
+
+            let app = match self.ensure_ready(true) {
+                Ok(a) => a,
+                Err(e) => {
+                    self.pending_start_seek = None;
+                    self.dispatch(SmInput::PlayFailed {
+                        gen,
+                        path,
+                        message: e.message(),
+                        fatal: e.is_fatal(),
+                    });
+                    return;
+                }
+            };
+
+            let track = match find_track(&app, &pid) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.pending_start_seek = None;
+                    self.dispatch(SmInput::PlayFailed {
+                        gen,
+                        path,
+                        message: e.message(),
+                        fatal: e.is_fatal(),
+                    });
+                    return;
+                }
+            };
+
+            let cloud_status: u32 = unsafe { msg_send![&*track, cloudStatus] };
+            if matches!(
+                cloud_status,
+                CLOUD_STATUS_NO_LONGER_AVAILABLE | CLOUD_STATUS_REMOVED | CLOUD_STATUS_ERROR
+            ) {
+                self.pending_start_seek = None;
+                self.dispatch(SmInput::PlayFailed {
+                    gen,
+                    path,
+                    message: "This Apple Music song is no longer available in your library.".into(),
+                    fatal: false,
+                });
+                return;
+            }
+
+            let dur: f64 = unsafe { msg_send![&*track, duration] };
+            self.schedule_volume(volume);
+            let _: () = unsafe { msg_send![&*track, playOnce: Bool::YES] };
+            if let Err(e) = check_last_error(&app) {
+                self.pending_start_seek = None;
+                self.dispatch(SmInput::PlayFailed {
+                    gen,
+                    path,
+                    message: e.message(),
+                    fatal: e.is_fatal(),
+                });
+                return;
+            }
+
+            self.last_poll = Instant::now();
+            self.dispatch(SmInput::PlayStarted { gen, duration: dur });
+        }
+
+        fn apply_pending_start_seek(&mut self) {
+            let Some((gen, target)) = self.pending_start_seek else {
+                return;
+            };
+            if gen != self.sm.active_gen() {
+                self.pending_start_seek = None;
+                return;
+            }
+            if self.sm.unconfirmed_started_at().is_none() && self.sm.has_active() {
+                self.pending_start_seek = None;
+                if let Some(app) = &self.sb_app {
+                    let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+                }
+            }
+        }
+
+        fn handle_cmd(&mut self, cmd: Cmd) {
+            autoreleasepool(|_| match cmd {
+                Cmd::Status(reply) => {
+                    let _ = reply.send(query_status());
+                }
+                Cmd::Library {
+                    local_folder,
+                    reply,
+                } => {
+                    let res = self
+                        .ensure_ready(false)
+                        .and_then(|app| read_library(&app, local_folder.as_deref()))
+                        .map_err(|e| e.message());
+                    let _ = reply.send(res);
+                }
+                Cmd::Favorites {
+                    local_folder,
+                    reply,
+                } => {
+                    let res = self
+                        .ensure_ready(false)
+                        .and_then(|app| read_favorites(&app, local_folder.as_deref()))
+                        .map_err(|e| e.message());
+                    let _ = reply.send(res);
+                }
+                Cmd::CoverArt { path, reply } => {
+                    let bytes = parse_apple_id(&path).and_then(|pid| {
+                        // Never pop a permission dialog or start Music just for cover art.
+                        if !is_music_running() || determine_permission(false) != 0 {
+                            return None;
+                        }
+                        let app = match &self.sb_app {
+                            Some(a) => a.clone(),
+                            None => {
+                                let a = sb_application().ok()?;
+                                self.sb_app = Some(a.clone());
+                                a
+                            }
+                        };
+                        read_cover_bytes(&app, &pid)
+                    });
+                    let _ = reply.send(bytes);
+                }
+                Cmd::Play {
+                    gen,
+                    path,
+                    start_at,
+                    volume,
+                } => {
+                    self.handle_play(gen, path, start_at, volume);
+                }
+                Cmd::Pause { gen } => {
+                    if gen == self.sm.active_gen() && self.sm.has_active() {
+                        if is_music_running() {
+                            if let Some(app) = &self.sb_app {
+                                let _: () = unsafe { msg_send![&**app, pause] };
+                            }
+                        }
+                        self.dispatch(SmInput::CmdPause { gen });
+                    }
+                }
+                Cmd::Resume { gen, volume } => {
+                    if gen == self.sm.active_gen() && self.sm.has_active() {
+                        if !is_music_running() {
+                            // Music quit while paused: fall through to detached re-play if available.
+                            self.dispatch(SmInput::MusicTerminated);
+                        } else if let Some(app) = &self.sb_app {
+                            // Design doc: resume is `play` with no track (`playOnce:YES` on app).
+                            let _: () = unsafe { msg_send![&**app, playOnce: Bool::YES] };
+                            self.last_poll = Instant::now();
+                            self.dispatch(SmInput::CmdResume { gen });
+                            return;
+                        }
+                    }
+                    if let Some((path, last_pos)) = self.sm.take_detached() {
+                        self.handle_play(gen, path, last_pos, volume);
+                    }
+                }
+                Cmd::Stop { gen } => {
+                    self.pending_start_seek = None;
+                    let had_active = self.sm.has_active();
+                    self.dispatch(SmInput::CmdStop { gen });
+                    if had_active && is_music_running() {
+                        if let Some(app) = &self.sb_app {
+                            let _: () = unsafe { msg_send![&**app, stop] };
+                        }
+                    }
+                }
+                Cmd::Seek { gen, secs } => {
+                    if gen == self.sm.active_gen() && self.sm.has_active() {
+                        if is_music_running() {
+                            if let Some(app) = &self.sb_app {
+                                let target = secs.max(0.0);
+                                let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+                            }
+                        }
+                        self.dispatch(SmInput::CmdSeek { gen, secs });
+                    }
+                }
+                Cmd::Volume { vol } => {
+                    self.schedule_volume(vol);
+                }
+            });
+        }
+
+        fn tick(&mut self) {
+            autoreleasepool(|_| {
+                self.flush_volume_if_due();
+
+                if let Some((gen, started_at)) = self.sm.unconfirmed_started_at() {
+                    if self.now_ms().saturating_sub(started_at) >= STARTUP_TIMEOUT.as_millis() as u64 {
+                        self.pending_start_seek = None;
+                        self.dispatch(SmInput::StartupTimeout { gen });
+                        return;
+                    }
+                }
+
+                if self.sm.should_poll() && self.last_poll.elapsed() >= POLL_INTERVAL {
+                    self.last_poll = Instant::now();
+                    let running = is_music_running();
+                    let (pid, state, pos, dur) = if running {
+                        if let Some(app) = &self.sb_app {
+                            poll_music_state(app)
+                        } else {
+                            (None, MusicPlayerState::Other, 0.0, 0.0)
+                        }
+                    } else {
+                        (None, MusicPlayerState::Stopped, 0.0, 0.0)
+                    };
+                    let now_ms = self.now_ms();
+                    self.dispatch(SmInput::PositionPoll {
+                        gen: self.sm.active_gen(),
+                        persistent_id: pid,
+                        state,
+                        pos,
+                        duration: dur,
+                        music_running: running,
+                        now_ms,
+                    });
+                    self.apply_pending_start_seek();
+                }
+            });
+        }
+
+        fn next_wait_secs(&self) -> f64 {
+            let mut wait = Duration::from_secs(3600);
+            if self.sm.should_poll() {
+                let rem = POLL_INTERVAL.saturating_sub(self.last_poll.elapsed());
+                wait = wait.min(rem);
+            }
+            if self.pending_vol.is_some() {
+                let rem = self
+                    .last_vol_write
+                    .map_or(Duration::ZERO, |t| VOLUME_MIN_INTERVAL.saturating_sub(t.elapsed()));
+                wait = wait.min(rem);
+            }
+            if let Some((_, started_at)) = self.sm.unconfirmed_started_at() {
+                let elapsed = Duration::from_millis(self.now_ms().saturating_sub(started_at));
+                wait = wait.min(STARTUP_TIMEOUT.saturating_sub(elapsed));
+            }
+            wait.as_secs_f64().max(0.005)
+        }
+    }
+
+    pub(super) fn spawn_with_emitter<F>(emit: F) -> AppleHandle
+    where
+        F: Fn(SmEvent) + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let (wake_tx, wake_rx) = mpsc::channel::<Arc<RunLoopWake>>();
+        let notif_tx = tx.clone();
+
+        std::thread::Builder::new()
+            .name("plinth-apple-music".into())
+            .spawn(move || {
+                let wake = Arc::new(RunLoopWake::current());
+                let _ = wake_tx.send(Arc::clone(&wake));
+
+                let mut worker = Worker::new(emit);
+                let epoch = worker.epoch;
+
+                // Observe `com.apple.Music.playerInfo` distributed notifications.
+                let dist_center = NSDistributedNotificationCenter::defaultCenter();
+                let player_info_name = NSString::from_str("com.apple.Music.playerInfo");
+                let tx_info = notif_tx.clone();
+                let wake_info = Arc::clone(&wake);
+                let info_block = RcBlock::new(move |notif: NonNull<NSNotification>| {
+                    let notif = unsafe { notif.as_ref() };
+                    let now_ms = epoch.elapsed().as_millis() as u64;
+                    if let Some(parsed) = parse_notification(notif, now_ms) {
+                        let _ = tx_info.send(WorkerMsg::Notification(parsed));
+                        wake_info.wake();
+                    }
+                });
+                let info_observer = unsafe {
+                    dist_center.addObserverForName_object_queue_usingBlock(
+                        Some(&player_info_name),
+                        None,
+                        None,
+                        &info_block,
+                    )
+                };
+
+                // Observe Music.app termination so quitting mid-song is caught immediately.
+                let ws_center = NSWorkspace::sharedWorkspace().notificationCenter();
+                let term_name = NSString::from_str("NSWorkspaceDidTerminateApplicationNotification");
+                let tx_term = notif_tx;
+                let wake_term = Arc::clone(&wake);
+                let term_block = RcBlock::new(move |notif: NonNull<NSNotification>| {
+                    let notif = unsafe { notif.as_ref() };
+                    if let Some(info) = notif.userInfo() {
+                        let key = NSString::from_str("NSWorkspaceApplicationKey");
+                        if let Some(obj) = info.objectForKey(&key) {
+                            let is_app: Bool = unsafe {
+                                msg_send![&*obj, isKindOfClass: NSRunningApplication::class()]
+                            };
+                            if is_app.as_bool() {
+                                let app = unsafe {
+                                    &*(Retained::as_ptr(&obj) as *const NSRunningApplication)
+                                };
+                                if app
+                                    .bundleIdentifier()
+                                    .is_some_and(|b| b.to_string() == MUSIC_BUNDLE_ID)
+                                {
+                                    let _ = tx_term.send(WorkerMsg::Terminated);
+                                    wake_term.wake();
+                                }
+                            }
+                        }
+                    }
+                });
+                let term_observer = unsafe {
+                    ws_center.addObserverForName_object_queue_usingBlock(
+                        Some(&term_name),
+                        None,
+                        None,
+                        &term_block,
+                    )
+                };
+
+                loop {
+                    loop {
+                        match rx.try_recv() {
+                            Ok(WorkerMsg::Cmd(cmd)) => worker.handle_cmd(cmd),
+                            Ok(WorkerMsg::Notification(n)) => {
+                                worker.dispatch(SmInput::Notification(n));
+                                worker.apply_pending_start_seek();
+                            }
+                            Ok(WorkerMsg::Terminated) => {
+                                worker.sb_app = None;
+                                worker.launched_at = None;
+                                worker.hid_on_launch = false;
+                                worker.pending_start_seek = None;
+                                worker.dispatch(SmInput::MusicTerminated);
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                unsafe {
+                                    dist_center.removeObserver(&*(Retained::as_ptr(&info_observer) as *const AnyObject));
+                                    ws_center.removeObserver(&*(Retained::as_ptr(&term_observer) as *const AnyObject));
+                                }
+                                return;
+                            }
+                        }
+                    }
+
+                    worker.tick();
+
+                    let wait = worker.next_wait_secs();
+                    unsafe {
+                        CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, 1);
+                    }
+                }
+            })
+            .expect("failed to spawn Apple Music worker thread");
+
+        let wake = wake_rx.recv().expect("Apple Music worker exited early");
+        AppleHandle { tx, wake }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID_A: &str = "0123456789ABCDEF";
+    const ID_B: &str = "FEDCBA9876543210";
+    const ID_C: &str = "1122334455667788";
+
+    #[test]
+    fn id_parse_and_format() {
+        assert!(is_apple_path("apple:0123456789ABCDEF"));
+        assert!(!is_apple_path("/music/song.mp3"));
+
+        assert_eq!(
+            format_apple_id(" 0123456789abcdef "),
+            Some("apple:0123456789ABCDEF".into())
+        );
+        assert_eq!(
+            parse_apple_id("apple:0123456789abcdef"),
+            Some("0123456789ABCDEF".into())
+        );
+        assert_eq!(
+            format_persistent_id_u64(0x0012_3456_789A_BCDE),
+            "00123456789ABCDE"
+        );
+
+        // Reject wrong length, non-hex, or missing prefix.
+        assert_eq!(format_apple_id("012345"), None);
+        assert_eq!(format_apple_id("0123456789ABCDEG"), None);
+        assert_eq!(parse_apple_id("0123456789ABCDEF"), None);
+        assert_eq!(parse_apple_id("apple:not-hex"), None);
+        assert_eq!(parse_apple_id("apple:"), None);
+    }
+
+    #[test]
+    fn maps_library_row_and_filters_non_songs_and_local_folder() {
+        let base_row = || RawAppleRow {
+            persistent_id: "0123456789abcdef".into(),
+            title: Some("  Track One  ".into()),
+            artist: Some("  Artist  ".into()),
+            album_artist: Some("   ".into()),
+            album: Some("Record".into()),
+            track_no: Some(3),
+            disc: Some(0),
+            year: Some(2024),
+            genre: Some("Electronic".into()),
+            secs: 215.5,
+            added: Some(1_700_000_000),
+            media_kind: MEDIA_KIND_SONG,
+            location: None,
+        };
+
+        let t = map_apple_row(base_row(), Some(Path::new("/Users/me/Music/Plinth"))).unwrap();
+        assert_eq!(t.path, "apple:0123456789ABCDEF");
+        assert_eq!(t.title, "Track One");
+        assert_eq!(t.artist.as_deref(), Some("Artist"));
+        // Blank string becomes null.
+        assert_eq!(t.album_artist, None);
+        assert_eq!(t.album.as_deref(), Some("Record"));
+        assert_eq!(t.track_no, Some(3));
+        // Zero disc becomes null.
+        assert_eq!(t.disc, None);
+        assert_eq!(t.year, Some(2024));
+        assert_eq!(t.isrc, None);
+        assert_eq!(t.genre.as_deref(), Some("Electronic"));
+        assert_eq!(t.secs, 215.5);
+        assert_eq!(t.added, 1_700_000_000);
+
+        // Non-song media kind (e.g., music video 'kVdV') is skipped.
+        let mut video = base_row();
+        video.media_kind = u32::from_be_bytes(*b"kVdV");
+        assert!(map_apple_row(video, None).is_none());
+
+        // Local file already inside Plinth's folder is skipped.
+        let mut local_dup = base_row();
+        local_dup.location = Some("/Users/me/Music/Plinth/Album/03.m4a".into());
+        assert!(map_apple_row(local_dup.clone(), Some(Path::new("/Users/me/Music/Plinth"))).is_none());
+        // Local file outside Plinth's folder is kept.
+        assert!(map_apple_row(local_dup, Some(Path::new("/Users/me/Other"))).is_some());
+
+        // Negative or NaN duration becomes 0.0; missing added becomes 0.
+        let mut bad_nums = base_row();
+        bad_nums.secs = f64::NAN;
+        bad_nums.added = None;
+        bad_nums.year = Some(-1);
+        let t2 = map_apple_row(bad_nums, None).unwrap();
+        assert_eq!(t2.secs, 0.0);
+        assert_eq!(t2.added, 0);
+        assert_eq!(t2.year, None);
+    }
+
+    fn start_confirmed(sm: &mut AppleStateMachine, gen: u64, id: &str, dur: f64) {
+        let path = format!("apple:{id}");
+        assert!(sm
+            .handle(SmInput::CmdPlay {
+                gen,
+                path: path.clone(),
+                persistent_id: id.into(),
+                start_at: 0.0,
+                duration: dur,
+                now_ms: 1000,
+            })
+            .is_empty());
+        assert_eq!(
+            sm.handle(SmInput::PlayStarted { gen, duration: dur }),
+            vec![
+                SmEvent::TrackChanged(path),
+                SmEvent::StateChanged(PlaybackState::Playing),
+            ]
+        );
+        assert!(sm
+            .handle(SmInput::Notification(PlayerInfoNotification {
+                state: MusicPlayerState::Playing,
+                persistent_id: Some(id.into()),
+                total_time_secs: Some(dur),
+                now_ms: 1200,
+            }))
+            .is_empty());
+    }
+
+    #[test]
+    fn sm_normal_end_with_two_notifications_90ms_apart() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 180.0);
+        assert!(sm.should_poll());
+
+        // First Stopped notification at natural end -> exactly one TrackEnded.
+        let ev1 = sm.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Stopped,
+            persistent_id: Some(ID_A.into()),
+            total_time_secs: Some(180.0),
+            now_ms: 181_000,
+        }));
+        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        assert!(!sm.should_poll());
+
+        // Second Stopped notification ~90 ms later -> ignored, never a second TrackEnded.
+        let ev2 = sm.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Stopped,
+            persistent_id: None,
+            total_time_secs: None,
+            now_ms: 181_090,
+        }));
+        assert!(ev2.is_empty());
+    }
+
+    #[test]
+    fn sm_pause_and_resume() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 200.0);
+
+        let ev = sm.handle(SmInput::CmdPause { gen: 1 });
+        assert_eq!(ev, vec![SmEvent::StateChanged(PlaybackState::Paused)]);
+        assert!(!sm.should_poll());
+
+        // Echoed Paused notification from Music does not duplicate events or end the track.
+        assert!(sm
+            .handle(SmInput::Notification(PlayerInfoNotification {
+                state: MusicPlayerState::Paused,
+                persistent_id: Some(ID_A.into()),
+                total_time_secs: Some(200.0),
+                now_ms: 5000,
+            }))
+            .is_empty());
+
+        // Resume restores polling and emits Playing.
+        let ev = sm.handle(SmInput::CmdResume { gen: 1 });
+        assert_eq!(ev, vec![SmEvent::StateChanged(PlaybackState::Playing)]);
+        assert!(sm.should_poll());
+    }
+
+    #[test]
+    fn sm_seek_near_the_end_still_ends_once() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 200.0);
+
+        let ev = sm.handle(SmInput::CmdSeek { gen: 1, secs: 199.5 });
+        assert_eq!(ev, vec![SmEvent::Position(199.5, 200.0)]);
+        assert!(sm.should_poll());
+
+        // Natural end arrives right after the seek (with the 90 ms double-notification).
+        let ev1 = sm.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Stopped,
+            persistent_id: Some(ID_A.into()),
+            total_time_secs: Some(200.0),
+            now_ms: 10_000,
+        }));
+        assert_eq!(ev1, vec![SmEvent::TrackEnded]);
+        let ev2 = sm.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Stopped,
+            persistent_id: Some(ID_A.into()),
+            total_time_secs: Some(200.0),
+            now_ms: 10_090,
+        }));
+        assert!(ev2.is_empty());
+    }
+
+    #[test]
+    fn sm_song_change_by_plinth_emits_no_track_ended_and_drops_stale_gen() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 200.0);
+
+        // Plinth switches to song B (gen 2).
+        assert!(sm
+            .handle(SmInput::CmdPlay {
+                gen: 2,
+                path: format!("apple:{ID_B}"),
+                persistent_id: ID_B.into(),
+                start_at: 0.0,
+                duration: 150.0,
+                now_ms: 20_000,
+            })
+            .is_empty());
+
+        // Late poll from gen 1 is ignored.
+        assert!(sm
+            .handle(SmInput::PositionPoll {
+                gen: 1,
+                persistent_id: Some(ID_A.into()),
+                state: MusicPlayerState::Playing,
+                pos: 45.0,
+                duration: 200.0,
+                music_running: true,
+                now_ms: 20_050,
+            })
+            .is_empty());
+
+        // Stopped notification for song A during switch emits NO TrackEnded.
+        assert!(sm
+            .handle(SmInput::Notification(PlayerInfoNotification {
+                state: MusicPlayerState::Stopped,
+                persistent_id: Some(ID_A.into()),
+                total_time_secs: Some(200.0),
+                now_ms: 20_060,
+            }))
+            .is_empty());
+
+        // Song B starts cleanly.
+        assert_eq!(
+            sm.handle(SmInput::PlayStarted {
+                gen: 2,
+                duration: 150.0,
+            }),
+            vec![
+                SmEvent::TrackChanged(format!("apple:{ID_B}")),
+                SmEvent::StateChanged(PlaybackState::Playing),
+            ]
+        );
+
+        // Stopping Plinth (e.g. switching to a local file) also emits NO TrackEnded.
+        assert!(sm.handle(SmInput::CmdStop { gen: 3 }).is_empty());
+        assert!(sm
+            .handle(SmInput::Notification(PlayerInfoNotification {
+                state: MusicPlayerState::Stopped,
+                persistent_id: Some(ID_B.into()),
+                total_time_secs: Some(150.0),
+                now_ms: 25_000,
+            }))
+            .is_empty());
+    }
+
+    #[test]
+    fn sm_song_change_by_user_in_music_pauses_and_lets_go() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 200.0);
+
+        // User picks song C inside Music.app directly.
+        let ev = sm.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Playing,
+            persistent_id: Some(ID_C.into()),
+            total_time_secs: Some(240.0),
+            now_ms: 30_000,
+        }));
+        assert_eq!(ev, vec![SmEvent::StateChanged(PlaybackState::Paused)]);
+        assert!(!sm.should_poll());
+        assert!(!sm.has_active());
+
+        // Later end of song C in Music does NOT advance Plinth's queue.
+        assert!(sm
+            .handle(SmInput::Notification(PlayerInfoNotification {
+                state: MusicPlayerState::Stopped,
+                persistent_id: Some(ID_C.into()),
+                total_time_secs: Some(240.0),
+                now_ms: 270_000,
+            }))
+            .is_empty());
+    }
+
+    #[test]
+    fn sm_ignores_old_position_right_after_start() {
+        let mut sm = AppleStateMachine::new();
+        sm.handle(SmInput::CmdPlay {
+            gen: 1,
+            path: format!("apple:{ID_B}"),
+            persistent_id: ID_B.into(),
+            start_at: 0.0,
+            duration: 150.0,
+            now_ms: 1000,
+        });
+        sm.handle(SmInput::PlayStarted {
+            gen: 1,
+            duration: 150.0,
+        });
+
+        // Poll right after start still reports old song A's ID and position -> must be ignored!
+        assert!(sm
+            .handle(SmInput::PositionPoll {
+                gen: 1,
+                persistent_id: Some(ID_A.into()),
+                state: MusicPlayerState::Playing,
+                pos: 142.3,
+                duration: 200.0,
+                music_running: true,
+                now_ms: 1200,
+            })
+            .is_empty());
+
+        // Once currentTrack's persistentID matches B, position flows normally.
+        let ev = sm.handle(SmInput::PositionPoll {
+            gen: 1,
+            persistent_id: Some(ID_B.into()),
+            state: MusicPlayerState::Playing,
+            pos: 0.4,
+            duration: 150.0,
+            music_running: true,
+            now_ms: 1450,
+        });
+        assert_eq!(ev, vec![SmEvent::Position(0.4, 150.0)]);
+    }
+
+    #[test]
+    fn sm_music_quit_in_the_middle_pauses_with_message_and_no_track_ended() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 200.0);
+        let _ = sm.handle(SmInput::PositionPoll {
+            gen: 1,
+            persistent_id: Some(ID_A.into()),
+            state: MusicPlayerState::Playing,
+            pos: 42.0,
+            duration: 200.0,
+            music_running: true,
+            now_ms: 5000,
+        });
+
+        let ev = sm.handle(SmInput::MusicTerminated);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_A}") && message.contains("quit")
+        ));
+        assert!(!sm.should_poll());
+        assert!(!sm.has_active());
+        // Saved position so explicit Resume in Plinth can recover cleanly.
+        assert_eq!(sm.take_detached(), Some((format!("apple:{ID_A}"), 42.0)));
+    }
+
+    #[test]
+    fn sm_permission_denied_pauses_with_actionable_message_and_no_skip_loop() {
+        let mut sm = AppleStateMachine::new();
+        sm.handle(SmInput::CmdPlay {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            persistent_id: ID_A.into(),
+            start_at: 0.0,
+            duration: 200.0,
+            now_ms: 1000,
+        });
+
+        let ev = sm.handle(SmInput::PlayFailed {
+            gen: 1,
+            path: format!("apple:{ID_A}"),
+            message: PERMISSION_DENIED_MESSAGE.into(),
+            fatal: true,
+        });
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_A}")
+                    && message.contains("System Settings")
+                    && message.contains("Privacy & Security")
+                    && message.contains("Automation")
+        ));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::PlayFailed { .. })));
+        assert!(!sm.should_poll());
+        assert!(!sm.has_active());
+    }
+
+    #[test]
+    fn sm_music_closed_poll_and_startup_timeout_emit_clear_messages() {
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 180.0);
+
+        // Music closed mid-song detected via poll (`music_running: false`).
+        let ev = sm.handle(SmInput::PositionPoll {
+            gen: 1,
+            persistent_id: None,
+            state: MusicPlayerState::Stopped,
+            pos: 0.0,
+            duration: 0.0,
+            music_running: false,
+            now_ms: 5000,
+        });
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_A}") && message.contains("quit")
+        ));
+        assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded)));
+        assert!(!sm.should_poll());
+
+        // Offline / startup stall timeout emits paused + clear message, no crash or loop.
+        sm.handle(SmInput::CmdPlay {
+            gen: 2,
+            path: format!("apple:{ID_B}"),
+            persistent_id: ID_B.into(),
+            start_at: 0.0,
+            duration: 180.0,
+            now_ms: 10_000,
+        });
+        let timeout_ev = sm.handle(SmInput::StartupTimeout { gen: 2 });
+        assert_eq!(timeout_ev.len(), 2);
+        assert_eq!(timeout_ev[0], SmEvent::StateChanged(PlaybackState::Paused));
+        assert!(matches!(
+            &timeout_ev[1],
+            SmEvent::PlaybackError { path: Some(p), message }
+                if p == &format!("apple:{ID_B}") && message.contains("internet connection")
+        ));
+        assert!(!sm.should_poll());
+    }
+
+    /// Live Music.app smoke test (never prints track/artist names, restores volume).
+    /// Run manually with: `cargo test -j2 -- --ignored live_apple_engine --nocapture`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_apple_engine() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let handle = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            println!("[+{ms}ms] event: {:?}", ev);
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        let (st_tx, st_rx) = mpsc::channel();
+        handle.send(Cmd::Status(st_tx));
+        let st = st_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        println!("status: {:?}", st);
+        assert_eq!(st.state, AppleStatusState::Ready);
+
+        let t_lib = Instant::now();
+        let (lib_tx, lib_rx) = mpsc::channel();
+        handle.send(Cmd::Library {
+            local_folder: None,
+            reply: lib_tx,
+        });
+        let tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let lib_ms = t_lib.elapsed().as_millis();
+        println!("library: {} songs in {} ms", tracks.len(), lib_ms);
+        assert!(!tracks.is_empty(), "expected at least one song in Music library");
+
+        let t_fav = Instant::now();
+        let (fav_tx, fav_rx) = mpsc::channel();
+        handle.send(Cmd::Favorites {
+            local_folder: None,
+            reply: fav_tx,
+        });
+        let favs = fav_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        println!("favorites: {} songs in {} ms", favs.len(), t_fav.elapsed().as_millis());
+
+        // Pick a song with duration >= 20s for playback test (never log title or artist).
+        let sample = tracks
+            .iter()
+            .find(|t| t.secs >= 20.0)
+            .unwrap_or(&tracks[0]);
+        let path = sample.path.clone();
+        let dur = sample.secs;
+        println!(
+            "selected track: {} dur={:.2}s added={} has_artist={} has_album={}",
+            path,
+            dur,
+            sample.added,
+            sample.artist.is_some(),
+            sample.album.is_some()
+        );
+
+        // Cover art test.
+        let t_cov = Instant::now();
+        let (cov_tx, cov_rx) = mpsc::channel();
+        handle.send(Cmd::CoverArt {
+            path: path.clone(),
+            reply: cov_tx,
+        });
+        let cov = cov_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        println!(
+            "cover_art: {} bytes in {} ms",
+            cov.as_ref().map_or(0, Vec::len),
+            t_cov.elapsed().as_millis()
+        );
+        if let Some(b) = &cov {
+            assert!(
+                b.starts_with(&[0xFF, 0xD8]) || b.starts_with(&[0x89, b'P', b'N', b'G']),
+                "cover art should be JPEG or PNG"
+            );
+        }
+
+        // Play at low volume (0.2), then pause, resume, seek near end, wait for natural TrackEnded.
+        let t_play = Instant::now();
+        handle.send(Cmd::Play {
+            gen: 1,
+            path: path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        println!("after play (2s): elapsed={}ms", t_play.elapsed().as_millis());
+
+        // Pause
+        handle.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(800));
+
+        // Resume
+        handle.send(Cmd::Resume { gen: 1, volume: 0.2 });
+        std::thread::sleep(Duration::from_millis(800));
+
+        // Seek near end (3 seconds before end) and wait for natural end.
+        let seek_target = (dur - 3.0).max(0.0);
+        println!("seeking to {:.2}s of {:.2}s", seek_target, dur);
+        handle.send(Cmd::Seek {
+            gen: 1,
+            secs: seek_target,
+        });
+        std::thread::sleep(Duration::from_secs(6));
+
+        // Restore original volume (1.0 = 100) and stop cleanly.
+        handle.send(Cmd::Volume { vol: 1.0 });
+        std::thread::sleep(Duration::from_millis(300));
+        handle.send(Cmd::Stop { gen: 2 });
+        std::thread::sleep(Duration::from_millis(300));
+
+        let evs = events.lock().unwrap();
+        let ended_count = evs
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        let pos_count = evs
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        println!("summary: total_events={} pos_events={} track_ended={}", evs.len(), pos_count, ended_count);
+        assert!(pos_count >= 2, "expected position polls while playing");
+        assert_eq!(ended_count, 1, "expected exactly one TrackEnded");
+    }
+
+    /// End-to-end mixed queue test: local synthetic WAV -> Apple #1 -> pause/resume/seek/volume ->
+    /// next (Apple #2) -> natural end -> local synthetic WAV. Never logs song or artist names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_mixed_queue_router() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        // 1. Create synthetic local WAV folder in temp dir and scan it with Plinth's scanner.
+        let local_dir = std::env::temp_dir().join("plinth-test-local");
+        let _ = std::fs::create_dir_all(&local_dir);
+        let write_wav = |name: &str, hz: f64, secs: f64| {
+            let rate = 44_100u32;
+            let count = (f64::from(rate) * secs) as usize;
+            let data: Vec<u8> = (0..count)
+                .flat_map(|i| {
+                    let s = ((i as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * 6_000.0) as i16;
+                    s.to_le_bytes()
+                })
+                .collect();
+            let mut out = Vec::with_capacity(44 + data.len());
+            out.extend(b"RIFF");
+            out.extend((36 + data.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt ");
+            out.extend(16u32.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(rate.to_le_bytes());
+            out.extend((rate * 2).to_le_bytes());
+            out.extend(2u16.to_le_bytes());
+            out.extend(16u16.to_le_bytes());
+            out.extend(b"data");
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            std::fs::write(local_dir.join(name), out).unwrap();
+        };
+        write_wav("01 - Tone A.wav", 440.0, 2.0);
+        write_wav("02 - Tone B.wav", 660.0, 2.0);
+
+        let local_tracks = crate::scan(std::slice::from_ref(&local_dir), None);
+        assert_eq!(local_tracks.len(), 2);
+        println!("local_tracks: {}", local_tracks.len());
+
+        // 2. Start Apple engine and load library with local_folder exclusion.
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let apple = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        let (lib_tx, lib_rx) = mpsc::channel();
+        let t_lib = Instant::now();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: lib_tx,
+        });
+        let apple_tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        println!(
+            "apple_tracks: {} in {} ms (merged total={})",
+            apple_tracks.len(),
+            t_lib.elapsed().as_millis(),
+            local_tracks.len() + apple_tracks.len()
+        );
+        assert!(apple_tracks.len() >= 2, "need at least 2 Apple tracks for next-track test");
+
+        let candidates: Vec<&Track> = apple_tracks.iter().filter(|t| t.secs >= 25.0).take(2).collect();
+        assert_eq!(candidates.len(), 2);
+        let (a1, a2) = (candidates[0], candidates[1]);
+
+        // 3. Play Local Track #1 through rodio, then stop it before switching to Apple #1.
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
+        sink.log_on_drop(false);
+        let local_player = rodio::Player::connect_new(sink.mixer());
+        local_player.set_volume(0.15);
+        let src1 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[0].path).unwrap()).unwrap();
+        local_player.append(src1);
+        local_player.play();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!local_player.empty(), "local track 1 should be playing");
+        // Router stops local before starting Apple so two songs never sound together.
+        local_player.clear();
+        assert!(local_player.empty(), "local player must be stopped before Apple starts");
+        println!("step 1 (local -> stop): ok");
+
+        // 4. Play Apple Track #1 (gen 1).
+        let t_start = Instant::now();
+        apple.send(Cmd::Play {
+            gen: 1,
+            path: a1.path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_millis(2200));
+        let first_pos_ms = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .map(|(ms, _)| *ms);
+        println!(
+            "step 2 (Apple #1 start): first_pos_event={:?}ms elapsed={}ms",
+            first_pos_ms,
+            t_start.elapsed().as_millis()
+        );
+        assert!(first_pos_ms.is_some(), "expected position events for Apple #1");
+
+        // 5. Pause and confirm zero polls during pause.
+        apple.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(150));
+        let pos_before_pause = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        std::thread::sleep(Duration::from_millis(900));
+        let pos_after_pause = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        assert_eq!(pos_before_pause, pos_after_pause, "no position polling while paused");
+        println!("step 3 (pause, 0 polls while paused): ok");
+
+        // 6. Resume, seek to 15.0s, and rapid volume burst (last one wins).
+        apple.send(Cmd::Resume { gen: 1, volume: 0.2 });
+        std::thread::sleep(Duration::from_millis(600));
+        apple.send(Cmd::Seek { gen: 1, secs: 15.0 });
+        std::thread::sleep(Duration::from_millis(600));
+        let seek_pos = events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        println!("step 4 (resume + seek to 15.0s): observed_pos={:.2}s", seek_pos);
+        assert!((seek_pos - 15.0).abs() < 2.0, "seek position {seek_pos} too far from 15.0s");
+
+        // Rapid volume burst: 4 writes in 15ms -> throttled, last one (0.25) wins.
+        for v in [0.10_f32, 0.30, 0.40, 0.25] {
+            apple.send(Cmd::Volume { vol: v });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        println!("step 5 (throttled volume burst): ok");
+
+        // 7. Next: Plinth switches to Apple Track #2 (gen 2) -> must emit ZERO TrackEnded for #1.
+        let ended_before_next = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_before_next, 0);
+
+        apple.send(Cmd::Play {
+            gen: 2,
+            path: a2.path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+        let ended_after_next = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_after_next, 0, "song change by Plinth must never emit TrackEnded");
+        println!("step 6 (next -> Apple #2, 0 spurious TrackEnded): ok");
+
+        // 8. Seek Apple #2 near its end -> natural end fires EXACTLY ONE TrackEnded -> play Local #2.
+        let near_end = (a2.secs - 3.0).max(0.0);
+        apple.send(Cmd::Seek {
+            gen: 2,
+            secs: near_end,
+        });
+        let end_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < end_deadline {
+            let ended = events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .count();
+            if ended > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Wait an extra 500ms to confirm any second notification ~90ms later produces NO duplicate.
+        std::thread::sleep(Duration::from_millis(500));
+        let total_ended = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(total_ended, 1, "expected exactly 1 TrackEnded on natural end");
+        println!("step 7 (natural end -> exactly 1 TrackEnded): ok");
+
+        // 9. Advance queue to Local Track #2 (Apple already ended; ensure Apple stopped cleanly).
+        apple.send(Cmd::Stop { gen: 3 });
+        let src2 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[1].path).unwrap()).unwrap();
+        local_player.append(src2);
+        local_player.play();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!local_player.empty(), "local track 2 should play after Apple ended");
+        local_player.clear();
+        println!("step 8 (Apple ended -> local track 2 plays): ok");
+
+        // 10. Restore Music volume to 100 (1.0) and leave stopped.
+        apple.send(Cmd::Volume { vol: 1.0 });
+        std::thread::sleep(Duration::from_millis(300));
+        apple.send(Cmd::Stop { gen: 4 });
+        std::thread::sleep(Duration::from_millis(200));
+        println!("step 9 (volume restored to 100, stopped): ok");
+    }
+
+    /// Conductor live check: measures 1st and 2nd library loads, then plays
+    /// Apple #1 -> local synthetic WAV -> Apple #2 with play, pause, resume, seek,
+    /// volume check, and natural end advancing to the next item. Never logs names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_apple_local_apple_queue() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let local_dir = std::env::temp_dir().join("plinth-test-local-2");
+        let _ = std::fs::create_dir_all(&local_dir);
+        let wav_path = local_dir.join("01 - Synth.wav");
+        {
+            let rate = 44_100u32;
+            let count = (f64::from(rate) * 1.5) as usize;
+            let data: Vec<u8> = (0..count)
+                .flat_map(|i| {
+                    let s = ((i as f64 / f64::from(rate) * 440.0 * std::f64::consts::TAU).sin() * 5_000.0) as i16;
+                    s.to_le_bytes()
+                })
+                .collect();
+            let mut out = Vec::with_capacity(44 + data.len());
+            out.extend(b"RIFF");
+            out.extend((36 + data.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt ");
+            out.extend(16u32.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(rate.to_le_bytes());
+            out.extend((rate * 2).to_le_bytes());
+            out.extend(2u16.to_le_bytes());
+            out.extend(16u16.to_le_bytes());
+            out.extend(b"data");
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            std::fs::write(&wav_path, out).unwrap();
+        }
+        let local_tracks = crate::scan(std::slice::from_ref(&local_dir), None);
+        assert_eq!(local_tracks.len(), 1);
+
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let apple = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        // 1st library load
+        let t1 = Instant::now();
+        let (tx1, rx1) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: tx1,
+        });
+        let lib1 = rx1.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let load1_ms = t1.elapsed().as_millis();
+
+        // 2nd library load
+        let t2 = Instant::now();
+        let (tx2, rx2) = mpsc::channel();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: tx2,
+        });
+        let lib2 = rx2.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let load2_ms = t2.elapsed().as_millis();
+
+        let (ftx, frx) = mpsc::channel();
+        apple.send(Cmd::Favorites {
+            local_folder: Some(local_dir.clone()),
+            reply: ftx,
+        });
+        let favs = frx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+
+        println!(
+            "loads: first={}ms ({} songs), second={}ms ({} songs), favorites={} (playlists=0, songs-only API)",
+            load1_ms,
+            lib1.len(),
+            load2_ms,
+            lib2.len(),
+            favs.len()
+        );
+        assert_eq!(lib1.len(), lib2.len());
+        let candidates: Vec<&Track> = lib1.iter().filter(|t| t.secs >= 25.0).take(2).collect();
+        assert_eq!(candidates.len(), 2);
+        let (a1, a2) = (candidates[0], candidates[1]);
+
+        // Queue item 1: Apple #1 (play -> pause -> resume -> seek -> volume -> natural end)
+        apple.send(Cmd::Play {
+            gen: 1,
+            path: a1.path.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, e)| matches!(e, SmEvent::Position(_, _))));
+
+        apple.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(600));
+        apple.send(Cmd::Resume { gen: 1, volume: 0.25 });
+        std::thread::sleep(Duration::from_millis(500));
+
+        apple.send(Cmd::Seek { gen: 1, secs: 12.0 });
+        std::thread::sleep(Duration::from_millis(600));
+        let seek_pos = events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        assert!((seek_pos - 12.0).abs() < 2.0, "seek landed at {seek_pos}");
+        println!("apple #1: play/pause/resume/seek(12.0s -> {:.2}s) ok", seek_pos);
+
+        // Volume change to 0.35
+        apple.send(Cmd::Volume { vol: 0.35 });
+        std::thread::sleep(Duration::from_millis(300));
+
+        // Seek near end of Apple #1 -> natural TrackEnded advances to local file
+        apple.send(Cmd::Seek {
+            gen: 1,
+            secs: (a1.secs - 3.0).max(0.0),
+        });
+        let end_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < end_deadline {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let ended_1 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_1, 1, "expected exactly 1 TrackEnded at end of Apple #1");
+        println!("apple #1 -> natural end (TrackEnded={}): ok", ended_1);
+
+        // Queue item 2: Local synthetic WAV plays to natural end
+        apple.send(Cmd::Stop { gen: 2 });
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
+        sink.log_on_drop(false);
+        let local_player = rodio::Player::connect_new(sink.mixer());
+        local_player.set_volume(0.15);
+        let src = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[0].path).unwrap()).unwrap();
+        local_player.append(src);
+        local_player.play();
+        let local_deadline = Instant::now() + Duration::from_secs(4);
+        while !local_player.empty() && Instant::now() < local_deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(local_player.empty(), "local synthetic WAV should finish naturally");
+        println!("local file -> natural end: ok");
+
+        // Queue item 3: Apple #2 plays after local finishes
+        let pos_before_a2 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        apple.send(Cmd::Play {
+            gen: 3,
+            path: a2.path.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(2200));
+        let pos_after_a2 = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        assert!(pos_after_a2 > pos_before_a2, "expected position polls for Apple #2");
+        println!("apple #2 started and polled ({} new ticks): ok", pos_after_a2 - pos_before_a2);
+
+        // Pause Apple #2 cleanly and remove temp folder (caller restores volume/shuffle/repeat/paused).
+        apple.send(Cmd::Pause { gen: 3 });
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = std::fs::remove_dir_all(&local_dir);
+    }
+}

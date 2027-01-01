@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { library, type Track } from "$lib/library.svelte";
+  import { updateLocalTrack, type Track } from "$lib/library.svelte";
+  import { isApplePath } from "$lib/apple.svelte";
   import { cleanTitle } from "$lib/tags";
   import Dialog from "$lib/Dialog.svelte";
 
@@ -24,18 +25,22 @@
   // what the online cache holds for this track; the "Save into file" button appears when it isn't empty
   let online = $state<{ art: boolean; lyrics: boolean } | null>(null);
   $effect(() => {
+    if (isApplePath(track.path)) {
+      online = null;
+      return;
+    }
     invoke<{ art: boolean; lyrics: boolean }>("cached_online", { path: track.path })
       .then((c) => (online = c.art || c.lyrics ? c : null))
       .catch(() => (online = null));
   });
 
   async function saveOnline() {
-    if (saving) return;
+    if (saving || isApplePath(track.path)) return;
     saving = true;
     error = null;
     try {
       const updated = await invoke<Track>("save_online_tags", { path: track.path });
-      library.tracks = library.tracks.map((t) => (t.path === updated.path ? updated : t));
+      updateLocalTrack(updated);
       onclose();
     } catch (e) {
       error = String(e);
@@ -58,6 +63,10 @@
 
   async function save() {
     if (saving) return;
+    if (isApplePath(track.path)) {
+      error = "Tags cannot be edited for Apple Music tracks.";
+      return;
+    }
     saving = true;
     error = null;
     try {
@@ -72,7 +81,7 @@
         disc: num(disc),
       });
       // in place, so the row updates now instead of on the watcher's rescan
-      library.tracks = library.tracks.map((t) => (t.path === updated.path ? updated : t));
+      updateLocalTrack(updated);
       onclose();
     } catch (e) {
       error = String(e);
