@@ -64,7 +64,7 @@
       },
       "radius": "soft",
       "density": "normal",
-      "font": "mono",
+      "font": "system",
       "description": "The default Plinth look: flat neutrals with blue only on active data.",
       "tags": [
         "cool"
