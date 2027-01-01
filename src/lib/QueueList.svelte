@@ -1,7 +1,6 @@
 <script lang="ts">
   import Shuffle from "@lucide/svelte/icons/shuffle";
   import Undo2 from "@lucide/svelte/icons/undo-2";
-  import Play from "@lucide/svelte/icons/play";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import X from "@lucide/svelte/icons/x";
   import {
@@ -19,25 +18,19 @@
     undoQueue,
     fmt,
   } from "$lib/player.svelte";
-  import { library } from "$lib/library.svelte";
-  import { add, addTracks } from "$lib/playlists.svelte";
+  import { artistOf, library } from "$lib/library.svelte";
+  import { add, addTracks, allPlaylists } from "$lib/playlists.svelte";
+  import { listName } from "$lib/queue";
+  import { go } from "$lib/nav.svelte";
   import { reorder } from "$lib/reorder";
+  import Cover from "$lib/Cover.svelte";
 
-  let {
-    mode = "popover",
-    autofocus = false,
-  }: {
-    mode?: "popover" | "panel";
-    autofocus?: boolean;
-  } = $props();
+  // both places that show the queue pass this; there is only the one form now
+  let {}: { mode?: "panel" } = $props();
 
   let byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
   const trackOf = (path: string) => byPath.get(path);
   const titleOf = (path: string) => trackOf(path)?.title ?? path.split(/[\\/]/).pop() ?? path;
-  const durOf = (path: string) => {
-    const s = trackOf(path)?.secs;
-    return s ? fmt(s) : "—";
-  };
 
   // what plays after the hand-made queue is empty
   let rest = $derived(player.context.slice(player.at + 1));
@@ -45,6 +38,7 @@
   const abs = (k: number) => player.at + 1 + k;
   // "play all" on a big library queues thousands; only the first ones matter here
   const SHOWN = 100;
+  let from = $derived(rest.length ? listName(player.context, trackOf, allPlaylists()) : null);
 
   function saveAsPlaylist() {
     const id = add();
@@ -52,20 +46,40 @@
   }
 </script>
 
-<div class="queue-list" class:panel={mode === "panel"}>
-  <header class="q-head">
-    {#if mode === "popover"}
-      <h2>Up next</h2>
-    {:else}
-      <span class="kicker">
-        {#if player.queue.length + rest.length}
-          Up next · <span class="mono">{player.queue.length + rest.length}</span>
-        {:else}
-          Up next
-        {/if}
-      </span>
-    {/if}
-    <div class="q-actions">
+{#snippet song(path: string)}
+  {@const t = trackOf(path)}
+  <span class="art"><Cover {path} iconSize={16} /></span>
+  <span class="names">
+    <span class="cell name">{titleOf(path)}</span>
+    {#if t}<span class="cell by">{artistOf(t)}</span>{/if}
+  </span>
+  <span class="dur">{t?.secs ? fmt(t.secs) : ""}</span>
+{/snippet}
+
+<!-- a second click of a double click must not play the row that moved up under the pointer -->
+{#snippet row(path: string, k: number, count: number, where: string, onplay: () => void, onmove: (f: number, t: number) => void, onremove: () => void)}
+  <li class="row-item" data-item={k}>
+    <button
+      type="button"
+      class="handle"
+      aria-label="Move {titleOf(path)} (Alt+Up/Down)"
+      use:reorder={{ index: k, count, onmove }}
+    >
+      <GripVertical size={14} />
+    </button>
+    <button type="button" class="track" onclick={(e) => e.detail < 2 && onplay()}>
+      {@render song(path)}
+    </button>
+    <button type="button" class="remove" aria-label="Remove {titleOf(path)} from {where}" onclick={onremove}>
+      <X size={14} />
+    </button>
+  </li>
+{/snippet}
+
+{#snippet head(title: string, actions: boolean)}
+  <div class="head-row">
+    <h3 class="cell" {title}>{title}</h3>
+    {#if actions}
       <button
         type="button"
         class="icon q-icon"
@@ -73,11 +87,8 @@
         aria-pressed={player.shuffle}
         aria-label="Shuffle"
         data-tip="Shuffle {player.shuffle ? 'on' : 'off'} (S)"
-        data-tip-below={mode === "panel" ? "" : undefined}
+        data-tip-end
         onclick={toggleShuffle}
-        {@attach (el: HTMLButtonElement) => {
-          if (autofocus) el.focus();
-        }}
       >
         <Shuffle size={16} />
       </button>
@@ -87,28 +98,28 @@
         aria-label="Undo last queue change"
         data-tip="Undo queue change"
         data-tip-end
-        data-tip-below={mode === "panel" ? "" : undefined}
         disabled={!player.canUndo}
         onclick={undoQueue}
       >
         <Undo2 size={16} />
       </button>
-    </div>
-  </header>
+    {/if}
+  </div>
+{/snippet}
 
+<div class="queue-list">
   <!-- opens scrolled to the current track: scroll up for history, down for what's next -->
   <div class="lists">
     {#if player.history.length}
-      <h3 class="with-action">
-        <span>Recently played</span>
+      <div class="head-row">
+        <h3>Recently played</h3>
         <button type="button" class="link" onclick={clearHistory}>Clear</button>
-      </h3>
+      </div>
       <ol>
         {#each player.history as path, k (k)}
-          <li class="row-item">
-            <button type="button" class="track past" onclick={() => replay(path)}>
-              <span class="cell">{titleOf(path)}</span>
-              <span class="dur">{durOf(path)}</span>
+          <li class="row-item past">
+            <button type="button" class="track" onclick={(e) => e.detail < 2 && replay(path)}>
+              {@render song(path)}
             </button>
           </li>
         {/each}
@@ -116,93 +127,51 @@
     {/if}
 
     {#if player.track}
-      <h3>Now playing</h3>
-      <p
-        class="current"
-        aria-current="true"
+      <div
+        class="head-row"
         {@attach (el: HTMLElement) => {
           // put the "Now playing" heading at the top of the scroll box
           const box = el.parentElement;
-          const prev = el.previousElementSibling;
-          if (box && prev) {
-            box.scrollTop = prev.getBoundingClientRect().top - box.getBoundingClientRect().top;
-          }
+          if (box) box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top;
         }}
       >
-        <span class="mark"><Play size={13} fill="currentColor" /></span>
-        <span class="cell current-title">{titleOf(player.track)}</span>
-        <span class="dur">{durOf(player.track)}</span>
+        <h3>Now playing</h3>
+      </div>
+      <p class="row-item current" aria-current="true">
+        <span class="track">{@render song(player.track)}</span>
       </p>
     {/if}
 
     {#if player.queue.length}
-      <h3>Next in queue</h3>
+      {@render head("Next in queue", !rest.length)}
       <!-- keyed by index: the same song can be queued twice -->
       <ol>
         {#each player.queue.slice(0, SHOWN) as path, k (k)}
-          <li class="row-item" data-item={k}>
-            <button
-              type="button"
-              class="handle"
-              aria-label="Move {titleOf(path)} (Alt+Up/Down)"
-              use:reorder={{ index: k, count: player.queue.length, onmove: moveInQueue }}
-            >
-              <GripVertical size={15} />
-            </button>
-            <button type="button" class="track" onclick={() => playQueued(k)}>
-              <span class="cell">{titleOf(path)}</span>
-              <span class="dur">{durOf(path)}</span>
-            </button>
-            <button
-              type="button"
-              class="remove"
-              aria-label="Remove {titleOf(path)} from queue"
-              onclick={() => removeFromQueue(k)}
-            >
-              <X size={14} />
-            </button>
-          </li>
+          {@render row(path, k, player.queue.length, "queue", () => playQueued(k), moveInQueue, () => removeFromQueue(k))}
         {/each}
       </ol>
       {#if player.queue.length > SHOWN}<p class="empty">+{player.queue.length - SHOWN} more</p>{/if}
     {/if}
 
     {#if rest.length}
-      <h3>Next from list</h3>
+      {@render head(from ? `Up next from ${from}` : "Up next", true)}
       <ol>
         {#each rest.slice(0, SHOWN) as path, k (k)}
-          <li class="row-item" data-item={k}>
-            <button
-              type="button"
-              class="handle"
-              aria-label="Move {titleOf(path)} (Alt+Up/Down)"
-              use:reorder={{ index: k, count: rest.length, onmove: (f, t) => moveInContext(abs(f), abs(t)) }}
-            >
-              <GripVertical size={15} />
-            </button>
-            <button type="button" class="track" onclick={() => playAt(abs(k))}>
-              <span class="cell">{titleOf(path)}</span>
-              <span class="dur">{durOf(path)}</span>
-            </button>
-            <button
-              type="button"
-              class="remove"
-              aria-label="Remove {titleOf(path)} from up next"
-              onclick={() => removeFromContext(abs(k))}
-            >
-              <X size={14} />
-            </button>
-          </li>
+          {@render row(path, k, rest.length, "up next", () => playAt(abs(k)), (f, t) => moveInContext(abs(f), abs(t)), () =>
+            removeFromContext(abs(k)),
+          )}
         {/each}
       </ol>
       {#if rest.length > SHOWN}<p class="empty">+{rest.length - SHOWN} more</p>{/if}
     {/if}
 
     {#if !player.queue.length && !rest.length}
+      {@render head("Up next", true)}
       <p class="empty">
         Nothing up next.
-        <span class="hint">Play a song from a list to fill the queue, or right-click a track → Add to queue.</span>
+        <span class="hint">Play a song from a list, or right-click a song and choose Add to queue.</span>
       </p>
+      <button type="button" class="btn browse" onclick={() => go("albums")}>Browse albums</button>
     {/if}
   </div>
 
@@ -226,198 +195,185 @@
     min-height: 0;
     height: 100%;
   }
-  .q-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 12px 12px 8px 18px;
-    flex: none;
-  }
-  .panel .q-head {
-    padding: 0 0 12px;
-    border-bottom: 1px solid var(--rule);
-  }
-  h2 {
-    flex: 1;
-    font-size: 15px;
-    font-weight: 600;
-  }
-  .kicker {
-    font-family: var(--font-num);
-    font-size: 11px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--faint);
-  }
-  .mono {
-    font-family: var(--font-num);
-  }
-  .q-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .q-icon {
-    width: 30px;
-    height: 30px;
-  }
   .lists {
     flex: 1;
     min-height: 0;
-    padding: 0 8px 8px;
+    padding: 0 0 12px;
     overflow: auto;
   }
-  .panel .lists {
-    padding: 4px 0 12px;
-  }
-  .with-action {
+  .head-row {
     display: flex;
-    justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    margin-top: 8px;
+    padding-left: 4px;
   }
   h3 {
-    margin: 14px 10px 4px;
+    flex: 1;
+    min-width: 0;
     font-size: var(--fs-small);
-    font-weight: 500;
-    color: var(--faint);
+    font-weight: 600;
+    color: var(--muted);
   }
-  .panel h3 {
-    margin: 16px 4px 6px;
+  .q-icon {
+    width: 32px;
+    height: 32px;
   }
   ol {
     list-style: none;
     margin: 0;
     padding: 0;
   }
-  .row-item,
-  .current {
-    margin: 0;
+  .row-item {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
-    min-height: var(--row-h);
+    height: 48px;
+    margin: 0;
     border-radius: var(--radius-row);
   }
-  .row-item:hover {
-    background: var(--surface);
+  .row-item:not(.current):hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
   }
-  .queue-list:not(.panel) .row-item:hover {
-    background: var(--raised);
-  }
+  /* a plate and a border, so the playing row reads apart from hover without colour */
   .current {
-    padding-right: 10px;
     background: var(--accent-tint);
-    font-weight: 500;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
   }
-  .current-title {
-    flex: 1;
-    min-width: 0;
+  .current .name {
     color: var(--accent);
+    font-weight: 600;
   }
-  .mark {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 28px;
-    color: var(--accent);
+  /* the handle's room is kept on every row, so covers line up */
+  .current,
+  .past {
+    padding-left: 18px;
   }
   .handle {
     all: unset;
     display: grid;
     place-items: center;
     flex: none;
-    width: 28px;
-    height: 28px;
+    width: 18px;
+    height: 32px;
     cursor: grab;
-    color: var(--faint);
+    color: var(--muted);
     /* keep pointer drags from scrolling the list */
     touch-action: none;
     user-select: none;
     border-radius: var(--radius-small);
-  }
-  .handle:hover {
-    color: var(--text);
-  }
-  .handle:focus-visible {
-    outline: 2px solid var(--accent);
+    opacity: 0;
+    transition: opacity 120ms ease-out;
   }
   .track {
     all: unset;
+    box-sizing: border-box;
     flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 10px;
-    padding: 6px 6px;
+    height: 100%;
+    padding: 0 8px 0 4px;
     border-radius: var(--radius-row);
-    cursor: pointer;
     color: var(--text);
   }
-  .track.past {
-    padding-left: 32px;
-    color: var(--faint);
+  button.track {
+    cursor: pointer;
   }
-  .track:focus-visible {
+  .handle:focus-visible,
+  .track:focus-visible,
+  .remove:focus-visible {
     outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .art {
+    flex: none;
+    width: 36px;
+  }
+  .names {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.35;
+  }
+  .by {
+    font-size: var(--fs-small);
+    color: var(--muted);
+  }
+  .past .names {
+    opacity: 0.75;
   }
   .dur {
     flex: none;
-    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
     font-size: var(--fs-small);
-    color: var(--faint);
+    color: var(--muted);
   }
+  /* over the time, so the row needs no empty column for it */
   .remove {
     all: unset;
+    position: absolute;
+    right: 2px;
     display: grid;
     place-items: center;
-    flex: none;
-    width: 26px;
-    height: 26px;
-    margin-right: 4px;
-    border-radius: var(--radius-small);
-    color: var(--faint);
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-control);
+    color: var(--muted);
     cursor: pointer;
     opacity: 0;
-    transition: opacity 120ms ease;
-  }
-  .row-item:hover .remove,
-  .row-item:focus-within .remove,
-  .remove:focus-visible {
-    opacity: 1;
+    transition: opacity 120ms ease-out;
   }
   .remove:hover {
     color: var(--text);
     background: var(--raised);
   }
-  .remove:focus-visible {
-    outline: 2px solid var(--accent);
+  .remove:active {
+    transform: scale(0.97);
+  }
+  .row-item:hover :is(.handle, .remove),
+  .row-item:focus-within :is(.handle, .remove) {
+    opacity: 1;
+  }
+  .row-item:not(.past, .current):is(:hover, :focus-within) .dur {
+    opacity: 0;
+  }
+  @media (hover: none) {
+    .handle,
+    .remove {
+      opacity: 1;
+    }
+    .remove {
+      position: static;
+      flex: none;
+    }
+    .row-item .dur {
+      opacity: 1 !important;
+    }
   }
   .empty {
-    padding: 10px 10px;
+    padding: 8px 4px;
     color: var(--muted);
-  }
-  .panel .empty {
-    padding: 12px 4px;
   }
   /* the second line only explains how the queue fills, so it sits back from "Nothing up next." */
   .hint {
     display: block;
     margin-top: 4px;
-    color: var(--faint);
     font-size: var(--fs-small);
+  }
+  .browse {
+    margin: 4px;
   }
   .q-foot {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 10px 18px;
+    padding: 10px 0 14px;
     border-top: 1px solid var(--rule);
     flex: none;
-  }
-  .panel .q-foot {
-    padding: 10px 0 14px;
   }
   .link {
     all: unset;
@@ -438,6 +394,7 @@
     cursor: default;
   }
   @media (prefers-reduced-motion: reduce) {
+    .handle,
     .remove {
       transition: none;
     }

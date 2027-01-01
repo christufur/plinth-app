@@ -1,7 +1,7 @@
 <script module lang="ts">
   import { albumKey, artistOf, group, library, type Track } from "$lib/library.svelte";
   import { buildAlbums, type AlbumItem } from "$lib/albums";
-  import { entry, rank, type Entry } from "$lib/find";
+  import { entry, marks, rank, type Entry } from "$lib/find";
   import { pathInSource, type Source } from "$lib/source";
 
   export const quick = $state({ open: false });
@@ -257,8 +257,9 @@
     }
   }
 
-  const detail = (row: Row) => {
-    if (row.kind === "song") return [artistOf(row.track), row.track.album].filter(Boolean).join(" · ");
+  const detail = (row: Row, best: boolean) => {
+    if (row.kind === "song") return [best ? "Song" : "", artistOf(row.track), row.track.album].filter(Boolean).join(" · ");
+    if (row.kind === "command") return best ? "Command" : "";
     if (row.kind === "album") return `Album · ${row.album.artist}`;
     if (row.kind === "artist") return `Artist · ${row.tracks.length} ${row.tracks.length === 1 ? "song" : "songs"}`;
     if (row.kind === "playlist") return row.list.rules ? "Smart playlist" : "Playlist";
@@ -275,6 +276,10 @@
             ? row.list.name
             : row.command.label;
 </script>
+
+{#snippet matched(text: string)}
+  {#each marks(text, query) as part, k (k)}{#if part.hit}<b>{part.text}</b>{:else}{part.text}{/if}{/each}
+{/snippet}
 
 <Dialog label="qs-title" width="40rem" onclose={() => (quick.open = false)}>
   <div class="qs">
@@ -308,11 +313,14 @@
           <div class="group" id="qs-group-{g}" role="presentation">{name}</div>
           {#each list as row, j (row.id)}
             {@const i = before + j}
+            {@const best = name === "Best match"}
+            {@const size = best ? 22 : 16}
             <!-- the keys are handled by the field, which keeps the focus -->
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div
               class="row-q"
               class:on={i === current}
+              class:best
               id="qs-{i}"
               role="option"
               tabindex="-1"
@@ -321,16 +329,16 @@
               onpointermove={() => (active = i)}
               onclick={(e) => (e.shiftKey ? enqueue(row) : open(row))}
             >
-              <span class="art">
-                {#if row.kind === "song"}<Cover path={row.track.path} iconSize={16} />
-                {:else if row.kind === "album"}<Cover path={row.album.coverPath} iconSize={16} />
-                {:else if row.kind === "artist"}<MicVocal size={16} aria-hidden="true" />
-                {:else if row.kind === "playlist"}<ListMusic size={16} aria-hidden="true" />
-                {:else}<ChevronRight size={16} aria-hidden="true" />{/if}
+              <span class="art" class:round={row.kind === "artist"}>
+                {#if row.kind === "song"}<Cover path={row.track.path} iconSize={size} />
+                {:else if row.kind === "album"}<Cover path={row.album.coverPath} iconSize={size} />
+                {:else if row.kind === "artist"}<MicVocal {size} aria-hidden="true" />
+                {:else if row.kind === "playlist"}<ListMusic {size} aria-hidden="true" />
+                {:else}<ChevronRight {size} aria-hidden="true" />{/if}
               </span>
               <span class="text">
-                <span class="cell title">{label(row)}</span>
-                {#if detail(row)}<span class="cell sub">{detail(row)}</span>{/if}
+                <span class="cell title">{@render matched(label(row))}</span>
+                {#if detail(row, best)}<span class="cell sub">{@render matched(detail(row, best))}</span>{/if}
               </span>
               {#if row.kind === "command" && row.command.key}<kbd>{row.command.key}</kbd>{/if}
             </div>
@@ -401,37 +409,67 @@
     padding: 4px 8px 8px;
   }
   .group {
-    padding: 8px 8px 4px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--faint);
+    padding: 12px 8px 4px;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-size: 13px;
+    font-weight: var(--display-weight);
+    letter-spacing: var(--display-tracking);
+    color: var(--muted);
   }
   .row-q {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 4px 8px;
-    min-height: 40px;
+    min-height: 48px;
     box-sizing: border-box;
     border-radius: var(--radius-row);
     cursor: pointer;
     scroll-margin-block: 4px;
   }
+  .row-q.best {
+    gap: 12px;
+    min-height: 68px;
+  }
+  /* filled, so it reads in every theme; the ground colour on the accent keeps the text contrast */
   .row-q.on {
-    background: var(--raised);
+    background: var(--accent);
+  }
+  .row-q.on :is(.title, .sub, .art, kbd) {
+    color: var(--ground);
+  }
+  .row-q.on kbd {
+    background: none;
   }
   .art {
     display: grid;
     place-items: center;
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
     color: var(--muted);
   }
   .art :global(.cover) {
-    width: 32px;
+    width: 40px;
+  }
+  .best .art,
+  .best .art :global(.cover) {
+    width: 56px;
+  }
+  .best .art {
+    height: 56px;
+  }
+  .art.round {
+    border-radius: 50%;
+    background: var(--raised);
+    color: var(--muted);
+  }
+  .row-q.on .art.round {
+    background: none;
+  }
+  b {
+    font-weight: 600;
   }
   .text {
     display: flex;
@@ -442,6 +480,12 @@
   }
   .title {
     color: var(--text);
+  }
+  .best .title {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-size: 16px;
+    letter-spacing: var(--display-tracking);
   }
   .sub {
     font-size: var(--fs-small);

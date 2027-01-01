@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { entry, norm, rank } from "./find";
+import { entry, norm, rank, marks } from "./find";
 
 const names = (hits: { item: string }[]) => hits.map((h) => h.item);
 const list = (...titles: string[]) => titles.map((t) => entry(t, t));
@@ -60,4 +60,12 @@ describe("rank", () => {
     console.log(`worst key press over 50k: ${worst.toFixed(1)} ms`);
     expect(worst).toBeLessThan(30);
   });
+});
+
+test("marks flags the matched letters, past accents", () => {
+  const show = (t: string, q: string) => marks(t, q).map((p) => (p.hit ? `[${p.text}]` : p.text)).join("");
+  expect(show("Café Midnight", "cafe mid")).toBe("[Café] [Mid]night");
+  expect(show("Midnight", "night")).toBe("Mid[night]");
+  expect(show("静かな雨音", "雨")).toBe("静かな[雨]音");
+  expect(show("Nothing", "zz")).toBe("Nothing");
 });

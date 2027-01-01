@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp } from "./queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp, listName } from "./queue";
 
 test("moveItem keeps the playing track current", () => {
   // "c" playing, at = 2
@@ -151,4 +151,14 @@ describe("findAhead: a song that began just before the lists changed", () => {
     expect(findAhead(lists, "gone", "queue")).toBe(null);
     expect(findAhead(lists, "a", "wrap")).toBe(null);
   });
+});
+
+test("listName: playlist, album, artist, then nothing", () => {
+  const t = (path: string, album: string, artist: string) => ({ path, album, artist, album_artist: null });
+  const all = new Map([t("a", "One", "X"), t("b", "One", "X"), t("c", "Two", "X"), t("d", "One", "Y")].map((x) => [x.path, x]));
+  const of = (p: string) => all.get(p);
+  expect(listName(["b", "a"], of, [{ name: "Mix", tracks: ["a", "b"] }])).toBe("Mix");
+  expect(listName(["a", "b"], of, [])).toBe("One");
+  expect(listName(["a", "c"], of, [])).toBe("X");
+  expect(listName(["a", "d"], of, [])).toBeNull();
 });

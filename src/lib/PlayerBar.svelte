@@ -2,7 +2,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import AlertCircle from "@lucide/svelte/icons/alert-circle";
   import Heart from "@lucide/svelte/icons/heart";
-  import ImageIcon from "@lucide/svelte/icons/image";
+  import Music from "@lucide/svelte/icons/music";
   import ListMusic from "@lucide/svelte/icons/list-music";
   import MessageSquareText from "@lucide/svelte/icons/message-square-text";
   import Speaker from "@lucide/svelte/icons/speaker";
@@ -26,7 +26,7 @@
   let { onopen, onnowplaying }: { onopen: (t: Track, kind: "albums" | "artists") => void; onnowplaying: () => void } = $props();
 
   let current = $derived(library.tracks.find((t) => t.path === player.track));
-  let title = $derived(current?.title ?? (player.track ? "—" : "Not playing"));
+  let title = $derived(current?.title ?? (player.track ? (player.track.split(/[\\/]/).pop() ?? "") : "Not playing"));
   let fav = $derived(isFavorite(player.track));
 
   const togglePanel = (p: Panel) => setPanel(shell.panel === p ? null : p);
@@ -83,14 +83,14 @@
       disabled={!player.track}
       onclick={onnowplaying}
     >
-      {#if shown}<img src={shown} alt="" />{:else}<ImageIcon size={20} strokeWidth={1.5} />{/if}
+      {#if shown}<img src={shown} alt="" />{:else}<Music size={20} strokeWidth={1.5} />{/if}
     </button>
     <div class="meta">
       <button
         type="button"
         class="title"
         class:idle={!player.track}
-        title={current ? title : undefined}
+        title={player.track ? title : undefined}
         disabled={!current?.album}
         onclick={() => current && onopen(current, "albums")}
       >
@@ -111,24 +111,31 @@
         </div>
       {:else if player.track}
         <div class="sub">
-          <button type="button" class="sub-link" disabled={!current} onclick={() => current && onopen(current, "artists")}>
+          <button
+            type="button"
+            class="sub-link"
+            title={current?.artist ?? undefined}
+            disabled={!current}
+            onclick={() => current && onopen(current, "artists")}
+          >
             {current?.artist ?? "No artist"}
           </button>
         </div>
       {/if}
     </div>
-    <button
-      type="button"
-      class="icon bar-icon"
-      class:on={fav}
-      aria-pressed={fav}
-      aria-label={fav ? "Remove from favorites" : "Add to favorites"}
-      data-tip={fav ? "Remove from favorites" : "Add to favorites"}
-      disabled={!player.track}
-      onclick={() => player.track && toggleFavorite(player.track)}
-    >
-      <Heart size={17} fill={fav ? "currentColor" : "none"} />
-    </button>
+    {#if player.track}
+      <button
+        type="button"
+        class="icon bar-icon heart"
+        class:on={fav}
+        aria-pressed={fav}
+        aria-label={fav ? "Remove from favorites" : "Add to favorites"}
+        data-tip={fav ? "Remove from favorites" : "Add to favorites"}
+        onclick={() => player.track && toggleFavorite(player.track)}
+      >
+        <Heart size={17} fill={fav ? "currentColor" : "none"} />
+      </button>
+    {/if}
   </div>
 
   <div class="center">
@@ -146,7 +153,7 @@
         onclick={sleepMenu}
       >
         <Timer size={15} aria-hidden="true" />
-        <span class="num">{fmt(sleep.left)}</span>
+        <span>{fmt(sleep.left)}</span>
       </button>
     {/if}
     <button
@@ -208,15 +215,15 @@
   .now {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
     min-width: 0;
   }
   .cover {
     padding: 0;
     border: 1px solid var(--rule);
     cursor: pointer;
-    width: 54px;
-    height: 54px;
+    width: 64px;
+    height: 64px;
     flex: none;
     display: grid;
     place-items: center;
@@ -249,7 +256,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     cursor: pointer;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
     line-height: 1.35;
     color: var(--text);
@@ -335,17 +342,17 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0;
+    gap: 5px;
     width: 100%;
     min-width: 0;
   }
-  .center :global(.controls .play) {
-    width: 36px;
-    height: 36px;
+  /* the heart belongs to the title, not to the middle of the bar */
+  .heart {
+    margin-left: -8px;
   }
-  .center :global(.controls .icon) {
-    width: 34px;
-    height: 34px;
+  .player-bar .bar-icon:active:not(:disabled),
+  .cover:active:not(:disabled) {
+    transform: scale(0.97);
   }
   .side {
     display: flex;
@@ -363,11 +370,35 @@
     border-radius: var(--radius-control);
     background: none;
     font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
     color: var(--accent);
     cursor: pointer;
   }
   .sleep:hover {
     background: var(--raised);
+  }
+  @media (max-height: 599px), (max-width: 900px) {
+    .cover {
+      width: 54px;
+      height: 54px;
+    }
+    .title {
+      font-size: 13.5px;
+    }
+    .center {
+      gap: 0;
+    }
+    .center :global(.controls .play) {
+      width: 34px;
+      height: 34px;
+    }
+    .center :global(.controls .icon) {
+      width: 30px;
+      height: 30px;
+    }
+    .center :global(.progress .rail) {
+      height: 20px;
+    }
   }
   /* narrow windows: the volume line goes first (VolumeControl), then sizes; no control is dropped */
   @media (max-width: 900px) {
@@ -392,10 +423,6 @@
     }
     .center :global(.controls) {
       gap: 0;
-    }
-    .center :global(.controls .icon) {
-      width: 30px;
-      height: 30px;
     }
     .center :global(.progress) {
       gap: 6px;

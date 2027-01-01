@@ -8,7 +8,7 @@
   import Repeat1 from "@lucide/svelte/icons/repeat-1";
   import { player, toggle, next, prev, canPrev, canNext, toggleShuffle, cycleRepeat } from "$lib/player.svelte";
 
-  // compact: slightly larger play circle on the Now Playing bar; default fits the 76px player bar
+  // compact: the Now Playing bar's form; the player bar sizes the buttons itself
   let { compact = false }: { compact?: boolean } = $props();
 </script>
 
@@ -82,8 +82,8 @@
     gap: 6px;
   }
   .controls .icon {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
   }
   .controls .end {
     position: relative;
@@ -91,9 +91,10 @@
   .controls .end.on::after {
     content: "";
     position: absolute;
-    bottom: 2px;
-    width: 4px;
-    height: 4px;
+    bottom: 1px;
+    left: calc(50% - 1.5px);
+    width: 3px;
+    height: 3px;
     border-radius: 50%;
     /* on means more than colour, so it reads without colour too */
     background: currentColor;
@@ -102,8 +103,8 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 34px;
-    height: 34px;
+    width: 38px;
+    height: 38px;
     margin: 0 2px;
     padding: 0;
     border: none;
@@ -113,10 +114,6 @@
     cursor: pointer;
     transition: transform 140ms ease, opacity 140ms ease;
   }
-  .controls.compact .play {
-    width: 38px;
-    height: 38px;
-  }
   .play :global(.play-glyph) {
     /* optical nudge for the right-pointing triangle */
     transform: translateX(1px);
@@ -124,8 +121,14 @@
   .play:hover:not(:disabled) {
     transform: scale(1.05);
   }
+  .play:active:not(:disabled),
+  .controls .icon:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  /* with no song the circle sits back instead of being the brightest thing on the bar */
   .play:disabled {
-    opacity: 0.35;
+    background: var(--raised);
+    color: var(--faint);
     cursor: default;
   }
   @media (max-width: 780px) {

@@ -4,6 +4,10 @@
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Disc3 from "@lucide/svelte/icons/disc-3";
+  import Check from "@lucide/svelte/icons/check";
+  import ChevronDown from "@lucide/svelte/icons/chevron-down";
+  import { Menu } from "@tauri-apps/api/menu";
+  import { edges } from "$lib/shelf";
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import Search from "@lucide/svelte/icons/search";
   import type { Track } from "$lib/library.svelte";
@@ -31,7 +35,15 @@
 
   let showWait = $state(false);
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
-  let searchEl = $state<HTMLInputElement | null>(null);
+
+  let countryName = $derived(COUNTRIES.find((c) => c.code === discover.country)?.name ?? discover.country.toUpperCase());
+  // a native menu, as everywhere else in the app
+  async function countryMenu() {
+    const menu = await Menu.new({
+      items: COUNTRIES.map((c) => ({ text: c.name, checked: discover.country === c.code, action: () => setCountry(c.code) })),
+    });
+    await menu.popup();
+  }
 
   let index = $derived(indexLibrary(tracks));
   let grouped = $derived(groupResults(discover.results));
@@ -55,7 +67,6 @@
 
   onMount(() => {
     void loadCharts();
-    searchEl?.focus();
   });
 
   function scrollShelf(el: HTMLElement, dir: number) {
@@ -157,7 +168,7 @@
         </button>
       </div>
     </div>
-    <div class="rail" role="list" aria-label={title}>
+    <div class="rail" role="list" aria-label={title} {@attach edges}>
       {#each items as item (item.kind + item.id)}
         {@const inLibrary = !!matchLibrary(item, index)}
         <div class="tile" role="listitem">
@@ -172,7 +183,7 @@
             <span class="album-title">{item.title}</span>
             <span class="album-meta">{item.artist || (item.kind === "playlist" ? "Playlist" : "")}</span>
             {#if inLibrary}
-              <span class="in-lib">In your library</span>
+              <span class="in-lib"><Check size={12} aria-hidden="true" /> In your library</span>
             {/if}
           </button>
         </div>
@@ -201,7 +212,7 @@
             <span class="song-artist">{item.artist}{item.album ? ` · ${item.album}` : ""}</span>
           </button>
           {#if inLibrary}
-            <span class="in-lib row-badge">In your library</span>
+            <span class="in-lib row-badge"><Check size={12} aria-hidden="true" /> In your library</span>
           {:else}
             <span class="row-ext" aria-hidden="true">
               <ExternalLink size={14} />
@@ -219,27 +230,15 @@
     <h1 class="page-title">Discover</h1>
     <p class="page-sub">Songs you add in Apple Music appear in Plinth.</p>
   </div>
-  <label class="country">
-    <span>Country</span>
-    <select
-      value={discover.country}
-      aria-label="Country"
-      onchange={(e) => setCountry((e.currentTarget as HTMLSelectElement).value)}
-    >
-      {#each COUNTRIES as c (c.code)}
-        <option value={c.code}>{c.name}</option>
-      {/each}
-      {#if !COUNTRIES.some((c) => c.code === discover.country)}
-        <option value={discover.country}>{discover.country.toUpperCase()}</option>
-      {/if}
-    </select>
-  </label>
+  <button type="button" class="btn country" aria-haspopup="menu" aria-label="Country: {countryName}" onclick={countryMenu}>
+    {countryName}
+    <ChevronDown size={15} aria-hidden="true" />
+  </button>
 </div>
 
 <label class="search">
   <Search size={16} aria-hidden="true" />
   <input
-    bind:this={searchEl}
     type="search"
     placeholder="Search the catalogue"
     aria-label="Search the catalogue"
@@ -324,20 +323,8 @@
     font-size: 12.5px;
     color: var(--muted);
   }
-  .country {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--fs-small);
-    color: var(--muted);
-  }
-  .country select {
-    height: 32px;
-    padding: 0 8px;
-    border: 1px solid var(--control);
-    border-radius: var(--radius-control);
-    background: var(--surface);
-    color: var(--text);
+  .country:active {
+    transform: scale(0.97);
   }
   .search {
     display: flex;
@@ -398,8 +385,8 @@
     font-family: var(--font-display);
     font-optical-sizing: auto;
     font-size: 18px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
+    font-weight: var(--display-weight);
+    letter-spacing: var(--display-tracking);
     color: var(--text);
   }
   .shelf-nav {
@@ -508,8 +495,11 @@
   .album-title,
   .song-title {
     margin-top: 9px;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: var(--display-weight);
+    letter-spacing: var(--display-tracking);
     line-height: 1.3;
     color: var(--text);
     overflow: hidden;
@@ -530,13 +520,43 @@
     white-space: nowrap;
   }
   .in-lib {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     margin-top: 3px;
     font-size: 11.5px;
-    font-weight: 500;
-    color: var(--accent);
+    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .rail {
+    mask-image: linear-gradient(to right, transparent, black var(--fade-l, 0px), black calc(100% - var(--fade-r, 0px)), transparent);
+  }
+  .shelf-nav {
+    opacity: 0;
+    transition: opacity 140ms ease-out;
+  }
+  .shelf:hover .shelf-nav,
+  .shelf:focus-within .shelf-nav {
+    opacity: 1;
+  }
+  .shelf-nav .icon {
+    width: 32px;
+    height: 32px;
+  }
+  .shelf-nav .icon:active {
+    transform: scale(0.97);
+  }
+  @media (hover: none) {
+    .shelf-nav {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .shelf-nav {
+      transition: none;
+    }
   }
   .songs {
     margin: 13px 0 0;
@@ -566,7 +586,7 @@
   .rank {
     flex: none;
     width: 1.8em;
-    font-family: var(--font-num);
+    font-variant-numeric: tabular-nums;
     font-size: 12.5px;
     color: var(--muted);
     text-align: right;

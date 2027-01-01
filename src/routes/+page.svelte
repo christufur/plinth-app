@@ -49,7 +49,7 @@
   import ArtistsView from "$lib/ArtistsView.svelte";
   import GenreTile from "$lib/GenreTile.svelte";
   import MosaicCover from "$lib/MosaicCover.svelte";
-  import { genreCoverPaths, mosaicPaths } from "$lib/mosaic";
+  import { genreCoverPaths, mosaicPaths, artistCoverPath } from "$lib/mosaic";
   import Download from "$lib/Download.svelte";
   import DownloadStatus from "$lib/DownloadStatus.svelte";
   import PlayerBar from "$lib/PlayerBar.svelte";
@@ -199,7 +199,7 @@
         if (a) items.push({ key, pin, kind: pin.kind, label: a.title, cover: a.coverPath, paths: paths(a.tracks) });
       } else if (pin.kind === "artist") {
         const ts = byArtist.get(pin.id);
-        if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
+        if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, cover: artistCoverPath(ts) ?? undefined, paths: paths(ts) });
       } else if (pin.kind === "genre") {
         const ts = byGenre.get(pin.id);
         if (ts) items.push({ key, pin, kind: pin.kind, label: genreName(ts), paths: paths(ts) });
@@ -513,6 +513,8 @@
           onplayalbum={(a) => playAll(a.tracks)}
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
           onopenrecents={() => go("recents")}
+          onopenadded={() => go("added")}
+          onopenalbums={() => go("albums")}
           mixedSources={mixed}
         />
       {:else if view === "favorites"}

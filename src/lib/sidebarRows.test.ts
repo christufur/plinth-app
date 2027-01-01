@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { LIBRARY_ROWS, mergeRows, moveRow, shownRows } from "./sidebarRows";
+import { LIBRARY_ROWS, mergeRows, moveRow, shownRows, sidebarWidth } from "./sidebarRows";
 
 const all = [...LIBRARY_ROWS];
 
@@ -29,4 +29,8 @@ describe("sidebar rows", () => {
     expect(shownRows(moveRow(r, 5, 0))[0]).toBe("playlists");
     expect(moveRow(r, 0, -1)).toBe(r);
   });
+});
+
+test("sidebar width is held between 200 and 320", () => {
+  expect([sidebarWidth(100), sidebarWidth("280"), sidebarWidth(900), sidebarWidth(null), sidebarWidth("x")]).toEqual([200, 280, 320, 236, 236]);
 });

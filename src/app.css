@@ -158,11 +158,17 @@
   --panel-w: 340px;
   --top-h: 48px;
   /* player bar: fixed so it can't jump, and the page leaves room for it */
-  --bar-h: 76px;
+  --bar-h: 88px;
   --pad: 30px;
   --fs-title: 30px;
   --fs-small: 12px;
   --ambient-blur: 70px;
+}
+/* a short or narrow window keeps the compact bar */
+@media (max-width: 900px), (max-height: 599px) {
+  :root {
+    --bar-h: 76px;
+  }
 }
 body {
   margin: 0;

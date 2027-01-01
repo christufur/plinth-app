@@ -59,7 +59,6 @@
     min-width: 0;
   }
   .pct {
-    font-family: var(--font-num);
     font-variant-numeric: tabular-nums;
   }
   .status.error {

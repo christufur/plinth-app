@@ -58,3 +58,36 @@ export function rank<T>(entries: readonly Entry<T>[], query: string, limit: numb
   }
   return top;
 }
+
+const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f'’]/g, "").toLowerCase();
+
+// `text` cut into parts, with the ones the query matched flagged, so they can be set bolder
+export function marks(text: string, query: string): { text: string; hit: boolean }[] {
+  let folded = "";
+  // for each folded unit, the place in `text` it came from
+  const from: number[] = [];
+  let i = 0;
+  for (const ch of text) {
+    for (const f of fold(ch)) {
+      folded += f;
+      for (let k = 0; k < f.length; k++) from.push(i);
+    }
+    i += ch.length;
+  }
+  const hit = new Array<boolean>(text.length).fill(false);
+  for (const w of norm(query).normalize("NFD").split(" ")) {
+    if (!w) continue;
+    // a word start reads best; else the first place anywhere
+    let at = folded.startsWith(w) ? 0 : folded.indexOf(` ${w}`) + 1 || folded.indexOf(w);
+    if (at < 0) continue;
+    const end = from[at + w.length] ?? text.length;
+    hit.fill(true, from[at], end);
+  }
+  const parts: { text: string; hit: boolean }[] = [];
+  for (let k = 0; k < text.length; k++) {
+    const last = parts[parts.length - 1];
+    if (last && last.hit === hit[k]) last.text += text[k];
+    else parts.push({ text: text[k], hit: hit[k] });
+  }
+  return parts;
+}
