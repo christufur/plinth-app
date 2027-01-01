@@ -1,6 +1,7 @@
 // @ts-expect-error bun's built-in test module; run with `bun test` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
 import {
+  albumOrder,
   buildAlbums,
   buildTrackEntries,
   gridColumns,
@@ -138,4 +139,10 @@ describe("buildTrackEntries", () => {
     expect(new Set(keys).size).toBe(4);
     expect(keys[0]).toBe("/1.flac");
   });
+});
+
+test("an album is ordered by disc, then number; unnumbered songs end their disc", () => {
+  const t = (id: string, disc: number | null, track_no: number | null) => ({ id, disc, track_no });
+  const got = albumOrder([t("x", null, null), t("d2-1", 2, 1), t("b", 1, 2), t("d2-x", 2, null), t("a", null, 1), t("y", 1, null)]);
+  expect(got.map((s) => s.id)).toEqual(["a", "b", "x", "y", "d2-1", "d2-x"]);
 });
