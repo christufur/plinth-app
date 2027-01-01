@@ -515,7 +515,7 @@ enum WorkerCmd {
         reply: oneshot::Sender<Result<Status, String>>,
     },
     Disconnect(oneshot::Sender<Result<Status, String>>),
-    PlayingNow(ListenMeta),
+    PlayingNow(ListenMeta, u64),
     Enqueue(QueuedListen),
     #[cfg(test)]
     Sync(oneshot::Sender<()>),
@@ -533,6 +533,7 @@ struct Worker {
     online: bool,
     rate_limit_until: Option<Instant>,
     last_request: Option<Instant>,
+    newest_start: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -623,8 +624,11 @@ impl Worker {
                 };
                 let _ = reply.send(res);
             }
-            WorkerCmd::PlayingNow(meta) => {
-                self.send_playing_now(meta).await;
+            WorkerCmd::PlayingNow(meta, n) => {
+                // after fast skips only the newest song counts; old ones would hold up counted plays
+                if n == self.newest_start.load(Ordering::Relaxed) {
+                    self.send_playing_now(meta).await;
+                }
             }
             WorkerCmd::Enqueue(listen) => {
                 if self.auth.is_none() {
@@ -796,6 +800,7 @@ async fn run_worker(mut worker: Worker, mut rx: mpsc::UnboundedReceiver<WorkerCm
 pub struct ListenBrainz {
     tx: mpsc::UnboundedSender<WorkerCmd>,
     cancel: Arc<Notify>,
+    newest_start: Arc<AtomicU64>,
 }
 
 impl ListenBrainz {
@@ -816,6 +821,7 @@ impl ListenBrainz {
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let cancel = Arc::new(Notify::new());
+        let newest_start = Arc::new(AtomicU64::new(0));
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .user_agent(UA)
@@ -833,9 +839,10 @@ impl ListenBrainz {
             online: false,
             rate_limit_until: None,
             last_request: None,
+            newest_start: Arc::clone(&newest_start),
         };
         tauri::async_runtime::spawn(run_worker(worker, rx));
-        Self { tx, cancel }
+        Self { tx, cancel, newest_start }
     }
 
     pub fn set_online(&self, enabled: bool) {
@@ -873,7 +880,8 @@ impl ListenBrainz {
 
     /// Fire-and-forget `"playing_now"` notification. Returns immediately without waiting on I/O.
     pub fn playing_now(&self, meta: ListenMeta) {
-        let _ = self.tx.send(WorkerCmd::PlayingNow(meta));
+        let n = self.newest_start.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self.tx.send(WorkerCmd::PlayingNow(meta, n));
     }
 
     /// Fire-and-forget counted play submission. Returns immediately without waiting on I/O.
@@ -1547,6 +1555,38 @@ mod tests {
             assert!(read_queue(&dir).is_empty());
         });
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_skips_send_only_the_newest_song() {
+        let dir = temp_dir("skips");
+        let server = FakeServer::start(|req| {
+            if req.path == "/1/validate-token" {
+                return FakeResponse::json(200, r#"{"valid":true,"user_name":"gina"}"#);
+            }
+            FakeResponse::json(200, r#"{"status":"ok"}"#).with_delay(Duration::from_millis(100))
+        });
+
+        tauri::async_runtime::block_on(async {
+            let lb = ListenBrainz::spawn_with(
+                dir.clone(),
+                server.url.clone(),
+                Duration::from_secs(5),
+                Duration::ZERO,
+                noop_emit(),
+            );
+            lb.connect("tok-skip".into(), true).await.unwrap();
+            for i in 0..20 {
+                lb.playing_now(sample_meta(&format!("Skip {i}"), "Artist"));
+            }
+            lb.sync().await;
+        });
+
+        let sent: Vec<_> = server.taken().into_iter().filter(|r| r.path == "/1/submit-listens").collect();
+        // the first may already be on its way when the next song starts
+        assert!(sent.len() <= 2, "{} messages", sent.len());
+        assert!(sent.last().unwrap().body.contains("Skip 19"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
