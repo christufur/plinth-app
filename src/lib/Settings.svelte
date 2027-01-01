@@ -173,6 +173,16 @@
         />
       {:else if activeSection === "library"}
         <div class="plain-section">
+          <div class="setting-row">
+            <div class="row-info">
+              <div class="row-label">Music folders</div>
+              <p class="row-help">
+                {library.folders.length ? "" : "No music folder chosen yet. "}Plinth reads your folders and never moves your files.
+              </p>
+            </div>
+            <button type="button" class="btn" onclick={pick}>Add folder…</button>
+          </div>
+
           {#each library.folders as folder (folder)}
             {@const count = songsIn(folder)}
             <div class="setting-row">
@@ -188,16 +198,6 @@
               </button>
             </div>
           {/each}
-
-          <div class="setting-row">
-            <div class="row-info">
-              <div class="row-label">Music folders</div>
-              <p class="row-help">
-                {library.folders.length ? "" : "No music folder chosen yet. "}Plinth reads your folders and never moves your files.
-              </p>
-            </div>
-            <button type="button" class="btn" onclick={pick}>Add folder…</button>
-          </div>
 
           <div class="setting-row">
             <div class="row-info">
