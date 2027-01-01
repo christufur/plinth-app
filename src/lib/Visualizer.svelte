@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import X from "@lucide/svelte/icons/x";
   import { createDots, square } from "$lib/dots";
   import { calm } from "$lib/motion";
@@ -141,15 +141,17 @@
         })
         .catch(() => {});
     };
+    // the plain listen also hears what Rust sends to the other window
+    const here = getCurrentWebviewWindow();
     const listeners = Promise.all([
-      listen<number[]>("spectrum", (e) => {
+      here.listen<number[]>("spectrum", (e) => {
         if (!visible || still) return;
         target = e.payload;
         heard = performance.now();
         // zeros after the points have settled need no frame
         if (e.payload.some((v) => v > 0)) wake();
       }),
-      listen<VisualizerStatus>("visualizer_status", (e) => {
+      here.listen<VisualizerStatus>("visualizer_status", (e) => {
         status = e.payload;
       }),
     ]);
