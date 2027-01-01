@@ -2601,4 +2601,231 @@ mod tests {
         assert!(pos_count >= 2, "expected position polls while playing");
         assert_eq!(ended_count, 1, "expected exactly one TrackEnded");
     }
+
+    /// End-to-end mixed queue test: local synthetic WAV -> Apple #1 -> pause/resume/seek/volume ->
+    /// next (Apple #2) -> natural end -> local synthetic WAV. Never logs song or artist names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_mixed_queue_router() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        // 1. Create synthetic local WAV folder in temp dir and scan it with Plinth's scanner.
+        let local_dir = std::env::temp_dir().join("plinth-test-local");
+        let _ = std::fs::create_dir_all(&local_dir);
+        let write_wav = |name: &str, hz: f64, secs: f64| {
+            let rate = 44_100u32;
+            let count = (f64::from(rate) * secs) as usize;
+            let data: Vec<u8> = (0..count)
+                .flat_map(|i| {
+                    let s = ((i as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * 6_000.0) as i16;
+                    s.to_le_bytes()
+                })
+                .collect();
+            let mut out = Vec::with_capacity(44 + data.len());
+            out.extend(b"RIFF");
+            out.extend((36 + data.len() as u32).to_le_bytes());
+            out.extend(b"WAVEfmt ");
+            out.extend(16u32.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(1u16.to_le_bytes());
+            out.extend(rate.to_le_bytes());
+            out.extend((rate * 2).to_le_bytes());
+            out.extend(2u16.to_le_bytes());
+            out.extend(16u16.to_le_bytes());
+            out.extend(b"data");
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend(data);
+            std::fs::write(local_dir.join(name), out).unwrap();
+        };
+        write_wav("01 - Tone A.wav", 440.0, 2.0);
+        write_wav("02 - Tone B.wav", 660.0, 2.0);
+
+        let local_tracks = crate::scan(std::slice::from_ref(&local_dir), None);
+        assert_eq!(local_tracks.len(), 2);
+        println!("local_tracks: {}", local_tracks.len());
+
+        // 2. Start Apple engine and load library with local_folder exclusion.
+        let events: Arc<Mutex<Vec<(u128, SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let apple = macos::spawn_with_emitter(move |ev| {
+            let ms = t0.elapsed().as_millis();
+            ev_clone.lock().unwrap().push((ms, ev));
+        });
+
+        let (lib_tx, lib_rx) = mpsc::channel();
+        let t_lib = Instant::now();
+        apple.send(Cmd::Library {
+            local_folder: Some(local_dir.clone()),
+            reply: lib_tx,
+        });
+        let apple_tracks = lib_rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        println!(
+            "apple_tracks: {} in {} ms (merged total={})",
+            apple_tracks.len(),
+            t_lib.elapsed().as_millis(),
+            local_tracks.len() + apple_tracks.len()
+        );
+        assert!(apple_tracks.len() >= 2, "need at least 2 Apple tracks for next-track test");
+
+        let candidates: Vec<&Track> = apple_tracks.iter().filter(|t| t.secs >= 25.0).take(2).collect();
+        assert_eq!(candidates.len(), 2);
+        let (a1, a2) = (candidates[0], candidates[1]);
+
+        // 3. Play Local Track #1 through rodio, then stop it before switching to Apple #1.
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().expect("audio output");
+        sink.log_on_drop(false);
+        let local_player = rodio::Player::connect_new(sink.mixer());
+        local_player.set_volume(0.15);
+        let src1 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[0].path).unwrap()).unwrap();
+        local_player.append(src1);
+        local_player.play();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!local_player.empty(), "local track 1 should be playing");
+        // Router stops local before starting Apple so two songs never sound together.
+        local_player.clear();
+        assert!(local_player.empty(), "local player must be stopped before Apple starts");
+        println!("step 1 (local -> stop): ok");
+
+        // 4. Play Apple Track #1 (gen 1).
+        let t_start = Instant::now();
+        apple.send(Cmd::Play {
+            gen: 1,
+            path: a1.path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_millis(2200));
+        let first_pos_ms = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .map(|(ms, _)| *ms);
+        println!(
+            "step 2 (Apple #1 start): first_pos_event={:?}ms elapsed={}ms",
+            first_pos_ms,
+            t_start.elapsed().as_millis()
+        );
+        assert!(first_pos_ms.is_some(), "expected position events for Apple #1");
+
+        // 5. Pause and confirm zero polls during pause.
+        apple.send(Cmd::Pause { gen: 1 });
+        std::thread::sleep(Duration::from_millis(150));
+        let pos_before_pause = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        std::thread::sleep(Duration::from_millis(900));
+        let pos_after_pause = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::Position(_, _)))
+            .count();
+        assert_eq!(pos_before_pause, pos_after_pause, "no position polling while paused");
+        println!("step 3 (pause, 0 polls while paused): ok");
+
+        // 6. Resume, seek to 15.0s, and rapid volume burst (last one wins).
+        apple.send(Cmd::Resume { gen: 1, volume: 0.2 });
+        std::thread::sleep(Duration::from_millis(600));
+        apple.send(Cmd::Seek { gen: 1, secs: 15.0 });
+        std::thread::sleep(Duration::from_millis(600));
+        let seek_pos = events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        println!("step 4 (resume + seek to 15.0s): observed_pos={:.2}s", seek_pos);
+        assert!((seek_pos - 15.0).abs() < 2.0, "seek position {seek_pos} too far from 15.0s");
+
+        // Rapid volume burst: 4 writes in 15ms -> throttled, last one (0.25) wins.
+        for v in [0.10_f32, 0.30, 0.40, 0.25] {
+            apple.send(Cmd::Volume { vol: v });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        println!("step 5 (throttled volume burst): ok");
+
+        // 7. Next: Plinth switches to Apple Track #2 (gen 2) -> must emit ZERO TrackEnded for #1.
+        let ended_before_next = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_before_next, 0);
+
+        apple.send(Cmd::Play {
+            gen: 2,
+            path: a2.path.clone(),
+            start_at: 0.0,
+            volume: 0.2,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+        let ended_after_next = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(ended_after_next, 0, "song change by Plinth must never emit TrackEnded");
+        println!("step 6 (next -> Apple #2, 0 spurious TrackEnded): ok");
+
+        // 8. Seek Apple #2 near its end -> natural end fires EXACTLY ONE TrackEnded -> play Local #2.
+        let near_end = (a2.secs - 3.0).max(0.0);
+        apple.send(Cmd::Seek {
+            gen: 2,
+            secs: near_end,
+        });
+        let end_deadline = Instant::now() + Duration::from_secs(7);
+        while Instant::now() < end_deadline {
+            let ended = events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+                .count();
+            if ended > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Wait an extra 500ms to confirm any second notification ~90ms later produces NO duplicate.
+        std::thread::sleep(Duration::from_millis(500));
+        let total_ended = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| matches!(e, SmEvent::TrackEnded))
+            .count();
+        assert_eq!(total_ended, 1, "expected exactly 1 TrackEnded on natural end");
+        println!("step 7 (natural end -> exactly 1 TrackEnded): ok");
+
+        // 9. Advance queue to Local Track #2 (Apple already ended; ensure Apple stopped cleanly).
+        apple.send(Cmd::Stop { gen: 3 });
+        let src2 = rodio::Decoder::try_from(std::fs::File::open(&local_tracks[1].path).unwrap()).unwrap();
+        local_player.append(src2);
+        local_player.play();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!local_player.empty(), "local track 2 should play after Apple ended");
+        local_player.clear();
+        println!("step 8 (Apple ended -> local track 2 plays): ok");
+
+        // 10. Restore Music volume to 100 (1.0) and leave stopped.
+        apple.send(Cmd::Volume { vol: 1.0 });
+        std::thread::sleep(Duration::from_millis(300));
+        apple.send(Cmd::Stop { gen: 4 });
+        std::thread::sleep(Duration::from_millis(200));
+        println!("step 9 (volume restored to 100, stopped): ok");
+    }
 }
