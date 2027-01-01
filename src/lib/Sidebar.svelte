@@ -83,11 +83,11 @@
   let unfolded = $derived(listOpen && !folded);
 
   let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
-  let state = $derived(
+  let stateLine = $derived(
     sourceLine({ enabled: apple.enabled, loading: apple.loading, error: apple.error, state: apple.status.state }, folderName),
   );
   // the long form for the tooltip: the whole error, and the folder's path
-  let detail = $derived([apple.enabled ? apple.error : null, state, folder].filter(Boolean).join(" · "));
+  let detail = $derived([apple.enabled ? apple.error : null, stateLine, folder].filter(Boolean).join(" · "));
   // one row is current: an unfolded list marks the playlist itself, a folded one its parent row
   const on = (v: NavView) => !nowPlaying && view === v && !activePlaylistId;
   let playlistsOn = $derived(!nowPlaying && view === "playlists" && (!activePlaylistId || !unfolded));
@@ -301,7 +301,7 @@
       <Settings size={18} aria-hidden="true" />
       <span class="two label">
         <span class="cell">Sources and settings</span>
-        <small class="cell">{state}</small>
+        <small class="cell">{stateLine}</small>
       </span>
     </button>
   </div>
