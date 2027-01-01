@@ -207,9 +207,34 @@ pub fn set_visualizer(on: bool, window: tauri::WebviewWindow) -> String {
     now.to_owned()
 }
 
+/// The tap, behind a lock of its own: macOS can hold a Core Audio call until the user answers the
+/// permission question, so only a side thread may wait on it. The worker only tries the lock.
+static TAP: Mutex<Option<tap::Tap>> = Mutex::new(None);
+
+fn drop_tap() {
+    if let Ok(mut tap) = TAP.try_lock() {
+        *tap = None;
+    }
+}
+
+/// Builds the tap, or builds it again after Music or the output device changed.
+fn refresh_tap() {
+    // a busy lock is an earlier call that is still waiting
+    if TAP.try_lock().is_err() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut tap = TAP.lock().unwrap();
+        tap::refresh(&mut tap);
+        // turned off while this waited
+        if SHARED.lock().unwrap().windows.is_empty() {
+            *tap = None;
+        }
+    });
+}
+
 /// The worker: lives while a window wants levels.
 fn run(app: AppHandle) {
-    let mut tap = None;
     let mut gain = Gain(-60.0);
     let mut samples = [0.0; FFT];
     let long_ago = Instant::now().checked_sub(PAUSE_KEEP).unwrap_or_else(Instant::now);
@@ -230,7 +255,7 @@ fn run(app: AppHandle) {
         };
         if targets.is_empty() {
             // destroyed before `running` clears, so a new worker never meets this tap
-            drop(tap.take());
+            drop_tap();
             let mut shared = SHARED.lock().unwrap();
             if !shared.windows.is_empty() {
                 continue;
@@ -247,10 +272,10 @@ fn run(app: AppHandle) {
             played = now;
         }
         if !(apple && (playing || now - played < PAUSE_KEEP)) {
-            tap = None;
-        } else if now - checked >= Duration::from_millis(500) && (playing || tap.is_some()) {
+            drop_tap();
+        } else if now - checked >= Duration::from_millis(500) && (playing || TAP.try_lock().is_ok_and(|t| t.is_some())) {
             checked = now;
-            tap::refresh(&mut tap);
+            refresh_tap();
         }
 
         let (written, rate) = if apple { &APPLE } else { &LOCAL }.latest(&mut samples);
