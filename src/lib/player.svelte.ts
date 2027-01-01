@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp, moveBetween, takeBack, songs, type Slot } from "$lib/queue";
 import { library } from "$lib/library.svelte";
+import { audio } from "$lib/audio.svelte";
+import { crossfadeSecsFor, preloadLeadSecs } from "$lib/crossfade";
 import { hide, say } from "$lib/notices.svelte";
 import { endedLate, fromOtherEngine } from "$lib/source";
 
@@ -43,6 +45,7 @@ let returned = 0;
 let resumeAt = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
+let stagedFade = 0;
 // what was taken back out of the audio thread last; its hand-over may already be on the way
 let late: ReturnType<typeof nextTrack> = null;
 // the last track an engine said it started since the last play; differs from `now` if a hand-over beat
@@ -56,6 +59,7 @@ function start(path: string, send = true) {
   resumeAt = 0;
   // play empties the audio thread, and a hand-over has just used it up
   staged = late = heard = null;
+  stagedFade = 0;
   return send ? invoke("play", { path }) : Promise.resolve();
 }
 
@@ -88,6 +92,7 @@ listen<string>("track_changed", (e) => {
   // the hand-over beat a change of the lists: it plays now, so it must not come again
   const beat = !gapless && !overran && e.payload !== now && e.payload === late?.path ? late : null;
   staged = late = null;
+  stagedFade = 0;
   if (gapless || overran) next(true, false);
   if (beat) {
     const ahead = findAhead(player, beat.path, beat.step);
@@ -127,22 +132,32 @@ listen<string | null>("track_ended", (e) => {
   else next(true);
 });
 
-// gapless: hand the next track to the audio thread shortly before this one ends, so it can run
-// straight into it. Late enough that a change of mind still lands before the hand-over
-// seconds
-const LEAD = 5;
-function syncPreload() {
-  const near = player.state !== "stopped" && player.duration > 0 && player.duration - player.pos <= LEAD;
-  const want = near ? nextTrack(player, player.repeat, player.stopAtEnd) : null;
-  // a new track, or another queue, repeat or shuffle: the staged one is not what plays next now
-  if (staged?.path === want?.path && staged?.step === want?.step) return;
-  if (staged) late = staged;
-  staged = want;
-  invoke("preload", { path: want?.path ?? null }).catch(() => {});
-}
-// every position tick, and any change to what comes next
+// gapless / crossfade: hand the next track to the audio thread shortly before this one ends, so
+// it can run straight into it or start fading in. Late enough that a change of mind still lands
+// before the hand-over.
 $effect.root(() => {
-  $effect(() => syncPreload());
+  const byPath = $derived(new Map(library.tracks.map((t) => [t.path, t])));
+  $effect(() => {
+    const lead = preloadLeadSecs(audio.crossfade);
+    const near = player.state !== "stopped" && player.duration > 0 && player.duration - player.pos <= lead;
+    const want = near ? nextTrack(player, player.repeat, player.stopAtEnd) : null;
+    const fade = want
+      ? crossfadeSecsFor(
+          player.track,
+          want.path,
+          player.track ? byPath.get(player.track) : undefined,
+          byPath.get(want.path),
+          want.step,
+          audio.crossfade,
+        )
+      : 0;
+    // a new track, or another queue, repeat, shuffle or fade length: the staged one is stale
+    if (staged?.path === want?.path && staged?.step === want?.step && stagedFade === fade) return;
+    if (staged) late = staged;
+    staged = want;
+    stagedFade = fade;
+    invoke("preload", { path: want?.path ?? null, fadeSecs: fade }).catch(() => {});
+  });
 });
 
 // hardware media keys, via the OS media controls in Rust; they name the action, the queue stays here.
@@ -233,6 +248,7 @@ export function next(ended = false, send = true) {
   // still playing the same file: nothing moved, so a hand-over has nothing left to do
   if (step === "same") {
     staged = null;
+    stagedFade = 0;
     // no history: it is the same play going round
     if (now && send) invoke("play", { path: now });
     return;
@@ -273,6 +289,7 @@ export function prev() {
   // not start(): going back must not push the track we just left onto the history
   now = path;
   staged = late = heard = null;
+  stagedFade = 0;
   return invoke("play", { path });
 }
 

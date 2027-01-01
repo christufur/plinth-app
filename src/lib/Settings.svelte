@@ -26,7 +26,7 @@
     type SettingsSection,
     recommendedPreamp,
   } from "$lib/settings";
-  import { audio, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
+  import { audio, refreshDevices, setCrossfade, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
   import { ambientEnabled, setAmbientEnabled } from "$lib/ambient";
   import { nowVisualizer, toggleNowVisualizer } from "$lib/nowVisualizer.svelte";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
@@ -207,11 +207,13 @@
           deviceId={audio.device}
           eq={audio.eq}
           replaygain={audio.replaygain}
+          crossfade={audio.crossfade}
           error={audio.error}
           onrefreshdevices={refreshDevices}
           ondevice={setDevice}
           oneq={(next) => setEq(next.gains && next.preamp === recommendedPreamp(next.gains) ? { ...next, autoPreamp: true } : next)}
           onreplaygain={setReplaygain}
+          oncrossfade={setCrossfade}
           ondismisserror={() => (audio.error = null)}
         />
       {:else if activeSection === "library"}

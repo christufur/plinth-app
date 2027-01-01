@@ -1593,14 +1593,18 @@ fn play(path: String, start_at: Option<f64>, a: State<Audio>) {
     });
 }
 
-/// **Command.** Stages the next local track behind a playing local track for gapless playback;
-/// `None` cancels the staged track. Preloading an `"apple:"` id or from an Apple song cancels any
-/// staged local track and does nothing on Apple.
+/// **Command.** Stages the next local track behind a playing local track for gapless or crossfade
+/// playback (`fade_secs <= 0` means gapless); `None` cancels the staged track. Preloading an
+/// `"apple:"` id or from an Apple song cancels any staged local track and does nothing on Apple.
 #[tauri::command]
-fn preload(path: Option<String>, a: State<Audio>) {
+fn preload(path: Option<String>, fade_secs: Option<f64>, a: State<Audio>) {
     let mut r = a.router.lock().unwrap();
     let path = path.filter(|p| r.active != ActiveEngine::Apple && !apple::is_apple_path(p));
-    r.local(&a.tx, player::Cmd::Preload(path));
+    let fade = match (&path, fade_secs) {
+        (Some(_), Some(s)) if s.is_finite() && s > 0.0 => s.min(player::MAX_CROSSFADE_SECS),
+        _ => 0.0,
+    };
+    r.local(&a.tx, player::Cmd::Preload(path, fade));
 }
 
 /// **Command.** Pauses playback on the active engine.
