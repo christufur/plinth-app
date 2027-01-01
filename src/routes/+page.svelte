@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { Menu } from "@tauri-apps/api/menu";
   import { ask } from "@tauri-apps/plugin-dialog";
   import ListFilter from "@lucide/svelte/icons/list-filter";
@@ -26,13 +26,16 @@
     forward,
     scroll,
     shell,
+    setSource,
+    sourceNow,
+    bothSources,
     type NavView,
   } from "$lib/nav.svelte";
   import { pins, togglePin, movePin, type Pin } from "$lib/pins.svelte";
   import QuickSearch, { quick } from "$lib/QuickSearch.svelte";
   import type { SettingsSection } from "$lib/settings";
   import { tagEditor } from "$lib/tagEdit.svelte";
-  import { inSource, isApple } from "$lib/source";
+  import { inSource, listInSource, pathInSource } from "$lib/source";
   import { apple, toggleApple } from "$lib/apple.svelte";
   import TopStrip from "$lib/TopStrip.svelte";
   import SidePanel from "$lib/SidePanel.svelte";
@@ -82,9 +85,9 @@
 
   // library songs only (playlist-only extras are kept in library.tracks for by-path lookup)
   let libTracks = $derived(inSource(library.tracks, "all"));
-  // the switch shows only with songs of both kinds; without it a saved choice must not hide anything
-  let sources = $derived(libTracks.some((t) => isApple(t.path)) && libTracks.some((t) => !isApple(t.path)));
-  let source = $derived(sources ? shell.source : "all");
+  let source = $derived(sourceNow());
+  // a mark on each of your files helps only while both kinds show
+  let mixed = $derived(bothSources() && source === "all");
   let tracks = $derived(inSource(libTracks, source));
 
   let artists = $derived(group(tracks, artistOf));
@@ -95,12 +98,7 @@
   let libraryAlbums = $derived(buildAlbums(albumGroups));
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
   const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : sel!.kind === "genres" ? genreOf(t) : albumKey(t)) === sel!.v);
-  // a pin or the player can open what the chosen source hides: then the whole of it shows
-  function selected() {
-    const own = inSel(tracks);
-    return own.length ? own : inSel(libTracks);
-  }
-  let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? selected() : tracks);
+  let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? inSel(tracks) : tracks);
   let artistAlbums = $derived(
     (sel?.kind === "artists" || sel?.kind === "genres") && !query ? sortAlbums(buildAlbums(group(visible, albumKey)), "year") : [],
   );
@@ -121,9 +119,16 @@
     secs: 0,
     added: 0,
   });
+  let shownByPath = $derived(source === "all" ? byPath : new Map([...byPath].filter(([path]) => pathInSource(path, source))));
+  // where the songs on screen stand in the stored list, which also holds those of the other source
+  const placesOf = (p: Playlist | undefined) => p?.tracks.flatMap((path, i) => (pathInSource(path, source) ? [i] : [])) ?? [];
   // a smart playlist has no stored tracks: its rules run over the library each time it is shown
   const tracksOf = (p: Playlist) =>
-    p.rules ? smartTracks(p.rules, libTracks, favorites(), undefined, history.stats) : p.tracks.map((path) => byPath.get(path) ?? missing(path));
+    p.rules
+      ? smartTracks(p.rules, tracks, favorites(), undefined, history.stats)
+      : p.tracks.filter((path) => pathInSource(path, source)).map((path) => byPath.get(path) ?? missing(path));
+  const emptyText = (p: Playlist | undefined, own: string) =>
+    source !== "all" && p?.tracks.length ? `Nothing here from ${source === "apple" ? "Apple Music" : "your files"}. Choose All to see the other songs.` : own;
   const totalSecs = (ts: Track[]) => ts.reduce((s, t) => s + t.secs, 0);
   // totals read as durations once they pass an hour: "30:55" for a short one, "2 h 10 min" for a library
   const long = (secs: number) => {
@@ -136,11 +141,21 @@
   // Favorites has its own row and page, so it is not among the playlists
   // Plinth's own, then the read-only ones from Apple Music
   let everyList = $derived(allPlaylists());
-  let lists = $derived(everyList.filter((p) => p.id !== FAVORITES));
+  let lists = $derived(everyList.filter((p) => p.id !== FAVORITES && listInSource(p, source)));
   let fav = $derived(everyList.find((p) => p.id === FAVORITES));
   let favTracks = $derived(view === "favorites" && fav ? tracksOf(fav) : []);
-  let pl = $derived(sel?.kind === "playlist" ? everyList.find((p) => p.id === sel!.v) : undefined);
+  let pl = $derived(sel?.kind === "playlist" ? lists.find((p) => p.id === sel!.v) : undefined);
   let plTracks = $derived(pl ? tracksOf(pl) : []);
+  let favPlaces = $derived(view === "favorites" ? placesOf(fav) : []);
+  let plPlaces = $derived(placesOf(pl));
+  // the page on screen has nothing from the source just chosen: go up to its list
+  $effect(() => {
+    if (source === "all") return;
+    untrack(() => {
+      if (view === "discover" && source === "files") go("home");
+      else if (sel && (sel.kind === "playlist" ? !pl : !inSel(tracks).length)) go(view);
+    });
+  });
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
@@ -166,15 +181,13 @@
     if (view !== "settings") settings.section = "appearance";
   });
 
-  const coverPathOf = (p: Playlist) => (p.rules ? tracksOf(p)[0]?.path : p.tracks[0]);
+  const coverPathOf = (p: Playlist) => (p.rules ? tracksOf(p)[0]?.path : p.tracks.find((path) => pathInSource(path, source)));
 
-  // pins whose target is in the library now; the others stay saved
+  // pins whose target is in the library and the chosen source now; the others stay saved
   let pinned = $derived.by(() => {
-    // pins are not filtered by source
-    const all = tracks === libTracks;
-    const albums = new Map((all ? libraryAlbums : buildAlbums(group(libTracks, albumKey))).map((a) => [a.key, a]));
-    const byArtist = new Map(all ? artists : group(libTracks, artistOf));
-    const byGenre = new Map(all ? genres : group(libTracks, genreOf));
+    const albums = new Map(libraryAlbums.map((a) => [a.key, a]));
+    const byArtist = new Map(artists);
+    const byGenre = new Map(genres);
     const items: (PinItem & { pin: Pin; paths: () => string[] })[] = [];
     for (const pin of pins.list) {
       const paths = (ts: Track[]) => () => ts.map((t) => t.path);
@@ -189,7 +202,7 @@
         const ts = byGenre.get(pin.id);
         if (ts) items.push({ key, pin, kind: pin.kind, label: genreName(ts), paths: paths(ts) });
       } else {
-        const p = everyList.find((x) => x.id === pin.id);
+        const p = lists.find((x) => x.id === pin.id) ?? (pin.id === FAVORITES ? fav : undefined);
         if (p) items.push({ key, pin, kind: pin.kind, label: p.name, cover: coverPathOf(p), paths: () => tracksOf(p).map((t) => t.path) });
       }
     }
@@ -278,6 +291,8 @@
   const openFromPlayer = (t: Track, kind: "albums" | "artists") => {
     const key = kind === "albums" ? albumKey(t) : artistOf(t);
     if (!key) return;
+    // the playing song can be from the source that is hidden now
+    if (!pathInSource(t.path, source)) setSource("all");
     drill(kind, key);
   };
 
@@ -376,7 +391,7 @@
       onadd={addMenu}
       onsettings={() => openSettings("library")}
     />
-    <TopStrip bind:this={strip} {source} {sources} />
+    <TopStrip bind:this={strip} {source} sources={bothSources()} />
   {/if}
 
   <main {@attach scroll}>
@@ -391,7 +406,7 @@
         {/key}
       {:else if view === "discover" && !query}
         <Discover
-          tracks={libTracks}
+          tracks={tracks}
           onplay={(t) => playAll([t])}
           onopen={(kind, t) => openFromPlayer(t, kind === "album" ? "albums" : "artists")}
         />
@@ -427,7 +442,7 @@
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
-          mixedSources={sources}
+          mixedSources={mixed}
         />
       {:else if (sel?.kind === "artists" || sel?.kind === "genres") && !query}
         {@const list = sel.kind}
@@ -444,7 +459,7 @@
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
-          mixedSources={sources}
+          mixedSources={mixed}
         />
       {:else if pl}
         {@const id = pl.id}
@@ -452,6 +467,7 @@
         <PlaylistPage
           playlist={pl}
           tracks={plTracks}
+          empty={plTracks.length || !pl.tracks.length ? undefined : emptyText(pl, "")}
           durationText={long(totalSecs(plTracks))}
           bind:renaming
           onback={() => go("playlists")}
@@ -460,35 +476,35 @@
           onrename={pl.readonly ? undefined : (name) => rename(id, name)}
           oneditrules={pl.readonly ? undefined : () => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
           ondelete={pl.readonly ? undefined : deletePlaylist}
-          onmenu={(t, i) => (smart || pl.readonly ? menuFor(t) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
-          onmove={smart || pl.readonly ? undefined : (from, to) => moveTrack(id, from, to)}
-          mixedSources={sources}
+          onmenu={(t, i) => (smart || pl.readonly ? menuFor(t) : trackMenu(t.path, { from: { id, index: plPlaces[i] }, onnew: (nid) => openList(nid, true) }))}
+          onmove={smart || pl.readonly ? undefined : (from, to) => moveTrack(id, plPlaces[from], plPlaces[to])}
+          mixedSources={mixed}
         />
       {:else if view === "home"}
         <Home
           {tracks}
           albums={libraryAlbums}
-          {byPath}
+          byPath={shownByPath}
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
           onopenrecents={() => go("recents")}
-          mixedSources={sources}
+          mixedSources={mixed}
         />
       {:else if view === "favorites"}
         <PlaylistPage
           playlist={fav ?? { id: FAVORITES, name: "Favorites", tracks: [] }}
           tracks={favTracks}
           durationText={long(totalSecs(favTracks))}
-          empty="Songs you mark with the heart appear here."
+          empty={emptyText(fav, "Songs you mark with the heart appear here.")}
           onplay={() => playAll(favTracks)}
           onshuffle={() => shuffleAll(favTracks)}
-          onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
-          onmove={(from, to) => moveTrack(FAVORITES, from, to)}
-          mixedSources={sources}
+          onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: favPlaces[i] }, onnew: (id) => openList(id, true) })}
+          onmove={(from, to) => moveTrack(FAVORITES, favPlaces[from], favPlaces[to])}
+          mixedSources={mixed}
         />
       {:else if view === "recents"}
-        <Recents {byPath} onmenu={menuFor} mixedSources={sources} />
+        <Recents byPath={shownByPath} onmenu={menuFor} mixedSources={mixed} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
@@ -517,7 +533,7 @@
           tracks={visible}
           empty={query ? "No songs match. Esc clears the search." : "No audio files found in this folder."}
           onmenu={menuFor}
-          mixedSources={sources}
+          mixedSources={mixed}
           listKey="tracks"
         />
       {:else if view === "added"}
@@ -533,7 +549,7 @@
           albums={sortAlbums(libraryAlbums, "added")}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
-          mixedSources={sources}
+          mixedSources={mixed}
         />
       {:else if view === "albums"}
         <div class="page-head">
@@ -563,7 +579,7 @@
           albums={allAlbums}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
-          mixedSources={sources}
+          mixedSources={mixed}
         />
       {:else if view === "artists" || view === "genres"}
         {@const genre = view === "genres"}
@@ -652,6 +668,7 @@
 
 {#if quick.open}
   <QuickSearch
+    playlists={lists}
     {tracks}
     onaddlink={() => (addingLink = true)}
     onpickfolder={pick}

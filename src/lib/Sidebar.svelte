@@ -24,7 +24,7 @@
   import { LIBRARY_ROWS, mergeRows, moveRow, shownRows, type RowId, type Rows } from "$lib/sidebarRows";
   import { apple } from "$lib/apple.svelte";
   import { sourceLine } from "$lib/sourceLine";
-  import type { NavView } from "$lib/nav.svelte";
+  import { sourceNow, type NavView } from "$lib/nav.svelte";
   import type { Playlist } from "$lib/playlists.svelte";
 
   let {
@@ -181,7 +181,7 @@
   </div>
 
   <div class="middle">
-    {#each top as it (it.id)}{@render item(it)}{/each}
+    {#each top.filter((it) => it.id !== "discover" || sourceNow() !== "files") as it (it.id)}{@render item(it)}{/each}
 
     {#if pins.length}
       <div class="section"><span class="label">Pinned</span></div>

@@ -2,7 +2,7 @@
   import { albumKey, artistOf, group, library, type Track } from "$lib/library.svelte";
   import { buildAlbums, type AlbumItem } from "$lib/albums";
   import { entry, rank, type Entry } from "$lib/find";
-  import { inSource, isApple } from "$lib/source";
+  import { pathInSource, type Source } from "$lib/source";
 
   export const quick = $state({ open: false });
 
@@ -19,14 +19,12 @@
 
   // normalising 50k songs is too slow for a key press, so it happens once per library change,
   // which always brings a new array. Playlist-only (`extra`) songs are searchable as songs (after
-  // library songs of the same rank) unless filtered strictly to local files, and never build
-  // library albums or artists.
-  function indexOf(tracks: Track[], allTracks: Track[]): Index {
+  // library songs of the same rank) unless only local files show, and never build library
+  // albums or artists.
+  function indexOf(tracks: Track[], allTracks: Track[], source: Source): Index {
     if (cache?.tracks === tracks && cache.allTracks === allTracks) return cache;
     const albums = buildAlbums(group(tracks, albumKey));
-    const filesOnly =
-      tracks.length > 0 && tracks.every((t) => !isApple(t.path)) && allTracks.some((t) => !t.extra && isApple(t.path));
-    const extras = filesOnly ? [] : allTracks.filter((t) => t.extra);
+    const extras = source === "files" ? [] : allTracks.filter((t) => t.extra);
     const searchableSongs = extras.length ? [...tracks, ...extras] : tracks;
     return (cache = {
       tracks,
@@ -49,18 +47,19 @@
   import Dialog from "$lib/Dialog.svelte";
   import Cover from "$lib/Cover.svelte";
   import { addToQueue, clearQueue, cycleRepeat, next, play, player, prev, toggle, toggleMute, toggleShuffle } from "$lib/player.svelte";
-  import { allPlaylists, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
+  import { favorites, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks } from "$lib/smart";
   import { history } from "$lib/history.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
   import { setMode, theme } from "$lib/theme.svelte";
   import { SETTINGS_SECTIONS, type SettingsSection } from "$lib/settings";
-  import { drill, go, openPlaylist, showNowPlaying } from "$lib/nav.svelte";
+  import { drill, go, openPlaylist, showNowPlaying, sourceNow } from "$lib/nav.svelte";
   import { cancelSleep, sleep, sleepAtSongEnd, sleepIn } from "$lib/sleep.svelte";
   import { SLEEP_MINUTES } from "$lib/sleep";
 
   let {
     tracks,
+    playlists,
     onaddlink,
     onpickfolder,
     onnewplaylist,
@@ -70,6 +69,7 @@
   }: {
     // the songs of the chosen source
     tracks: Track[];
+    playlists: Playlist[];
     onaddlink: () => void;
     onpickfolder: () => void;
     onnewplaylist: () => void;
@@ -86,8 +86,7 @@
     | { kind: "playlist"; id: string; list: Playlist }
     | { kind: "command"; id: string; command: Command };
 
-  const index = $derived(indexOf(tracks, library.tracks));
-  // playlists and the play history are not filtered by source
+  const index = $derived(indexOf(tracks, library.tracks, sourceNow()));
   const byPath = $derived(index.byPath);
 
   const commands = $derived.by(() => {
@@ -102,7 +101,7 @@
       ...(player.queue.length ? [c("clear", "Clear queue", clearQueue)] : []),
       c("home", "Go to Home", () => go("home"), "⌘⇧H"),
       c("tracks", "Go to Songs", () => go("tracks"), "⌘1", "tracks"),
-      c("discover", "Go to Discover", () => go("discover"), undefined, "charts new apple"),
+      ...(sourceNow() === "files" ? [] : [c("discover", "Go to Discover", () => go("discover"), undefined, "charts new apple")]),
       c("added", "Go to Recently added", () => go("added"), undefined, "new albums"),
       c("albums", "Go to Albums", () => go("albums"), "⌘2"),
       c("artists", "Go to Artists", () => go("artists"), "⌘3"),
@@ -148,7 +147,7 @@
     for (let i = history.plays.length - 1; i >= 0 && recent.length < 5; i--) {
       const path = history.plays[i].path;
       const t = byPath.get(path);
-      if (t && !seen.has(path)) {
+      if (t && !seen.has(path) && pathInSource(path, sourceNow())) {
         seen.add(path);
         recent.push(songRow(t));
       }
@@ -165,7 +164,7 @@
     const songs = rank(index.songs, query, 7, songTieBreak);
     const albums = rank(index.albums, query, 5, (a) => totalPlays(a.tracks));
     const artists = rank(index.artists, query, 4, (a) => totalPlays(a[1]));
-    const lists = rank(allPlaylists().filter((p) => p.id !== FAVORITES).map((p) => entry(p, p.name)), query, 4);
+    const lists = rank(playlists.map((p) => entry(p, p.name)), query, 4);
     const cmds = rank(commands.map((c) => entry(c, c.label, c.words)), query, 6);
     const groups: [string, { score: number; row: Row }[], number][] = [
       ["Songs", songs.map((h) => ({ score: h.score, row: songRow(h.item) })), 6],
@@ -207,8 +206,8 @@
     if (row.kind === "command") return [];
     const p = row.list;
     return p.rules
-      ? smartTracks(p.rules, inSource(library.tracks, "all"), favorites(), undefined, history.stats)
-      : p.tracks.flatMap((path) => byPath.get(path) ?? []);
+      ? smartTracks(p.rules, tracks, favorites(), undefined, history.stats)
+      : p.tracks.flatMap((path) => (pathInSource(path, sourceNow()) ? (byPath.get(path) ?? []) : []));
   }
 
   // close first: focus goes back to where it was, and the action may then move it

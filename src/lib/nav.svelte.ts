@@ -3,7 +3,7 @@
 import { tick } from "svelte";
 import { albumKey, artistOf, genreOf, library } from "$lib/library.svelte";
 import { FAVORITES, allPlaylists } from "$lib/playlists.svelte";
-import { inSource, type Source } from "$lib/source";
+import { inSource, isApple, listInSource, type Source } from "$lib/source";
 import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
 
 export type NavView =
@@ -54,6 +54,11 @@ export function setPanel(panel: Panel | null) {
   shell.panel = panel;
   keep("panel", panel ?? "");
 }
+// the switch counts only with songs of both kinds; without it a saved choice must not hide anything
+let both = $derived(library.tracks.some((t) => isApple(t.path)) && library.tracks.some((t) => !isApple(t.path)));
+export const bothSources = () => both;
+// the source in force: every page, list and search follows it
+export const sourceNow = (): Source => (both ? shell.source : "all");
 let trail = $state.raw<Nav<NavView>>(start(home));
 
 // the element that scrolls the page
@@ -98,16 +103,16 @@ export function showNowPlaying(on: boolean) {
 }
 
 let names = $derived.by(() => {
-  const lib = inSource(library.tracks, "all");
+  const lib = inSource(library.tracks, sourceNow());
   return {
     albums: new Set(lib.map(albumKey)),
     artists: new Set(lib.map(artistOf)),
     genres: new Set(lib.map(genreOf)),
   };
 });
-// a deleted playlist, or an album, artist or genre that left the library, is skipped
+// a deleted playlist, or an album, artist or genre that left the library or is hidden by the source, is skipped
 const exists = ({ sel }: Place) =>
-  !sel || (sel.kind === "playlist" ? allPlaylists().some((p) => p.id === sel.v) : names[sel.kind].has(sel.v));
+  !sel || (sel.kind === "playlist" ? allPlaylists().some((p) => p.id === sel.v && listInSource(p, sourceNow())) : names[sel.kind].has(sel.v));
 
 export const canBack = () => nav.nowPlaying || !!step(trail, -1, exists);
 export const canForward = () => !nav.nowPlaying && !!step(trail, 1, exists);

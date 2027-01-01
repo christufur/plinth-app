@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { expect, test } from "bun:test";
-import { endedLate, fromOtherEngine, inSource } from "./source";
+import { endedLate, fromOtherEngine, inSource, listInSource } from "./source";
 import type { Track } from "./library.svelte";
 
 test("inSource splits Apple Music songs from files", () => {
@@ -33,4 +33,15 @@ test("inSource drops extra playlist-only songs in every source mode", () => {
   expect(inSource(mixed, "all")).toEqual([libApple, localFile]);
   expect(inSource(mixed, "apple")).toEqual([libApple]);
   expect(inSource(mixed, "files")).toEqual([localFile]);
+});
+
+test("a list shows with a source only if it has something for it", () => {
+  const mix = { tracks: ["/a.mp3", "apple:00ff"] };
+  for (const s of ["all", "apple", "files"] as const) expect(listInSource(mix, s)).toBe(true);
+  expect(listInSource({ tracks: ["/a.mp3"] }, "apple")).toBe(false);
+  expect(listInSource({ tracks: ["apple:00ff"], readonly: true }, "files")).toBe(false);
+  // a new list of the user must not vanish at once; an empty one from Apple Music may
+  expect(listInSource({ tracks: [] }, "files")).toBe(true);
+  expect(listInSource({ tracks: [], readonly: true }, "files")).toBe(false);
+  expect(listInSource({ tracks: [], rules: {} }, "apple")).toBe(true);
 });
