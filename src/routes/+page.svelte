@@ -34,6 +34,8 @@
   import TrackTable from "$lib/TrackTable.svelte";
   import TagEditor from "$lib/TagEditor.svelte";
   import SmartEditor from "$lib/SmartEditor.svelte";
+  import ImportDialog from "$lib/ImportDialog.svelte";
+  import Settings from "$lib/Settings.svelte";
 
   syncPopout();
 
@@ -140,6 +142,7 @@
   }
   // null = closed; { id, name, rules } edits that playlist, {} is a new one
   let smartOpen = $state<{ id?: string; name?: string; rules?: SmartRules } | null>(null);
+  let importing = $state(false);
   function saveSmart(name: string, rules: SmartRules) {
     const editing = smartOpen?.id;
     smartOpen = null;
@@ -309,12 +312,7 @@
       <DownloadStatus />
 
       {#if view === "settings"}
-        <!-- conductor: mount <Settings /> here -->
-        <div class="page-head">
-          <div>
-            <h1 class="page-title">Settings</h1>
-          </div>
-        </div>
+        <Settings onimport={() => (importing = true)} />
       {:else if !library.folder}
         <div class="page-head">
           <div>
@@ -482,6 +480,7 @@
             </p>
           </div>
           <div class="actions">
+            <button type="button" class="btn" onclick={() => (importing = true)}>Import playlists…</button>
             <button type="button" class="btn" onclick={() => (smartOpen = {})}><ListFilter size={16} /> New smart playlist…</button>
             <button type="button" class="btn primary" onclick={newPlaylist}><Plus size={16} /> New playlist</button>
           </div>
@@ -524,6 +523,16 @@
   <SmartEditor name={smartOpen.name} rules={smartOpen.rules} onsave={saveSmart} onclose={() => (smartOpen = null)} />
 {/if}
 
+{#if importing}
+  <ImportDialog
+    onclose={() => (importing = false)}
+    ondone={(id) => {
+      importing = false;
+      openPlaylist(id);
+    }}
+  />
+{/if}
+
 <style>
   /* sidebar runs the full height; the toolbar and list share the column beside it */
   .app {
@@ -536,9 +545,12 @@
   .app.full {
     grid-template-rows: minmax(0, 1fr);
     height: 100vh;
-    color-scheme: dark;
-    /* inherited colour comes from body, which stays in the app's own scheme */
-    color: var(--text);
+  }
+  /* it draws edge to edge and scrolls inside itself */
+  .app.full main {
+    grid-row: 1;
+    padding: 0;
+    overflow: hidden;
   }
   .top {
     grid-column: 2;

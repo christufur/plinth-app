@@ -278,6 +278,20 @@ export function moveInContext(from: number, to: number) {
   ordered = null;
   [player.context, player.at] = moveItem(player.context, player.at, from, to);
 }
+export function removeFromQueue(i: number) {
+  snapshot();
+  returned = 0;
+  player.queue = player.queue.filter((_, k) => k !== i);
+}
+// i is a position after the playing track, so `at` still points at it
+export function removeFromContext(i: number) {
+  snapshot();
+  const path = player.context[i];
+  player.context = player.context.filter((_, k) => k !== i);
+  // or turning shuffle off would bring the song back
+  const was = ordered?.indexOf(path) ?? -1;
+  if (was >= 0) ordered = ordered!.filter((_, k) => k !== was);
+}
 export function clearQueue() {
   snapshot();
   returned = 0;

@@ -66,7 +66,7 @@
 
     // cancel stale results when this slot switches path or unmounts before the IPC resolves
     let active = true;
-    coverCache.load(target, coverOf).then((url) => {
+    coverOf(target).then((url) => {
       if (!active) return;
       loaded = { path: target, src: url };
     });

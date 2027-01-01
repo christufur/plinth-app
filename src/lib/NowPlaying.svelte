@@ -278,14 +278,12 @@
 </section>
 
 <style>
-  /* Fill main edge-to-edge even though +page.svelte pads main for library views. */
   .now-playing {
     container-type: size;
     display: grid;
     grid-template-rows: 52px minmax(0, 1fr) 72px;
     box-sizing: border-box;
-    margin: 0 calc(var(--pad) * -1) -40px;
-    height: calc(100% + 40px);
+    height: 100%;
     background: var(--ground);
     color: var(--text);
     outline: none;

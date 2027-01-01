@@ -11,6 +11,8 @@
     replay,
     moveInQueue,
     moveInContext,
+    removeFromQueue,
+    removeFromContext,
     clearQueue,
     clearHistory,
     toggleShuffle,
@@ -44,14 +46,6 @@
   // "play all" on a big library queues thousands; only the first ones matter here
   const SHOWN = 100;
 
-  function removeQueued(k: number) {
-    player.queue = player.queue.filter((_, i) => i !== k);
-  }
-  function removeFromList(k: number) {
-    const target = abs(k);
-    // target is strictly after player.at, so player.at stays pointing at the playing track
-    player.context = player.context.filter((_, i) => i !== target);
-  }
   function saveAsPlaylist() {
     const id = add();
     if (id) addTracks(id, [...(player.track ? [player.track] : []), ...player.queue, ...rest]);
@@ -163,7 +157,7 @@
               type="button"
               class="remove"
               aria-label="Remove {titleOf(path)} from queue"
-              onclick={() => removeQueued(k)}
+              onclick={() => removeFromQueue(k)}
             >
               <X size={14} />
             </button>
@@ -194,7 +188,7 @@
               type="button"
               class="remove"
               aria-label="Remove {titleOf(path)} from up next"
-              onclick={() => removeFromList(k)}
+              onclick={() => removeFromContext(abs(k))}
             >
               <X size={14} />
             </button>

@@ -1,3 +1,4 @@
+import { coverCache } from "$lib/covers";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -45,25 +46,24 @@ export async function pick() {
   const dir = await open({ directory: true });
   if (dir) load(dir);
 }
-// cover art for a track, cached per path so skipping back or reopening an album doesn't re-read the file
-const covers = new Map<string, Promise<string | null>>();
 // a download's tags are the video's own words; the cleaned pair is what a search matches, and what
 // the Rust side files an album-less track's fetched art under
 export const lookupNames = (t: Track | undefined) => {
   const c = cleanTitle(t?.title ?? "", t?.artist ?? null);
   return { artist: c.artist || null, title: c.title || null };
 };
+// cover art for a track, from the bounded cache when it is there, so skipping back or reopening an
+// album doesn't re-read the file
 export const coverOf = (path: string) =>
-  covers.get(path) ??
-  covers
-    .set(path, invoke<string | null>("cover_art", { path, ...lookupNames(library.tracks.find((t) => t.path === path)) }))
-    .get(path)!;
+  coverCache.load(path, () =>
+    invoke<string | null>("cover_art", { path, ...lookupNames(library.tracks.find((t) => t.path === path)) }),
+  );
 
 // art that only the online look-up has, by path: reactive, so a view already showing the placeholder
 // repaints the moment it lands
 export const fetchedArt = $state({ byPath: {} as Record<string, string> });
 export function setFetchedArt(path: string, url: string) {
-  covers.set(path, Promise.resolve(url));
+  coverCache.set(path, url);
   fetchedArt.byPath[path] = url;
 }
 
