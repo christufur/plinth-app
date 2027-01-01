@@ -10,7 +10,6 @@
   import Minimize2 from "@lucide/svelte/icons/minimize-2";
   import PictureInPicture2 from "@lucide/svelte/icons/picture-in-picture-2";
   import X from "@lucide/svelte/icons/x";
-  import AudioWaveform from "@lucide/svelte/icons/audio-waveform";
   import { player, fmt, upcoming } from "$lib/player.svelte";
   import { library, type Track } from "$lib/library.svelte";
   import { nowCover } from "$lib/popout.svelte";
@@ -20,7 +19,7 @@
   import { ambientEnabled } from "$lib/ambient";
   import Ambient from "$lib/Ambient.svelte";
   import Visualizer from "$lib/Visualizer.svelte";
-  import { nowVisualizer, toggleNowVisualizer } from "$lib/nowVisualizer.svelte";
+  import { nowVisualizer } from "$lib/nowVisualizer.svelte";
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
@@ -62,8 +61,11 @@
   }
 
   let colours = $state(ambientEnabled());
-  // the visualizer's beat also swells the moving background
-  let beat = $state(0);
+  let vizFailed = $state(false);
+  let vizActive = $derived(nowVisualizer.on && !vizFailed);
+  let rootEl = $state<HTMLElement | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
+  let dimFrom = $state(0.45);
   let full = $state(false);
   // macOS draws its window buttons over the top left corner, except in full screen
   const mac = navigator.userAgent.includes("Mac");
@@ -150,6 +152,31 @@
 
   let shown = $derived(nowCover());
 
+  // pass the real start of the lyrics/queue column so dimming follows window width and side panels
+  $effect(() => {
+    const root = rootEl;
+    const panel = panelEl;
+    if (!root || !panel) {
+      dimFrom = 1;
+      return;
+    }
+    const measure = () => {
+      const rr = root.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      if (!rr.width || !pr.width) {
+        dimFrom = 1;
+        return;
+      }
+      const rel = (pr.left - rr.left) / rr.width;
+      dimFrom = rel <= 0.12 ? 0 : Math.min(1, rel);
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    ro.observe(panel);
+    measure();
+    return () => ro.disconnect();
+  });
+
   function selectTab(next: Tab, focus = false) {
     tab = next;
     if (focus) {
@@ -180,12 +207,19 @@
   class="now-playing"
   class:full
   class:idle
-  class:ambient={colours && !!shown}
+  class:ambient={!vizActive && colours && !!shown}
+  class:visual={vizActive}
   aria-label="Now Playing"
   tabindex="-1"
+  bind:this={rootEl}
   {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
 >
-  <Ambient src={shown} enabled={colours} bass={beat} />
+  {#if nowVisualizer.on}
+    <Visualizer cover={shown} playing={player.state === "playing"} {dimFrom} bind:failed={vizFailed} />
+  {/if}
+  {#if !vizActive}
+    <Ambient src={shown} enabled={colours} />
+  {/if}
   <header class="np-top" class:lights={mac && !full && !winFull} data-tauri-drag-region>
     <button
       type="button"
@@ -250,19 +284,6 @@
       <button
         type="button"
         class="icon top-icon"
-        aria-label="Visualizer"
-        aria-pressed={nowVisualizer.on}
-        class:on={nowVisualizer.on}
-        data-tip="Visualizer"
-        data-tip-below
-        data-tip-end
-        onclick={toggleNowVisualizer}
-      >
-        <AudioWaveform size={16} />
-      </button>
-      <button
-        type="button"
-        class="icon top-icon"
         aria-label="Open mini player"
         data-tip="Mini player"
         data-tip-below
@@ -282,9 +303,6 @@
         {:else}
           <ImageIcon size={56} strokeWidth={1.1} />
         {/each}
-        {#if nowVisualizer.on && player.track}
-          <div class="np-dots"><Visualizer cover={shown} playing={player.state === "playing"} onbeat={(b) => (beat = b)} /></div>
-        {/if}
       </div>
 
       <div class="np-caption">
@@ -324,6 +342,7 @@
 
     <div
       class="np-panel-col"
+      bind:this={panelEl}
       role="tabpanel"
       id={tab === "lyrics" ? "np-panel-lyrics" : "np-panel-queue"}
       aria-labelledby={tab === "lyrics" ? "np-tab-lyrics" : "np-tab-queue"}
@@ -428,6 +447,42 @@
   .now-playing.ambient .fmt-tag {
     color: var(--muted);
   }
+  .now-playing.visual {
+    color-scheme: dark;
+    color: var(--text);
+    --muted: color-mix(in srgb, var(--text) 86%, var(--ground));
+    --faint: color-mix(in srgb, var(--text) 76%, var(--ground));
+    --rule: color-mix(in srgb, var(--text) 16%, transparent);
+    --viz-note-top: 64px;
+  }
+  .now-playing.visual .np-top {
+    background: linear-gradient(to bottom, rgb(6 6 10 / 0.78), rgb(6 6 10 / 0.54));
+  }
+  .now-playing.visual .np-bar {
+    background: rgb(6 6 10 / 0.78);
+  }
+  .now-playing.visual .np-sleeve {
+    box-shadow: 0 14px 40px #000a;
+    border-color: rgb(255 255 255 / 0.14);
+  }
+  .now-playing.visual .np-caption {
+    position: relative;
+    z-index: 0;
+  }
+  /* soft dark veil behind title/artist so bright white-cover dots keep >= 4.5:1 contrast */
+  .now-playing.visual .np-caption::before {
+    content: "";
+    position: absolute;
+    inset: -18px -22px -22px -22px;
+    z-index: -1;
+    border-radius: 16px;
+    background: rgb(6 6 10 / 0.84);
+    filter: blur(12px);
+    pointer-events: none;
+  }
+  .now-playing.visual .fmt-tag {
+    color: var(--muted);
+  }
   /* full screen covers the sidebar too: only the cover, the words and the colours */
   .now-playing.full {
     position: fixed;
@@ -435,7 +490,9 @@
     z-index: 50;
     --sleeve: min(40cqw, 58cqh);
   }
-  .now-playing > :not(.ambient) {
+  .np-top,
+  .np-body,
+  .np-bar {
     position: relative;
     z-index: 1;
   }
@@ -566,21 +623,6 @@
     border-radius: var(--radius-row);
     background: var(--surface);
     color: var(--faint);
-  }
-  .np-dots {
-    position: absolute;
-    inset: 0;
-    transition: opacity 200ms ease;
-  }
-  /* the moving cover is the normal picture; the points fade in once it has landed */
-  :global(html.morphing) .np-dots {
-    opacity: 0;
-    transition: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .np-dots {
-      transition: none;
-    }
   }
   .np-sleeve img {
     position: absolute;
@@ -838,6 +880,15 @@
   @container (max-width: 680px) or (max-height: 520px) {
     .now-playing {
       grid-template-rows: 44px minmax(0, 1fr) 64px;
+    }
+    .now-playing.visual {
+      --viz-note-top: 52px;
+    }
+    .now-playing.visual .np-sleeve-col {
+      background: rgb(6 6 10 / 0.74);
+    }
+    .now-playing.visual .np-caption::before {
+      display: none;
     }
     .np-top {
       padding: 0 14px;

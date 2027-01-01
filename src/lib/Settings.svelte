@@ -161,7 +161,7 @@
             <div class="row-info">
               <div class="row-label">Visualizer</div>
               <p class="row-help">
-                The cover turns into points of light that follow the music. For Apple Music songs the Mac asks once for permission to read the Music app's sound. Nothing is recorded.
+                Dots behind Now Playing and the mini player move with the music, in the colours of the cover. For Apple Music songs the Mac asks once for permission to read the Music app's sound. Nothing is recorded.
               </p>
             </div>
             <button type="button" role="switch" aria-checked={nowVisualizer.on} aria-label="Visualizer" class="switch" class:on={nowVisualizer.on} onclick={toggleNowVisualizer}>

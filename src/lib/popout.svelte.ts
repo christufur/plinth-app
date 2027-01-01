@@ -3,6 +3,7 @@ import { player, next, prev, canPrev, canNext, toggleShuffle, cycleRepeat, setVo
 import { library, coverOf, fetchedArt } from "$lib/library.svelte";
 import { ensureCover } from "$lib/online.svelte";
 import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
+import { nowVisualizer } from "$lib/nowVisualizer.svelte";
 
 // The one cover of the playing song: the player bar, Now Playing and the mini player all read it.
 let local = $state<string | null>(null);
@@ -20,6 +21,7 @@ function send() {
     shuffle: player.shuffle,
     repeat: player.repeat,
     volume: player.volume,
+    visualizer: nowVisualizer.on,
   });
 }
 
