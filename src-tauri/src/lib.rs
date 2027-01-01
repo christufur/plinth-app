@@ -462,7 +462,7 @@ fn send(a: &State<Audio>, c: player::Cmd) {
 }
 
 /// File extensions treated as audio, compared case-insensitively.
-const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a"];
+const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a", "aif", "aiff"];
 
 /// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
 /// skipped.
@@ -1525,5 +1525,39 @@ mod tests {
         }];
         write_playlists(&p, &smart).unwrap();
         assert_eq!(read_playlists(&p).unwrap(), smart);
+    }
+
+    #[test]
+    fn writes_tags_on_alac_and_aiff() {
+        let dir = std::env::temp_dir().join("plinth_alac_aiff_tags");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+
+        for name in ["tone.m4a", "tone.aiff"] {
+            let dst = dir.join(name);
+            std::fs::copy(fixtures.join(name), &dst).unwrap();
+            assert!(is_audio(&dst), "{name} should be treated as audio");
+            let t = write_tags_at(
+                &dst,
+                Tags {
+                    title: Some("Tone".into()),
+                    artist: Some("Synth".into()),
+                    album: Some("Tests".into()),
+                    album_artist: Some("Various".into()),
+                    year: Some(2026),
+                    track_no: Some(1),
+                    disc: Some(1),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                (t.title.as_str(), t.artist.as_deref(), t.album.as_deref()),
+                ("Tone", Some("Synth"), Some("Tests"))
+            );
+            assert!(t.secs > 0.03, "{name} duration was {}", t.secs);
+            assert_eq!(read_track(&dst).title, "Tone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

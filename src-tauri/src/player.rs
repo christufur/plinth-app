@@ -363,4 +363,21 @@ mod tests {
         assert!(longest_silence < 100, "a gap of {longest_silence} silent samples at the join");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn decodes_alac_and_aiff_fixtures() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for name in ["tone.m4a", "tone.aiff"] {
+            let path = fixtures.join(name);
+            let (src, secs) = decode(path.to_str().unwrap())
+                .unwrap_or_else(|| panic!("failed to decode {name}"));
+            assert!((secs - 0.05).abs() < 0.02, "{name} duration {secs}");
+            assert_eq!(src.sample_rate().get(), 44_100, "{name} sample rate");
+            let samples: Vec<f32> = src.collect();
+            assert!(samples.len() >= 2000, "{name} yielded {} samples", samples.len());
+            let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+            // ffmpeg's lavfi sine generator outputs at 0.125 (-18 dBFS) by default
+            assert!(peak > 0.1, "{name} decoded to silence (peak {peak})");
+        }
+    }
 }
