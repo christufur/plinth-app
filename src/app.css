@@ -426,6 +426,14 @@ button.row.active .num:first-child {
 .dragging.drag-no * {
   cursor: not-allowed !important;
 }
+/* the row in the hand (reorder.ts): solid, so its words and the row under it do not mix */
+.drag-lift {
+  position: relative;
+  z-index: 3;
+  border-radius: var(--radius-row);
+  background: var(--overlay) !important;
+  box-shadow: 0 6px 18px light-dark(#0002, #0006);
+}
 /* !important: a component's own row styles are more specific than these and would hide the mark */
 .drop-over {
   outline: 2px solid var(--accent) !important;
@@ -445,4 +453,34 @@ button.row.active .num:first-child {
 }
 .drop-after {
   box-shadow: inset 0 -2px 0 var(--accent) !important;
+}
+
+/* a cover moving between two places (motion.ts): only it is captured, so the page stays live */
+:root.morphing {
+  view-transition-name: none;
+}
+/* the place a cover is on its way to shows no empty, shadowed box */
+:root.morphing [data-morph] {
+  background-color: transparent;
+  box-shadow: none;
+}
+::view-transition {
+  pointer-events: none;
+}
+::view-transition-group(cover) {
+  overflow: hidden;
+  border-radius: var(--morph-radius);
+  animation-duration: var(--morph-ms);
+  animation-timing-function: ease-out;
+}
+::view-transition-old(cover),
+::view-transition-new(cover) {
+  width: 100%;
+  height: 100%;
+  animation: none;
+  mix-blend-mode: normal;
+}
+:root.grow::view-transition-old(cover),
+:root:not(.grow)::view-transition-new(cover) {
+  opacity: 0;
 }

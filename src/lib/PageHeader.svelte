@@ -102,7 +102,7 @@
     </button>
   {/if}
   {#if !hasPhoto}
-    <div class="art" class:round>{@render art()}</div>
+    <div class="art" class:round data-morph="{pin.kind}:{pin.id}">{@render art()}</div>
   {/if}
   <div class="info">
     {#if eyebrow}<p class="eyebrow">{eyebrow}</p>{/if}

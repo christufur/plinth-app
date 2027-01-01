@@ -65,7 +65,7 @@
   import TrackTable from "$lib/TrackTable.svelte";
   import Home from "$lib/Home.svelte";
   import State from "$lib/State.svelte";
-  import { calm, slide } from "$lib/motion";
+  import { calm, cut, slide } from "$lib/motion";
   import Recents from "$lib/Recents.svelte";
   import Listening from "$lib/Listening.svelte";
   import TagEditor from "$lib/TagEditor.svelte";
@@ -418,6 +418,7 @@
     if ((e.metaKey || e.ctrlKey) && e.key === "f") {
       e.preventDefault();
       showNowPlaying(false);
+      cut();
       // Now Playing has no search box until it closes
       tick().then(() => strip?.focusSearch());
       return;
@@ -738,7 +739,7 @@
         >
           {#snippet tile(p, _, onkey)}
             {@const ts = tracksOf(p)}
-            <div class="card" data-drop={dropFor(p)}>
+            <div class="card" data-drop={dropFor(p)} data-morph="playlist:{p.id}">
               <MosaicCover paths={mosaicPaths(ts)} />
               <button type="button" class="tile-open" onclick={() => openList(p.id)} onkeydown={onkey}>
                 <span class="card-name">

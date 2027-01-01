@@ -1,13 +1,12 @@
 <script lang="ts">
+  import { arrive, linger } from "$lib/motion";
   import { player } from "$lib/player.svelte";
   import { theme } from "$lib/theme.svelte";
   import { parseCssColor, SATURATE, saturate, scrimStrength, tintForTheme, type Rgb } from "$lib/ambient";
 
   let { src, enabled }: { src: string | null; enabled: boolean } = $props();
 
-  let shown = $state<string | null>(null);
-  let prev = $state<string | null>(null);
-  let fade = $state(false);
+  let shown = $derived(enabled ? src : null);
   let scrim = $state(0.72);
   let root: HTMLElement | null = $state(null);
 
@@ -76,27 +75,13 @@
   }
 
   $effect(() => {
-    const next = enabled ? src : null;
     const el = root;
     const _mode = theme.resolved;
-    if (next === shown) {
-      if (next && el) sample(next, el);
-      return;
-    }
-    prev = shown;
-    shown = next;
-    fade = true;
-    const t = setTimeout(() => {
-      fade = false;
-      prev = null;
-    }, 240);
-    if (next && el) sample(next, el);
-    else scrim = 0;
-    return () => clearTimeout(t);
+    if (shown && el) sample(shown, el);
   });
 </script>
 
-{#if enabled && (shown || prev)}
+{#if shown}
   <div
     class="ambient"
     class:light
@@ -106,13 +91,12 @@
     style:--scrim={String(scrim)}
     style:--saturate={SATURATE}
   >
-    {#if prev}
-      <img class="layer out" class:fade src={prev} alt="" />
-    {/if}
-    {#if shown}
-      <img class="layer in" class:fade src={shown} alt="" />
-      <img class="layer turn" src={shown} alt="" />
-    {/if}
+    {#each [shown] as url (url)}
+      <div class="set" in:arrive={{ duration: 600 }} out:linger={{ duration: 600 }}>
+        <img class="layer in" src={url} alt="" />
+        <img class="layer turn" src={url} alt="" />
+      </div>
+    {/each}
     <div class="scrim"></div>
   </div>
 {/if}
@@ -124,6 +108,12 @@
     overflow: hidden;
     pointer-events: none;
     z-index: 0;
+  }
+  /* opaque, so new colours over old ones are a straight blend */
+  .set {
+    position: absolute;
+    inset: 0;
+    background: var(--ground);
   }
   .layer {
     position: absolute;
@@ -159,25 +149,8 @@
       transform: rotate(215deg) scale(1.7) translate3d(8%, -6%, 0);
     }
   }
-  .layer.out.fade {
-    opacity: 0;
-    transition: opacity 220ms ease;
-  }
-  .layer.in.fade {
-    animation: arrive 220ms ease;
-  }
-  @keyframes arrive {
-    from {
-      opacity: 0;
-    }
-  }
   .moving .layer.in {
     animation: drift 28s ease-in-out infinite alternate;
-  }
-  .moving .layer.in.fade {
-    animation:
-      arrive 220ms ease,
-      drift 28s ease-in-out infinite alternate;
   }
   @keyframes drift {
     from {
@@ -192,13 +165,12 @@
     inset: 0;
     background: var(--ground);
     opacity: var(--scrim, 0.72);
+    transition: opacity 600ms ease;
   }
   @media (prefers-reduced-motion: reduce) {
-    .layer,
     .moving .layer.turn,
     .moving .layer.in,
-    .moving .layer.in.fade,
-    .layer.out.fade {
+    .scrim {
       animation: none;
       transition: none;
     }
