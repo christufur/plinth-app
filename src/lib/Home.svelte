@@ -14,6 +14,7 @@
   import { hasBothSources, hasLocalTrack } from "$lib/sourceMark";
   import Cover from "$lib/Cover.svelte";
   import { edges } from "$lib/shelf";
+  import { go } from "$lib/nav.svelte";
 
   let {
     tracks,
@@ -130,7 +131,14 @@
   }
 </script>
 
-{#snippet albumShelf(title: string, items: AlbumItem<Track>[], openAll?: () => void)}
+{#snippet listeningLink()}
+  <button type="button" class="shelf-link listening-link" onclick={() => go("listening")}>
+    Your listening
+    <ChevronRight size={14} aria-hidden="true" />
+  </button>
+{/snippet}
+
+{#snippet albumShelf(title: string, items: AlbumItem<Track>[], openAll?: () => void, listening = false)}
   <section class="shelf">
     <div class="shelf-head">
       {#if openAll}
@@ -141,6 +149,7 @@
       {:else}
         <h2>{title}</h2>
       {/if}
+      {#if listening}{@render listeningLink()}{/if}
       <div class="shelf-nav">
         <button
           type="button"
@@ -239,7 +248,10 @@
 {/if}
 
 {#if shelves.jumpBackIn.length}
-  {@render albumShelf("Recently played", shelves.jumpBackIn, onopenrecents)}
+  {@render albumShelf("Recently played", shelves.jumpBackIn, onopenrecents, true)}
+{:else if history.plays.length}
+  <!-- too few albums for the shelf, and the page still needs a way in -->
+  <div class="shelf">{@render listeningLink()}</div>
 {/if}
 
 {#if picks.length}
@@ -482,6 +494,14 @@
   .shelf-link:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
+  }
+  .listening-link {
+    margin: 0 auto 0 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .listening-link:hover {
+    color: var(--text);
   }
   .shelf-nav {
     display: flex;

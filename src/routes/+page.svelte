@@ -64,6 +64,7 @@
   import TrackTable from "$lib/TrackTable.svelte";
   import Home from "$lib/Home.svelte";
   import Recents from "$lib/Recents.svelte";
+  import Listening from "$lib/Listening.svelte";
   import TagEditor from "$lib/TagEditor.svelte";
   import SmartEditor from "$lib/SmartEditor.svelte";
   import ImportDialog from "$lib/ImportDialog.svelte";
@@ -581,6 +582,8 @@
         />
       {:else if view === "recents"}
         <Recents byPath={shownByPath} onmenu={menuFor} mixedSources={mixed} />
+      {:else if view === "listening"}
+        <Listening byPath={shownByPath} onmenu={menuFor} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
