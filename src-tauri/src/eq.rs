@@ -318,6 +318,9 @@ pub struct EqSource<S> {
     states: [[BandState; BAND_COUNT]; MAX_CHANNELS],
     /// The frame being summed to mono for the visualizer.
     mix: f32,
+    /// When `Some` and `false`, skips pushing to `spectrum::LOCAL` (used on an outgoing crossfade
+    /// track so two tracks never interleave samples into the single visualizer ring).
+    spectrum_gate: Option<Arc<AtomicBool>>,
 }
 
 impl<S: rodio::Source> EqSource<S> {
@@ -348,7 +351,14 @@ impl<S: rodio::Source> EqSource<S> {
             ramp_frames: 0,
             states: [[BandState::default(); BAND_COUNT]; MAX_CHANNELS],
             mix: 0.0,
+            spectrum_gate: None,
         }
+    }
+
+    /// Attaches an atomic gate that can silence visualizer pushes for this source.
+    pub fn with_spectrum_gate(mut self, gate: Arc<AtomicBool>) -> Self {
+        self.spectrum_gate = Some(gate);
+        self
     }
 
     fn reset_states(&mut self) {
@@ -480,7 +490,9 @@ impl<S: rodio::Source> Iterator for EqSource<S> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let sample = self.filtered()?;
-        if spectrum::ON.load(Ordering::Relaxed) {
+        if spectrum::ON.load(Ordering::Relaxed)
+            && self.spectrum_gate.as_ref().is_none_or(|g| g.load(Ordering::Relaxed))
+        {
             self.mix += sample;
             // the frame is complete
             if self.chan_idx == 0 {

@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { EQ_BANDS, recommendedPreamp, type AudioDevice, type ReplayGainMode } from "./settings";
+import {
+  clampCrossfadeSecs,
+  defaultCrossfadeState,
+  loadAudioObject,
+  parseCrossfade,
+  saveAudioObject,
+  type CrossfadeState,
+} from "./crossfade";
 
 
 export type EqSettings = {
@@ -22,7 +30,6 @@ type DeviceChangedEvent = {
   fallback: boolean;
 };
 
-const STORAGE_KEY = "audio";
 const MIN_GAIN = -12;
 const MAX_GAIN = 12;
 const MIN_PREAMP = -24;
@@ -47,6 +54,7 @@ export const audio = $state({
     mode: "off" as ReplayGainMode,
     preamp: 0,
   } as ReplayGainSettings,
+  crossfade: defaultCrossfadeState() as CrossfadeState,
   // the user's preferred device id; null means follow the system default
   device: null as string | null,
   devices: [] as AudioDevice[],
@@ -60,6 +68,7 @@ export const audio = $state({
 type SavedAudio = {
   eq?: Partial<EqSettings>;
   replaygain?: Partial<ReplayGainSettings>;
+  crossfade?: Partial<CrossfadeState>;
   device?: string | null;
 };
 
@@ -69,50 +78,45 @@ function isReplayGainMode(v: unknown): v is ReplayGainMode {
 
 function loadSaved() {
   if (typeof localStorage === "undefined") return;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const saved = JSON.parse(raw) as SavedAudio | null;
-    if (!saved || typeof saved !== "object") return;
+  const saved = loadAudioObject(localStorage) as SavedAudio | null;
+  if (!saved) return;
 
-    if (saved.eq && typeof saved.eq === "object") {
-      if (typeof saved.eq.enabled === "boolean") {
-        audio.eq.enabled = saved.eq.enabled;
-      }
-      if (
-        Array.isArray(saved.eq.gains) &&
-        saved.eq.gains.length === EQ_BANDS.length &&
-        saved.eq.gains.every((g) => typeof g === "number" && Number.isFinite(g))
-      ) {
-        audio.eq.gains = saved.eq.gains.map((g) => clamp(g, MIN_GAIN, MAX_GAIN));
-      }
-      if (typeof saved.eq.autoPreamp === "boolean") {
-        audio.eq.autoPreamp = saved.eq.autoPreamp;
-      }
-      if (audio.eq.autoPreamp) {
-        audio.eq.preamp = recommendedPreamp(audio.eq.gains);
-      } else if (typeof saved.eq.preamp === "number" && Number.isFinite(saved.eq.preamp)) {
-        audio.eq.preamp = clamp(saved.eq.preamp, MIN_PREAMP, MAX_PREAMP);
-      }
+  if (saved.eq && typeof saved.eq === "object") {
+    if (typeof saved.eq.enabled === "boolean") {
+      audio.eq.enabled = saved.eq.enabled;
     }
+    if (
+      Array.isArray(saved.eq.gains) &&
+      saved.eq.gains.length === EQ_BANDS.length &&
+      saved.eq.gains.every((g) => typeof g === "number" && Number.isFinite(g))
+    ) {
+      audio.eq.gains = saved.eq.gains.map((g) => clamp(g, MIN_GAIN, MAX_GAIN));
+    }
+    if (typeof saved.eq.autoPreamp === "boolean") {
+      audio.eq.autoPreamp = saved.eq.autoPreamp;
+    }
+    if (audio.eq.autoPreamp) {
+      audio.eq.preamp = recommendedPreamp(audio.eq.gains);
+    } else if (typeof saved.eq.preamp === "number" && Number.isFinite(saved.eq.preamp)) {
+      audio.eq.preamp = clamp(saved.eq.preamp, MIN_PREAMP, MAX_PREAMP);
+    }
+  }
 
-    if (saved.replaygain && typeof saved.replaygain === "object") {
-      if (isReplayGainMode(saved.replaygain.mode)) {
-        audio.replaygain.mode = saved.replaygain.mode;
-      }
-      if (typeof saved.replaygain.preamp === "number" && Number.isFinite(saved.replaygain.preamp)) {
-        audio.replaygain.preamp = clamp(saved.replaygain.preamp, MIN_PREAMP, MAX_PREAMP);
-      }
+  if (saved.replaygain && typeof saved.replaygain === "object") {
+    if (isReplayGainMode(saved.replaygain.mode)) {
+      audio.replaygain.mode = saved.replaygain.mode;
     }
+    if (typeof saved.replaygain.preamp === "number" && Number.isFinite(saved.replaygain.preamp)) {
+      audio.replaygain.preamp = clamp(saved.replaygain.preamp, MIN_PREAMP, MAX_PREAMP);
+    }
+  }
 
-    if (typeof saved.device === "string" && saved.device.length > 0) {
-      audio.device = saved.device;
-    } else if (saved.device === null) {
-      audio.device = null;
-    }
-  } catch {
-    // a broken save only resets audio preferences, never the app start
-    localStorage.removeItem(STORAGE_KEY);
+  audio.crossfade = parseCrossfade(saved.crossfade);
+
+  if (typeof saved.device === "string" && saved.device.length > 0) {
+    audio.device = saved.device;
+  } else if (saved.device === null) {
+    audio.device = null;
   }
 }
 
@@ -129,9 +133,13 @@ function save() {
       mode: audio.replaygain.mode,
       preamp: audio.replaygain.preamp,
     },
+    crossfade: {
+      enabled: audio.crossfade.enabled,
+      secs: clampCrossfadeSecs(audio.crossfade.secs),
+    },
     device: audio.device,
   };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  saveAudioObject(localStorage, payload);
 }
 
 const report = (what: string) => (e: unknown) => {
@@ -190,6 +198,16 @@ export function setReplaygain(patch: Partial<ReplayGainSettings>) {
   }
   save();
   return syncReplaygain();
+}
+
+export function setCrossfade(patch: Partial<CrossfadeState>) {
+  if (typeof patch.enabled === "boolean") {
+    audio.crossfade.enabled = patch.enabled;
+  }
+  if (typeof patch.secs === "number" && Number.isFinite(patch.secs)) {
+    audio.crossfade.secs = clampCrossfadeSecs(patch.secs);
+  }
+  save();
 }
 
 export function setDevice(id: string | null) {

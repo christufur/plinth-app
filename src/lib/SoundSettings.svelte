@@ -25,30 +25,41 @@
     type ReplayGainMode,
     type ReplayGainState,
   } from "$lib/settings";
+  import {
+    CROSSFADE_DEFAULT,
+    CROSSFADE_MAX,
+    CROSSFADE_MIN,
+    defaultCrossfadeState,
+    type CrossfadeState,
+  } from "$lib/crossfade";
 
   let {
     devices = [],
     deviceId = null,
     eq = defaultEqState(),
     replaygain = defaultReplayGainState(),
+    crossfade = defaultCrossfadeState(),
     loadingDevices = false,
     error = null,
     onrefreshdevices,
     ondevice,
     oneq,
     onreplaygain,
+    oncrossfade,
     ondismisserror,
   }: {
     devices?: readonly AudioDevice[];
     deviceId?: string | null;
     eq?: EqState;
     replaygain?: ReplayGainState;
+    crossfade?: CrossfadeState;
     loadingDevices?: boolean;
     error?: string | null;
     onrefreshdevices?: () => void;
     ondevice?: (id: string | null) => void;
     oneq?: (patch: Partial<EqState>) => void;
     onreplaygain?: (next: ReplayGainState) => void;
+    oncrossfade?: (patch: Partial<CrossfadeState>) => void;
     ondismisserror?: () => void;
   } = $props();
 
@@ -308,6 +319,46 @@
       >
         0 dB
       </button>
+    </div>
+  </section>
+
+  <section class="setting-block" aria-labelledby="crossfade-heading">
+    <div class="setting-row flush">
+      <div class="row-info">
+        <h2 id="crossfade-heading" class="row-label">Crossfade</h2>
+        <p class="row-help">
+          Fade out the end of one song as the next starts. Works for your own files, not Apple Music songs. Songs that follow each other on an album still play without a gap.
+        </p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={crossfade.enabled}
+        aria-label="Enable crossfade"
+        class="switch"
+        class:on={crossfade.enabled}
+        onclick={() => oncrossfade?.({ enabled: !crossfade.enabled })}
+      >
+        <span class="thumb"></span>
+      </button>
+    </div>
+
+    <div class="preamp-row">
+      <label class="preamp-label" for="crossfade-secs">Fade length</label>
+      <input
+        id="crossfade-secs"
+        class="hslider"
+        type="range"
+        min={CROSSFADE_MIN}
+        max={CROSSFADE_MAX}
+        step="1"
+        value={crossfade.secs}
+        disabled={!crossfade.enabled}
+        aria-valuetext={`${crossfade.secs} ${crossfade.secs === 1 ? "second" : "seconds"}`}
+        oninput={(e) => oncrossfade?.({ secs: +e.currentTarget.value })}
+        ondblclick={() => oncrossfade?.({ secs: CROSSFADE_DEFAULT })}
+      />
+      <span class="db-readout">{crossfade.enabled ? `${crossfade.secs} s` : "Off"}</span>
     </div>
   </section>
 </div>

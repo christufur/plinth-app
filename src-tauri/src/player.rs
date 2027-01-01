@@ -14,22 +14,39 @@
 //! | `audio_device_changed` | [`DeviceChanged`]          | the active output switches, falls back, or recovers    |
 //!
 //! The queue itself lives in the frontend. Gapless playback works by staging the next track with
-//! [`Cmd::Preload`]: it is decoded and appended behind the current one, so rodio runs straight
-//! from one into the other with no silence. A staged track is wrapped in [`Staged`] so it can be
-//! cancelled before it plays, and so the thread can tell when the hand-over happened.
+//! [`Cmd::Preload`] (`fade_secs == 0.0`): it is decoded and appended behind the current one, so
+//! rodio runs straight from one into the other with no silence. A staged track is wrapped in
+//! [`Staged`] so it can be cancelled before it plays, and so the thread can tell when the hand-over
+//! happened.
+//!
+//! When `fade_secs > 0.0` (and both tracks have known lengths), the staged track waits decoded off
+//! the player until `fade_secs` remain on the current track. At that point the current player
+//! becomes the outgoing player on the shared mixer, fading out per sample via [`Fade`], while a new
+//! player starts the incoming track fading in on an equal-power curve. A [`SoftLimiter`] on the
+//! mixer output keeps summed peaks below `1.0` during the overlap and is a bit-identical
+//! passthrough otherwise.
 //!
 //! Every decoded source is wrapped in a per-track [`GainSource`] (ReplayGain) and the live
-//! [`EqSource`] (10-band equalizer) before it reaches the player.
+//! [`EqSource`] (10-band equalizer) before it reaches [`Fade`] and the player.
 use crate::eq::{EqSource, EqState};
 use crate::replaygain::{GainSource, ReplayGain, ReplayGainState};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+/// Maximum crossfade length accepted from the frontend, in seconds.
+pub const MAX_CROSSFADE_SECS: f64 = 12.0;
+
+/// Below this remaining duration a fade is too brief to be useful; hand over cleanly instead.
+const MIN_FADE_SECS: f64 = 0.05;
+
+/// Linear passthrough ceiling of [`soft_limit`]; peaks above this bend smoothly toward `1.0`.
+const SOFT_LIMIT_KNEE: f32 = 0.90;
 
 /// How many 100 ms ticks between periodic device-list checks (~2 seconds) when a specific device
 /// is preferred or no output device is currently open.
@@ -178,9 +195,10 @@ pub enum Cmd {
     /// starting this many seconds in (clamped to its length). Emits `track_changed` and
     /// `state_changed`, or `play_failed` if the file cannot be decoded.
     Play(String, f64),
-    /// Stage this file to start the moment the current track ends, replacing any earlier staged
-    /// one. `None` only cancels the staged track. Ignored when nothing is playing.
-    Preload(Option<String>),
+    /// Stage this file to start at the end of the current track, replacing any earlier staged one.
+    /// `fade_secs <= 0.0` stages it gaplessly; `fade_secs > 0.0` stages a crossfade of up to that
+    /// many seconds. `None` only cancels the staged track. Ignored when nothing is playing.
+    Preload(Option<String>, f64),
     /// Pause playback, keeping the position.
     Pause,
     /// Resume after [`Cmd::Pause`].
@@ -208,14 +226,336 @@ fn decode(path: &str) -> Option<(Decoded, f64)> {
     Some((src, secs))
 }
 
+/// A decoded source wrapped with per-track ReplayGain and the shared live equalizer.
+type Wrapped = EqSource<GainSource<Decoded>>;
+
 /// Wraps a decoded source with its per-track ReplayGain and the shared live equalizer.
 fn wrap_source(
     src: Decoded,
     rg: ReplayGain,
     rg_state: &Arc<ReplayGainState>,
     eq_state: &Arc<EqState>,
-) -> EqSource<GainSource<Decoded>> {
+) -> Wrapped {
     EqSource::new(GainSource::new(src, rg, Arc::clone(rg_state)), Arc::clone(eq_state))
+}
+
+/// Computes the effective crossfade length in seconds for transitioning from a track of
+/// `current_secs` to one of `next_secs`.
+///
+/// Returns `0.0` (gapless) when crossfade is off or either track has unknown length (`0.0`).
+/// Short tracks cap the fade to at most half of either track's length so fade-in and fade-out
+/// never overlap and each track plays at least half its length before fading out.
+pub fn effective_fade_secs(requested: f64, current_secs: f64, next_secs: f64) -> f64 {
+    if !requested.is_finite() || requested <= 0.0 {
+        return 0.0;
+    }
+    if !current_secs.is_finite()
+        || current_secs <= 0.0
+        || !next_secs.is_finite()
+        || next_secs <= 0.0
+    {
+        return 0.0;
+    }
+    requested.min(current_secs * 0.5).min(next_secs * 0.5)
+}
+
+/// Equal-power fade-in gain at `frame` of `total_frames`: `sin(pi/2 * t)`.
+#[inline]
+pub fn equal_power_in(frame: u64, total_frames: u64) -> f32 {
+    if total_frames == 0 || frame >= total_frames {
+        return 1.0;
+    }
+    let t = frame as f64 / total_frames as f64;
+    (std::f64::consts::FRAC_PI_2 * t).sin() as f32
+}
+
+/// Equal-power fade-out gain at `frame` of `total_frames`: `cos(pi/2 * t)`.
+#[inline]
+pub fn equal_power_out(frame: u64, total_frames: u64) -> f32 {
+    if total_frames == 0 || frame >= total_frames {
+        return 0.0;
+    }
+    let t = frame as f64 / total_frames as f64;
+    (std::f64::consts::FRAC_PI_2 * t).cos() as f32
+}
+
+/// Smooth soft-knee peak limiter used while two crossfading tracks sum on the mixer.
+///
+/// Untouched up to [`SOFT_LIMIT_KNEE`]; above that a `tanh` knee keeps peaks strictly below `1.0`
+/// even when two full-scale tracks sum to `sqrt(2)` at the midpoint.
+#[inline]
+pub fn soft_limit(sample: f32) -> f32 {
+    let abs = sample.abs();
+    if !(abs > SOFT_LIMIT_KNEE) {
+        return sample;
+    }
+    let headroom = 1.0 - SOFT_LIMIT_KNEE;
+    sample.signum() * (SOFT_LIMIT_KNEE + headroom * ((abs - SOFT_LIMIT_KNEE) / headroom).tanh())
+}
+
+/// Mixer-output wrapper that applies [`soft_limit`] only while `active` is set (during a crossfade)
+/// and passes samples through bit-identically otherwise.
+struct SoftLimiter<S> {
+    inner: S,
+    active: Arc<AtomicBool>,
+}
+
+impl<S: Iterator<Item = rodio::Sample>> Iterator for SoftLimiter<S> {
+    type Item = rodio::Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next()?;
+        if self.active.load(Ordering::Relaxed) {
+            Some(soft_limit(sample))
+        } else {
+            Some(sample)
+        }
+    }
+}
+
+impl<S: rodio::Source> rodio::Source for SoftLimiter<S> {
+    #[inline]
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    #[inline]
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.inner.try_seek(pos)
+    }
+}
+
+/// Lock-free control flags shared between [`Engine`] and a [`Fade`] source on the audio callback.
+struct FadeControl {
+    /// Set to silence and end the source on the very next sample.
+    cancelled: AtomicBool,
+    /// Set on seek to jump any in-progress fade-in straight to unity gain.
+    finish_in: AtomicBool,
+    /// Non-zero once a fade-out has been triggered; stores the fade length in microseconds.
+    fade_out_us: AtomicU64,
+}
+
+impl FadeControl {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            finish_in: AtomicBool::new(false),
+            fade_out_us: AtomicU64::new(0),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    fn finish_fade_in(&self) {
+        self.finish_in.store(true, Ordering::Release);
+    }
+
+    fn start_fade_out(&self, secs: f64) {
+        if !secs.is_finite() || secs <= 0.0 {
+            self.cancel();
+            return;
+        }
+        let us = (secs * 1_000_000.0).round() as u64;
+        self.fade_out_us.store(us.max(1), Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FadeMode {
+    Pass,
+    FadeIn {
+        frame: u64,
+        total_frames: u64,
+    },
+    FadeOut {
+        frame: u64,
+        total_frames: u64,
+        start_gain: f32,
+    },
+    Done,
+}
+
+/// Per-sample equal-power fade wrapper driven by [`FadeControl`].
+///
+/// Advances by audio frames rather than wall clock, so pausing the player freezes the fade at the
+/// exact sample and resuming continues seamlessly. When idle (`Pass`), samples pass through
+/// bit-identical.
+struct Fade<S> {
+    inner: S,
+    control: Arc<FadeControl>,
+    mode: FadeMode,
+    channels: usize,
+    sample_rate: u32,
+    chan_idx: usize,
+    frame_gain: f32,
+}
+
+impl<S: rodio::Source> Fade<S> {
+    fn pass(inner: S, control: Arc<FadeControl>) -> Self {
+        let sample_rate = inner.sample_rate().get();
+        let channels = (inner.channels().get() as usize).max(1);
+        Self {
+            inner,
+            control,
+            mode: FadeMode::Pass,
+            channels,
+            sample_rate,
+            chan_idx: 0,
+            frame_gain: 1.0,
+        }
+    }
+
+    fn fade_in(inner: S, secs: f64, control: Arc<FadeControl>) -> Self {
+        let sample_rate = inner.sample_rate().get();
+        let channels = (inner.channels().get() as usize).max(1);
+        let mode = if secs.is_finite() && secs > 0.0 {
+            let total_frames = ((secs * sample_rate as f64).round() as u64).max(1);
+            FadeMode::FadeIn {
+                frame: 0,
+                total_frames,
+            }
+        } else {
+            FadeMode::Pass
+        };
+        Self {
+            inner,
+            control,
+            mode,
+            channels,
+            sample_rate,
+            chan_idx: 0,
+            frame_gain: 1.0,
+        }
+    }
+}
+
+impl<S: rodio::Source> Iterator for Fade<S> {
+    type Item = rodio::Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.mode == FadeMode::Done || self.control.cancelled.load(Ordering::Acquire) {
+            self.mode = FadeMode::Done;
+            return None;
+        }
+        if self.chan_idx == 0 {
+            self.sample_rate = self.inner.sample_rate().get();
+            self.channels = (self.inner.channels().get() as usize).max(1);
+
+            if !matches!(self.mode, FadeMode::FadeOut { .. }) {
+                let out_us = self.control.fade_out_us.load(Ordering::Acquire);
+                if out_us > 0 {
+                    let secs = out_us as f64 / 1_000_000.0;
+                    let total_frames = ((secs * self.sample_rate as f64).round() as u64).max(1);
+                    let start_gain = match self.mode {
+                        FadeMode::FadeIn { frame, total_frames: in_total } => {
+                            equal_power_in(frame, in_total)
+                        }
+                        _ => 1.0,
+                    };
+                    self.mode = FadeMode::FadeOut {
+                        frame: 0,
+                        total_frames,
+                        start_gain,
+                    };
+                }
+            }
+
+            if matches!(self.mode, FadeMode::FadeIn { .. })
+                && self.control.finish_in.load(Ordering::Acquire)
+            {
+                self.mode = FadeMode::Pass;
+            }
+
+            match &mut self.mode {
+                FadeMode::Pass => {
+                    self.frame_gain = 1.0;
+                }
+                FadeMode::FadeIn { frame, total_frames } => {
+                    if *frame >= *total_frames {
+                        self.mode = FadeMode::Pass;
+                        self.frame_gain = 1.0;
+                    } else {
+                        self.frame_gain = equal_power_in(*frame, *total_frames);
+                        *frame += 1;
+                    }
+                }
+                FadeMode::FadeOut { frame, total_frames, start_gain } => {
+                    if *frame >= *total_frames {
+                        self.mode = FadeMode::Done;
+                        return None;
+                    }
+                    self.frame_gain = *start_gain * equal_power_out(*frame, *total_frames);
+                    *frame += 1;
+                }
+                FadeMode::Done => return None,
+            }
+        }
+
+        let sample = self.inner.next()?;
+        self.chan_idx += 1;
+        if self.chan_idx >= self.channels {
+            self.chan_idx = 0;
+        }
+        if self.mode == FadeMode::Pass && self.frame_gain == 1.0 {
+            Some(sample)
+        } else {
+            Some(sample * self.frame_gain)
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<S: rodio::Source> rodio::Source for Fade<S> {
+    #[inline]
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+
+    #[inline]
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.chan_idx = 0;
+        if matches!(self.mode, FadeMode::FadeIn { .. }) {
+            self.mode = FadeMode::Pass;
+            self.frame_gain = 1.0;
+        }
+        self.inner.try_seek(pos)
+    }
 }
 
 /// A source queued behind the current track that the audio thread can still drop before it plays.
@@ -274,24 +614,51 @@ impl<S: rodio::Source> rodio::Source for Staged<S> {
     }
 }
 
-/// The audio thread's record of the track staged behind the current one: the [`Staged`] source
-/// itself is owned by the player, so this keeps the other end of its flags.
-struct Preloaded {
-    /// The staged file, sent with `track_changed` when it starts.
-    path: String,
-    /// Its length in seconds, which becomes the reported duration once it starts.
-    secs: f64,
-    /// Shared with the [`Staged`] source; set to cancel it.
-    cancel: Arc<AtomicBool>,
-    /// Shared with the [`Staged`] source; set once it starts playing.
-    started: Arc<AtomicBool>,
+/// The audio thread's record of the staged next track: either appended directly behind the
+/// current one for sample-exact gapless hand-over, or held decoded until the crossfade window.
+enum Preloaded {
+    Gapless {
+        /// The staged file, sent with `track_changed` when it starts.
+        path: String,
+        /// Its length in seconds, which becomes the reported duration once it starts.
+        secs: f64,
+        /// Shared with the [`Staged`] source; set to cancel it.
+        cancel: Arc<AtomicBool>,
+        /// Shared with the [`Staged`] source; set once it starts playing.
+        started: Arc<AtomicBool>,
+        /// Control handle for the staged track's [`Fade`], adopted once it becomes current.
+        fade: Arc<FadeControl>,
+        /// Visualizer gate for the staged track's [`EqSource`], adopted once it becomes current.
+        spectrum: Arc<AtomicBool>,
+    },
+    Crossfade {
+        path: String,
+        secs: f64,
+        /// The originally requested fade length, preserved if the device reopens before the fade.
+        requested_fade: f64,
+        /// Effective fade length capped to half of both tracks' durations.
+        fade_secs: f64,
+        source: Wrapped,
+        spectrum: Arc<AtomicBool>,
+    },
 }
 
-/// An open OS audio sink and the [`rodio::Player`] attached to its mixer.
+/// A fading-out track playing on its own [`rodio::Player`] beside the incoming track.
+struct Outgoing {
+    player: rodio::Player,
+    fade: Arc<FadeControl>,
+}
+
+/// An open OS audio sink and the [`rodio::Player`]s attached to its mixer.
 struct AudioOutput {
     /// Kept alive for the lifetime of playback; dropping stops the OS stream.
     _sink: rodio::MixerDeviceSink,
+    /// Shared mixer feeding `_sink` through [`SoftLimiter`].
+    mixer: rodio::mixer::Mixer,
+    /// Enables [`SoftLimiter`] only while an outgoing crossfade track is playing.
+    fading: Arc<AtomicBool>,
     player: rodio::Player,
+    outgoing: Option<Outgoing>,
     /// The cpal id of the device this sink opened.
     active_id: Option<String>,
     /// `true` when the user preferred another device and this sink is the system default fallback.
@@ -376,11 +743,23 @@ fn open_output(preferred: Option<&str>, volume: f32) -> Option<AudioOutput> {
             (sink, active_id, false)
         }
     };
-    let player = rodio::Player::connect_new(sink.mixer());
+    let cfg = sink.config();
+    let (mixer, mix_out) = rodio::mixer::mixer(cfg.channel_count(), cfg.sample_rate());
+    // Keep the inner mixer attached to the OS sink across player swaps.
+    mixer.add(rodio::source::Zero::new(cfg.channel_count(), cfg.sample_rate()));
+    let fading = Arc::new(AtomicBool::new(false));
+    sink.mixer().add(SoftLimiter {
+        inner: mix_out,
+        active: Arc::clone(&fading),
+    });
+    let player = rodio::Player::connect_new(&mixer);
     player.set_volume(volume);
     Some(AudioOutput {
         _sink: sink,
+        mixer,
+        fading,
         player,
+        outgoing: None,
         active_id,
         fallback,
         refused: refused && fallback,
@@ -396,6 +775,8 @@ struct Engine {
     output: Option<AudioOutput>,
     preferred_device: Option<String>,
     current_path: Option<String>,
+    current_fade: Option<Arc<FadeControl>>,
+    current_spectrum: Option<Arc<AtomicBool>>,
     duration: f64,
     pos_offset: f64,
     last_pos: f64,
@@ -426,6 +807,8 @@ impl Engine {
             output,
             preferred_device: None,
             current_path: None,
+            current_fade: None,
+            current_spectrum: None,
             duration: 0.0,
             pos_offset: 0.0,
             last_pos: 0.0,
@@ -436,6 +819,22 @@ impl Engine {
             device_check_ticks: 0,
             error_cooldown_ticks: 0,
             last_device_event: Some(initial_event),
+        }
+    }
+
+    fn stop_outgoing(&mut self) {
+        if let Some(out) = &mut self.output {
+            if let Some(og) = out.outgoing.take() {
+                og.fade.cancel();
+                og.player.stop();
+            }
+            out.fading.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_preloaded(&mut self) {
+        if let Some(Preloaded::Gapless { cancel, .. }) = self.preloaded.take() {
+            cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -467,21 +866,29 @@ impl Engine {
         }
     }
 
-    /// Checks whether the player moved on to the staged track by itself and announces it.
+    /// Checks whether the player moved on to a gapless staged track by itself and announces it.
     fn announce_switch(&mut self) -> bool {
-        if !self.preloaded.as_ref().is_some_and(|p| p.started.load(Ordering::SeqCst)) {
+        let ready = matches!(
+            &self.preloaded,
+            Some(Preloaded::Gapless { started, .. }) if started.load(Ordering::SeqCst)
+        );
+        if !ready {
             return false;
         }
-        let p = self.preloaded.take().unwrap();
-        self.current_path = Some(p.path.clone());
-        self.duration = p.secs;
+        let Some(Preloaded::Gapless { path, secs, fade, spectrum, .. }) = self.preloaded.take() else {
+            return false;
+        };
+        self.current_path = Some(path.clone());
+        self.current_fade = Some(fade);
+        self.current_spectrum = Some(spectrum);
+        self.duration = secs;
         self.pos_offset = 0.0;
         self.last_pos = 0.0;
-        let _ = self.app.emit("track_changed", &p.path);
+        let _ = self.app.emit("track_changed", &path);
         true
     }
 
-    fn stage_track(&mut self, path: String) {
+    fn stage_track(&mut self, path: String, fade_secs: f64) {
         let Some(out) = &self.output else {
             return;
         };
@@ -490,20 +897,98 @@ impl Engine {
         }
         if let Some((inner, secs)) = decode(&path) {
             let rg = crate::replaygain::read_from_path(Path::new(&path));
-            let inner = wrap_source(inner, rg, &self.rg_state, &self.eq_state);
-            let cancel = Arc::new(AtomicBool::new(false));
-            let started = Arc::new(AtomicBool::new(false));
-            out.player.append(Staged {
-                inner,
-                cancel: Arc::clone(&cancel),
-                started: Arc::clone(&started),
-            });
-            self.preloaded = Some(Preloaded { path, secs, cancel, started });
+            let spectrum = Arc::new(AtomicBool::new(true));
+            let wrapped = wrap_source(inner, rg, &self.rg_state, &self.eq_state)
+                .with_spectrum_gate(Arc::clone(&spectrum));
+            let eff = effective_fade_secs(fade_secs, self.duration, secs);
+            if eff > 0.0 {
+                self.preloaded = Some(Preloaded::Crossfade {
+                    path,
+                    secs,
+                    requested_fade: fade_secs,
+                    fade_secs: eff,
+                    source: wrapped,
+                    spectrum,
+                });
+            } else {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let started = Arc::new(AtomicBool::new(false));
+                let fade = Arc::new(FadeControl::new());
+                out.player.append(Staged {
+                    inner: Fade::pass(wrapped, Arc::clone(&fade)),
+                    cancel: Arc::clone(&cancel),
+                    started: Arc::clone(&started),
+                });
+                self.preloaded = Some(Preloaded::Gapless {
+                    path,
+                    secs,
+                    cancel,
+                    started,
+                    fade,
+                    spectrum,
+                });
+            }
         }
     }
 
+    /// Starts the staged crossfade track on a fresh player and begins fading out the current one.
+    fn begin_crossfade(&mut self, actual_fade: f64) {
+        let Some(Preloaded::Crossfade { path, secs, source, spectrum, .. }) = self.preloaded.take() else {
+            return;
+        };
+        let Some(out) = &mut self.output else {
+            return;
+        };
+        if let Some(og) = out.outgoing.take() {
+            og.fade.cancel();
+            og.player.stop();
+        }
+        if let Some(old_spec) = self.current_spectrum.take() {
+            old_spec.store(false, Ordering::Relaxed);
+        }
+
+        let fade_active = actual_fade >= MIN_FADE_SECS && !out.player.empty();
+        let new_fade = Arc::new(FadeControl::new());
+
+        if fade_active {
+            if let Some(old_fade) = self.current_fade.take() {
+                old_fade.start_fade_out(actual_fade);
+                let new_player = rodio::Player::connect_new(&out.mixer);
+                new_player.set_volume(self.volume);
+                let old_player = std::mem::replace(&mut out.player, new_player);
+                out.outgoing = Some(Outgoing {
+                    player: old_player,
+                    fade: old_fade,
+                });
+                out.fading.store(true, Ordering::Release);
+            } else {
+                out.player.clear();
+                out.fading.store(false, Ordering::Relaxed);
+            }
+            out.player.append(Fade::fade_in(source, actual_fade, Arc::clone(&new_fade)));
+        } else {
+            if let Some(old_fade) = self.current_fade.take() {
+                old_fade.cancel();
+            }
+            out.player.clear();
+            out.fading.store(false, Ordering::Relaxed);
+            out.player.append(Fade::pass(source, Arc::clone(&new_fade)));
+        }
+        out.player.play();
+
+        self.current_path = Some(path.clone());
+        self.current_fade = Some(new_fade);
+        self.current_spectrum = Some(spectrum);
+        self.duration = secs;
+        self.pos_offset = 0.0;
+        self.last_pos = 0.0;
+        self.paused = false;
+        let _ = self.app.emit("track_changed", &path);
+    }
+
     /// Reopens the output sink for `preferred_device`, preserving the current track, position,
-    /// play/pause state and staged track.
+    /// play/pause state and staged track. Any in-progress outgoing crossfade is dropped so the new
+    /// song continues cleanly on the reopened device.
     fn reopen(&mut self, force_emit: bool) {
         let had_loaded = self.output.as_ref().is_some_and(|o| !o.player.empty());
         let resume_pos = if had_loaded { self.current_pos() } else { self.last_pos };
@@ -512,7 +997,18 @@ impl Engine {
         } else {
             self.paused
         };
-        let staged_path = self.preloaded.take().map(|p| p.path);
+        let staged_next = match self.preloaded.take() {
+            Some(Preloaded::Gapless { path, .. }) => Some((path, 0.0)),
+            Some(Preloaded::Crossfade { path, requested_fade, .. }) => Some((path, requested_fade)),
+            None => None,
+        };
+        self.stop_outgoing();
+        if let Some(old_fade) = self.current_fade.take() {
+            old_fade.cancel();
+        }
+        if let Some(old_spec) = self.current_spectrum.take() {
+            old_spec.store(false, Ordering::Relaxed);
+        }
         // close the previous stream before opening the new one (exclusive backends like ALSA/WASAPI)
         self.output = None;
         self.output = open_output(self.preferred_device.as_deref(), self.volume);
@@ -522,7 +1018,10 @@ impl Engine {
                 if let Some(path) = self.current_path.clone() {
                     if let Some((src, secs)) = decode(&path) {
                         let rg = crate::replaygain::read_from_path(Path::new(&path));
-                        let mut wrapped = wrap_source(src, rg, &self.rg_state, &self.eq_state);
+                        let spectrum = Arc::new(AtomicBool::new(true));
+                        let fade = Arc::new(FadeControl::new());
+                        let mut wrapped = wrap_source(src, rg, &self.rg_state, &self.eq_state)
+                            .with_spectrum_gate(Arc::clone(&spectrum));
                         self.duration = secs;
                         let mut offset = 0.0;
                         if resume_pos > 0.0 {
@@ -538,14 +1037,16 @@ impl Engine {
                         if was_paused {
                             out.player.pause();
                         }
-                        out.player.append(wrapped);
+                        out.player.append(Fade::pass(wrapped, Arc::clone(&fade)));
                         if !was_paused {
                             out.player.play();
                         }
+                        self.current_fade = Some(fade);
+                        self.current_spectrum = Some(spectrum);
                         self.paused = was_paused;
                         self.was_playing = !was_paused;
-                        if let Some(next_path) = staged_path {
-                            self.stage_track(next_path);
+                        if let Some((next_path, fade_secs)) = staged_next {
+                            self.stage_track(next_path, fade_secs);
                         }
                     }
                 }
@@ -563,6 +1064,7 @@ impl Engine {
     }
 
     fn play(&mut self, path: String, start: f64) {
+        self.stop_outgoing();
         if self.output.is_none() {
             self.output = open_output(self.preferred_device.as_deref(), self.volume);
             self.emit_device_changed(false);
@@ -582,7 +1084,10 @@ impl Engine {
             return;
         };
         let rg = crate::replaygain::read_from_path(Path::new(&path));
-        let mut src = wrap_source(src, rg, &self.rg_state, &self.eq_state);
+        let spectrum = Arc::new(AtomicBool::new(true));
+        let fade = Arc::new(FadeControl::new());
+        let mut src = wrap_source(src, rg, &self.rg_state, &self.eq_state)
+            .with_spectrum_gate(Arc::clone(&spectrum));
         self.duration = secs;
         let mut offset = 0.0;
         // seek the decoder before it is appended, so no sound from the start comes out first
@@ -593,31 +1098,37 @@ impl Engine {
                 offset = target;
             }
         }
+        if let Some(old_fade) = self.current_fade.take() {
+            old_fade.cancel();
+        }
+        if let Some(old_spec) = self.current_spectrum.take() {
+            old_spec.store(false, Ordering::Relaxed);
+        }
         // also throws away a staged track
         out.player.clear();
         self.preloaded = None;
         self.current_path = Some(path.clone());
+        self.current_fade = Some(fade.clone());
+        self.current_spectrum = Some(spectrum);
         self.pos_offset = offset;
         self.last_pos = offset;
         self.paused = false;
-        out.player.append(src);
+        out.player.append(Fade::pass(src, fade));
         out.player.play();
         let _ = self.app.emit("track_changed", &path);
         let _ = self.app.emit("state_changed", "playing");
     }
 
-    fn preload(&mut self, path: Option<String>) {
+    fn preload(&mut self, path: Option<String>, fade_secs: f64) {
         // the staged one may have begun since the tick: then it is the track on now, and the
         // frontend needs to hear it before anything else. Its own next preload arrives once it
         // has, so this one is stale and staging it would be wrong
         if self.announce_switch() {
             return;
         }
-        if let Some(old) = self.preloaded.take() {
-            old.cancel.store(true, Ordering::SeqCst);
-        }
+        self.cancel_preloaded();
         if let Some(path) = path {
-            self.stage_track(path);
+            self.stage_track(path, fade_secs);
         }
     }
 
@@ -625,13 +1136,21 @@ impl Engine {
         self.paused = true;
         if let Some(out) = &self.output {
             out.player.pause();
+            if let Some(og) = &out.outgoing {
+                og.player.pause();
+            }
         }
         let _ = self.app.emit("state_changed", "paused");
     }
 
     fn stop(&mut self) {
-        if let Some(old) = self.preloaded.take() {
-            old.cancel.store(true, Ordering::SeqCst);
+        self.stop_outgoing();
+        self.cancel_preloaded();
+        if let Some(old_fade) = self.current_fade.take() {
+            old_fade.cancel();
+        }
+        if let Some(old_spec) = self.current_spectrum.take() {
+            old_spec.store(false, Ordering::Relaxed);
         }
         if let Some(out) = &self.output {
             out.player.clear();
@@ -659,11 +1178,18 @@ impl Engine {
         if let Some(out) = &self.output {
             self.paused = false;
             out.player.play();
+            if let Some(og) = &out.outgoing {
+                og.player.play();
+            }
             let _ = self.app.emit("state_changed", "playing");
         }
     }
 
     fn seek(&mut self, secs: f64) {
+        self.stop_outgoing();
+        if let Some(fade) = &self.current_fade {
+            fade.finish_fade_in();
+        }
         let max = if self.duration > 0.0 {
             self.duration
         } else {
@@ -686,6 +1212,9 @@ impl Engine {
         self.volume = v.clamp(0.0, 1.0);
         if let Some(out) = &self.output {
             out.player.set_volume(self.volume);
+            if let Some(og) = &out.outgoing {
+                og.player.set_volume(self.volume);
+            }
         }
     }
 
@@ -746,7 +1275,36 @@ impl Engine {
             }
         }
 
-        let switched = already_switched || self.announce_switch();
+        if let Some(out) = &mut self.output {
+            if out.outgoing.as_ref().is_some_and(|og| og.player.empty()) {
+                out.outgoing = None;
+                out.fading.store(false, Ordering::Relaxed);
+            }
+        }
+
+        let mut switched = already_switched || self.announce_switch();
+        if !switched {
+            if let Some(Preloaded::Crossfade { fade_secs, .. }) = &self.preloaded {
+                let fade_secs = *fade_secs;
+                let (empty, is_paused) = match &self.output {
+                    Some(out) => (out.player.empty(), out.player.is_paused()),
+                    None => (true, true),
+                };
+                if empty && self.was_playing {
+                    // Track ran out earlier than its reported duration: start the staged track cleanly
+                    self.begin_crossfade(0.0);
+                    switched = true;
+                } else if !empty && !is_paused {
+                    let pos = self.current_pos();
+                    let remaining = (self.duration - pos).max(0.0);
+                    if remaining <= fade_secs {
+                        self.begin_crossfade(remaining.min(fade_secs));
+                        switched = true;
+                    }
+                }
+            }
+        }
+
         let (empty, is_paused) = match &self.output {
             Some(out) => (out.player.empty(), out.player.is_paused()),
             None => (true, true),
@@ -760,6 +1318,8 @@ impl Engine {
         }
         if self.was_playing && empty {
             let ended = self.current_path.take();
+            self.current_fade = None;
+            self.current_spectrum = None;
             self.pos_offset = 0.0;
             self.last_pos = 0.0;
             self.paused = false;
@@ -794,7 +1354,7 @@ pub fn spawn(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainSta
             };
             match cmd {
                 Ok(Cmd::Play(path, start)) => engine.play(path, start),
-                Ok(Cmd::Preload(path)) => engine.preload(path),
+                Ok(Cmd::Preload(path, fade_secs)) => engine.preload(path, fade_secs),
                 Ok(Cmd::Pause) => engine.pause(),
                 Ok(Cmd::Resume) => engine.resume(),
                 Ok(Cmd::Stop) => engine.stop(),
@@ -1009,5 +1569,151 @@ mod tests {
             // ffmpeg's lavfi sine generator outputs at 0.125 (-18 dBFS) by default
             assert!(peak > 0.1, "{name} decoded to silence (peak {peak})");
         }
+    }
+
+    #[test]
+    fn equal_power_curve_keeps_constant_power_and_smooth_steps() {
+        let total = 48_000_u64;
+        let mut prev_in = -1.0_f32;
+        let mut prev_out = 2.0_f32;
+        for frame in (0..total).step_by(97) {
+            let g_in = equal_power_in(frame, total);
+            let g_out = equal_power_out(frame, total);
+            let power = g_in * g_in + g_out * g_out;
+            assert!((power - 1.0).abs() < 1e-5, "frame {frame}: g_in={g_in} g_out={g_out} power={power}");
+            assert!(g_in >= prev_in, "fade-in must be monotonic");
+            assert!(g_out <= prev_out, "fade-out must be monotonic");
+            prev_in = g_in;
+            prev_out = g_out;
+        }
+        assert_eq!(equal_power_in(0, total), 0.0);
+        assert_eq!(equal_power_out(0, total), 1.0);
+        assert!((equal_power_in(total / 2, total) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!((equal_power_out(total / 2, total) - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert_eq!(equal_power_in(total, total), 1.0);
+        assert_eq!(equal_power_out(total, total), 0.0);
+    }
+
+    #[test]
+    fn effective_fade_length_respects_short_songs_and_unknown_durations() {
+        // normal long songs keep the requested fade
+        assert_eq!(effective_fade_secs(6.0, 200.0, 180.0), 6.0);
+        assert_eq!(effective_fade_secs(12.0, 30.0, 30.0), 12.0);
+        // short current or next song caps at half its length
+        assert_eq!(effective_fade_secs(6.0, 8.0, 200.0), 4.0);
+        assert_eq!(effective_fade_secs(12.0, 200.0, 10.0), 5.0);
+        assert_eq!(effective_fade_secs(12.0, 6.0, 10.0), 3.0);
+        // disabled, negative, non-finite or unknown length -> gapless (0.0)
+        assert_eq!(effective_fade_secs(0.0, 200.0, 200.0), 0.0);
+        assert_eq!(effective_fade_secs(-3.0, 200.0, 200.0), 0.0);
+        assert_eq!(effective_fade_secs(f64::NAN, 200.0, 200.0), 0.0);
+        assert_eq!(effective_fade_secs(6.0, 0.0, 200.0), 0.0);
+        assert_eq!(effective_fade_secs(6.0, 200.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn fade_out_ends_after_fade_and_steps_per_frame_for_stereo() {
+        // 1 second stereo constant 1.0 at 1000 Hz = 1000 frames = 2000 samples
+        let ctrl = Arc::new(FadeControl::new());
+        let src = SamplesBuffer::new(nz!(2), nz!(1000), vec![1.0_f32; 2000]);
+        let mut fade = Fade::pass(src, Arc::clone(&ctrl));
+
+        // 100 frames (200 samples) pass through bit-identical before fade-out triggers
+        for _ in 0..200 {
+            assert_eq!(fade.next().unwrap().to_bits(), 1.0_f32.to_bits());
+        }
+
+        // Trigger a 250 ms (250 frame = 500 sample) fade-out
+        ctrl.start_fade_out(0.25);
+        let faded: Vec<f32> = fade.collect();
+        assert_eq!(faded.len(), 500, "outgoing source must end right after the fade");
+        // Stereo pairs must get identical gain and change smoothly each frame
+        let mut max_step = 0.0_f32;
+        for f in 0..250 {
+            let l = faded[f * 2];
+            let r = faded[f * 2 + 1];
+            assert_eq!(l, r, "stereo channels diverged at frame {f}");
+            let expected = equal_power_out(f as u64, 250);
+            assert!((l - expected).abs() < 1e-6);
+            if f > 0 {
+                max_step = max_step.max((faded[(f - 1) * 2] - l).abs());
+            }
+        }
+        assert!(max_step < 0.01, "per-frame step was too coarse: {max_step}");
+    }
+
+    #[test]
+    fn fade_cancel_in_the_middle_stops_at_once() {
+        let ctrl = Arc::new(FadeControl::new());
+        let src = SamplesBuffer::new(nz!(1), nz!(1000), vec![0.8_f32; 1000]);
+        let mut fade = Fade::pass(src, Arc::clone(&ctrl));
+
+        ctrl.start_fade_out(0.5);
+        for _ in 0..100 {
+            assert!(fade.next().is_some());
+        }
+        ctrl.cancel();
+        assert_eq!(fade.next(), None, "cancelled outgoing source must yield None immediately");
+        assert_eq!(fade.next(), None);
+    }
+
+    #[test]
+    fn fade_in_reaches_unity_and_seek_finishes_fade_in_at_once() {
+        // Complete fade-in over 200 frames, then bit-identical passthrough
+        let ctrl = Arc::new(FadeControl::new());
+        let src = SamplesBuffer::new(nz!(1), nz!(1000), vec![0.5_f32; 400]);
+        let out: Vec<f32> = Fade::fade_in(src, 0.2, ctrl).collect();
+        assert_eq!(out.len(), 400);
+        assert_eq!(out[0], 0.0);
+        assert!((out[100] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        for &s in &out[200..] {
+            assert_eq!(s.to_bits(), 0.5_f32.to_bits());
+        }
+
+        // Seeking mid-fade-in jumps straight to unity gain
+        let ctrl2 = Arc::new(FadeControl::new());
+        let src2 = SamplesBuffer::new(nz!(1), nz!(1000), vec![0.5_f32; 400]);
+        let mut fade2 = Fade::fade_in(src2, 0.2, Arc::clone(&ctrl2));
+        for _ in 0..20 {
+            let _ = fade2.next();
+        }
+        fade2.try_seek(Duration::from_millis(50)).unwrap();
+        assert_eq!(fade2.next().unwrap().to_bits(), 0.5_f32.to_bits());
+    }
+
+    #[test]
+    fn soft_limiter_prevents_clipping_during_crossfade_and_bypasses_when_inactive() {
+        // Inactive limiter is bit-identical even above 1.0
+        let active = Arc::new(AtomicBool::new(false));
+        let raw = vec![0.0_f32, -0.5, 0.95, 1.35, -1.4];
+        let bypassed: Vec<f32> = SoftLimiter {
+            inner: SamplesBuffer::new(nz!(1), nz!(48_000), raw.clone()),
+            active: Arc::clone(&active),
+        }
+        .collect();
+        for (a, b) in raw.iter().zip(bypassed.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        // Two full-scale tracks crossfading through a mixer + active SoftLimiter never exceed 1.0
+        active.store(true, Ordering::Release);
+        let (mixer, mix_out) = rodio::mixer::mixer(nz!(1), nz!(1000));
+        let out_ctrl = Arc::new(FadeControl::new());
+        out_ctrl.start_fade_out(0.2);
+        let in_ctrl = Arc::new(FadeControl::new());
+        mixer.add(Fade::pass(SamplesBuffer::new(nz!(1), nz!(1000), vec![1.0_f32; 200]), out_ctrl));
+        mixer.add(Fade::fade_in(SamplesBuffer::new(nz!(1), nz!(1000), vec![1.0_f32; 200]), 0.2, in_ctrl));
+
+        let mixed: Vec<f32> = SoftLimiter {
+            inner: mix_out,
+            active,
+        }
+        .collect();
+        assert_eq!(mixed.len(), 200);
+        let peak = mixed.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.95 && peak < 1.0, "expected smoothly limited peak near 1.0, got {peak}");
+        // Below the knee, soft_limit is bit-identical
+        assert_eq!(soft_limit(0.85).to_bits(), 0.85_f32.to_bits());
+        assert_eq!(soft_limit(-0.85).to_bits(), (-0.85_f32).to_bits());
     }
 }
