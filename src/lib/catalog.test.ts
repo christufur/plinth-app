@@ -7,8 +7,7 @@ import {
   groupResults,
   indexLibrary,
   matchLibrary,
-  type CatalogItem,
-} from "./catalog";
+  type CatalogItem, moreAlbums } from "./catalog";
 import type { Track } from "./library.svelte";
 
 const item = (extra: Partial<CatalogItem> = {}): CatalogItem => ({
@@ -104,4 +103,18 @@ describe("groupResults and errorKind", () => {
     expect(errorKind("Apple refused (403)")).toBe("wait");
     expect(errorKind("Could not reach Apple: timed out")).toBe("offline");
   });
+});
+
+test("more albums: not owned, newest first, no repeat singles", () => {
+  const index = indexLibrary([
+    { path: "1", title: "Rain", artist: "North Hall", album_artist: null, album: "Glass Field", secs: 100 } as Track,
+  ]);
+  const album = (title: string, released: string) =>
+    ({ kind: "album", id: title, title, artist: "North Hall", album: title, cover: null, released, secs: null, explicit: false, url: "" });
+  const got = moreAlbums(
+    [album("Glass Field", "2020-01-01"), album("Old", "2001-01-01"), album("Rain - Single", "2024-01-01"), album("New - Single", "2025-01-01"), album("Old", "2000-01-01")],
+    index,
+    "North Hall",
+  );
+  expect(got.map((i) => i.title)).toEqual(["New - Single", "Old"]);
 });

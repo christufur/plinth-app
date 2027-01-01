@@ -4,6 +4,7 @@ import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
 import { isApplePath, isApplePlaylistId } from "$lib/apple.svelte";
+import { removePhoto, useOwnPhoto } from "$lib/artistPhoto.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
@@ -79,6 +80,13 @@ export async function collectionMenu(
         ? [
             { text: "Move up", enabled: !!move.up, action: () => move.up?.() },
             { text: "Move down", enabled: !!move.down, action: () => move.down?.() },
+          ]
+        : []),
+      ...(pin.kind === "artist"
+        ? [
+            { item: "Separator" as const },
+            { text: "Use own picture…", action: () => void useOwnPhoto(pin.id) },
+            { text: "Remove picture", action: () => void removePhoto(pin.id) },
           ]
         : []),
       ...(hasEdit

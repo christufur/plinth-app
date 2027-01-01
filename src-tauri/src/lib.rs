@@ -38,6 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
 mod apple;
+mod artist;
 mod catalog;
 mod eq;
 mod online;
@@ -1864,7 +1865,11 @@ pub fn run() {
             set_now_playing,
             catalog::catalog_charts,
             catalog::catalog_search,
-            catalog::catalog_album
+            catalog::catalog_album,
+            catalog::catalog_artist_albums,
+            artist::artist_photo,
+            artist::set_artist_photo,
+            artist::remove_artist_photo
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -107,6 +107,28 @@ export function matchLibrary(item: CatalogItem, index: LibraryIndex): Track | nu
   return null;
 }
 
+/**
+ * An artist's catalogue albums the library does not have: newest first, without singles that only
+ * repeat a song the library has, at most `max`.
+ */
+export function moreAlbums(items: CatalogItem[], index: LibraryIndex, artist: string, max = 20): CatalogItem[] {
+  const who = norm(artist);
+  const songs = new Set((index.artist.get(who) ?? []).map((t) => norm(t.title)));
+  const seen = new Set<string>();
+  return items
+    .filter((i) => i.kind === "album" && !matchLibrary(i, index) && !index.album.has(pair(norm(i.title), who)))
+    .sort((a, b) => (b.released ?? "").localeCompare(a.released ?? ""))
+    .filter((i) => {
+      const title = norm(i.title);
+      const single = /\s-\ssingle$/i.test(i.title);
+      // clean and explicit copies of one album
+      if (seen.has(title) || (single && songs.has(norm(i.title.replace(/\s-\ssingle$/i, ""))))) return false;
+      seen.add(title);
+      return true;
+    })
+    .slice(0, max);
+}
+
 export function groupResults(items: CatalogItem[]): {
   songs: CatalogItem[];
   albums: CatalogItem[];

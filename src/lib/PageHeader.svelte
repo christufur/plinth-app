@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import type { Credit } from "$lib/artistPhoto.svelte";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import Pin from "@lucide/svelte/icons/pin";
   import Play from "@lucide/svelte/icons/play";
@@ -15,6 +17,7 @@
     eyebrow,
     coverPath,
     photo = null,
+    credit = null,
     round = false,
     pin,
     empty = false,
@@ -32,6 +35,8 @@
     coverPath: string | null;
     // an artist's picture: it fills the header in place of the cover art
     photo?: string | null;
+    // who made the photo: licences ask for it to be seen
+    credit?: Credit | null;
     round?: boolean;
     pin: PinTarget;
     empty?: boolean;
@@ -90,6 +95,12 @@
       <div class="scrim"></div>
     {/if}
   </div>
+  {#if hasPhoto && credit}
+    {@const c = credit}
+    <button type="button" class="credit" onclick={() => c.page.startsWith("https://commons.wikimedia.org/") && openUrl(c.page)}>
+      Photo: {c.author}, {c.license}
+    </button>
+  {/if}
   {#if !hasPhoto}
     <div class="art" class:round>{@render art()}</div>
   {/if}
@@ -194,6 +205,28 @@
   }
   .picture.in + .scrim {
     opacity: 1;
+  }
+  .credit {
+    all: unset;
+    position: absolute;
+    top: 8px;
+    right: var(--pad);
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 2px 6px;
+    border-radius: var(--radius-small);
+    background: rgb(0 0 0 / 0.5);
+    color: rgb(255 255 255 / 0.85);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .credit:hover {
+    text-decoration: underline;
+  }
+  .credit:focus-visible {
+    outline: 2px solid #fff;
   }
   .art {
     position: relative;
