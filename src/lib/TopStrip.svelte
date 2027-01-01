@@ -176,6 +176,13 @@
     justify-content: center;
     align-self: stretch;
     min-width: 0;
+    container-type: inline-size;
+  }
+  /* too little room for a readable title: none at all */
+  @container (max-width: 90px) {
+    .heading {
+      visibility: hidden;
+    }
   }
   /* clicks pass to the drag region under it */
   .heading {
