@@ -1,0 +1,17 @@
+{
+  "feed": {
+    "title": "Top Songs",
+    "country": "us",
+    "results": [
+      {
+        "artistName": "North Hall",
+        "id": "2001",
+        "name": "Static Bloom",
+        "releaseDate": "2026-10-17",
+        "kind": "songs",
+        "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/11/22/33/cover.jpg/100x100bb.jpg",
+        "url": "https://music.apple.com/us/album/static-bloom/2000?i=2001"
+      }
+    ]
+  }
+}

@@ -1,0 +1,101 @@
+// @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
+import { describe, expect, test } from "bun:test";
+import {
+  appleMusicUrl,
+  countryFromLocale,
+  errorKind,
+  groupResults,
+  matchLibrary,
+  type CatalogItem,
+} from "./catalog";
+import type { Track } from "./library.svelte";
+
+const item = (extra: Partial<CatalogItem> = {}): CatalogItem => ({
+  kind: "song",
+  id: "1",
+  title: "Static Bloom",
+  artist: "North Hall",
+  album: "Glass Field",
+  cover: null,
+  released: null,
+  secs: 201,
+  explicit: false,
+  url: "https://music.apple.com/us/album/static-bloom/2000?i=2001",
+  ...extra,
+});
+
+const track = (extra: Partial<Track> = {}): Track => ({
+  path: "/music/static.flac",
+  title: "Static Bloom",
+  artist: "North Hall",
+  album_artist: null,
+  album: "Glass Field",
+  track_no: 1,
+  disc: 1,
+  year: 2026,
+  isrc: null,
+  genre: null,
+  secs: 201,
+  added: 0,
+  ...extra,
+});
+
+describe("matchLibrary", () => {
+  test("matches same normalised title and artist", () => {
+    expect(matchLibrary(item(), [track()])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ title: "Static Bloom (feat. Guest)" }), [track()])?.path).toBe("/music/static.flac");
+  });
+
+  test("rejects a length more than 3 seconds off", () => {
+    expect(matchLibrary(item({ secs: 210 }), [track({ secs: 201 })])).toBeNull();
+    expect(matchLibrary(item({ secs: 203 }), [track({ secs: 201 })])?.path).toBe("/music/static.flac");
+  });
+
+  test("skips length when either side is unknown", () => {
+    expect(matchLibrary(item({ secs: null }), [track({ secs: 90 })])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(item({ secs: 201 }), [track({ secs: 0 })])?.path).toBe("/music/static.flac");
+  });
+
+  test("matches an album by album title and artist", () => {
+    const album = item({ kind: "album", title: "Glass Field", album: "Glass Field", secs: null });
+    expect(matchLibrary(album, [track()])?.path).toBe("/music/static.flac");
+    expect(matchLibrary(album, [track({ album: "Other" })])).toBeNull();
+  });
+});
+
+describe("appleMusicUrl", () => {
+  test("keeps https music.apple.com and itunes.apple.com", () => {
+    expect(appleMusicUrl("https://music.apple.com/us/album/x/1")).toContain("music.apple.com");
+    expect(appleMusicUrl("https://itunes.apple.com/us/album/x/1")).toContain("itunes.apple.com");
+  });
+
+  test("rejects other hosts and schemes", () => {
+    expect(appleMusicUrl("http://music.apple.com/us/album/x/1")).toBeNull();
+    expect(appleMusicUrl("https://evil.example/music.apple.com")).toBeNull();
+    expect(appleMusicUrl("javascript:alert(1)")).toBeNull();
+  });
+});
+
+describe("countryFromLocale", () => {
+  test("reads the region, else us", () => {
+    expect(countryFromLocale("en-GB")).toBe("gb");
+    expect(countryFromLocale("ja-JP")).toBe("jp");
+    expect(countryFromLocale("en")).toBe("us");
+    expect(countryFromLocale("")).toBe("us");
+  });
+});
+
+describe("groupResults and errorKind", () => {
+  test("splits songs, albums and artists", () => {
+    const g = groupResults([item(), item({ kind: "album", id: "2" }), item({ kind: "artist", id: "3" })]);
+    expect(g.songs).toHaveLength(1);
+    expect(g.albums).toHaveLength(1);
+    expect(g.artists).toHaveLength(1);
+  });
+
+  test("maps Apple refusals and offline errors", () => {
+    expect(errorKind("Apple refused (429)")).toBe("wait");
+    expect(errorKind("Apple refused (403)")).toBe("wait");
+    expect(errorKind("Could not reach Apple: timed out")).toBe("offline");
+  });
+});
