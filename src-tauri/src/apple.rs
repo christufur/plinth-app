@@ -435,6 +435,22 @@ fn clamp_pos(pos: f64, duration: f64) -> f64 {
     }
 }
 
+/// Whether `StartupTimeout` is allowed to send `stop` to Music.app: only if Music's current
+/// track is still our song or nothing is playing. Never stops a song the user started in Music.
+pub fn should_stop_music_on_timeout(
+    expected_pid: &str,
+    current_pid: Option<&str>,
+    current_state: MusicPlayerState,
+) -> bool {
+    if current_state == MusicPlayerState::Stopped {
+        return true;
+    }
+    let Some(cur) = current_pid.and_then(normalize_persistent_id) else {
+        return true;
+    };
+    normalize_persistent_id(expected_pid).is_some_and(|exp| exp == cur)
+}
+
 /// Pure playback state machine for the Apple Music engine.
 #[derive(Clone, Debug, Default)]
 pub struct AppleStateMachine {
@@ -471,6 +487,11 @@ impl AppleStateMachine {
     /// Whether the state machine currently tracks an active Apple song.
     pub fn has_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Persistent ID of the currently active track, if any.
+    pub fn active_persistent_id(&self) -> Option<&str> {
+        self.active.as_ref().map(|t| t.persistent_id.as_str())
     }
 
     /// Takes any detached track so an explicit Resume can re-play it from its saved position.
@@ -532,8 +553,9 @@ impl AppleStateMachine {
                 if gen != self.active_gen {
                     return out;
                 }
-                self.active = None;
+                let prev_pos = self.active.take().map_or(0.0, |t| t.last_pos);
                 if fatal {
+                    self.detached = Some((path.clone(), prev_pos));
                     out.push(SmEvent::StateChanged(PlaybackState::Paused));
                     out.push(SmEvent::PlaybackError {
                         path: Some(path),
@@ -615,16 +637,15 @@ impl AppleStateMachine {
                 if gen != self.active_gen {
                     return out;
                 }
-                if let Some(t) = &self.active {
-                    if !t.confirmed {
-                        let path = t.path.clone();
-                        self.active = None;
-                        out.push(SmEvent::StateChanged(PlaybackState::Paused));
-                        out.push(SmEvent::PlaybackError {
-                            path: Some(path),
-                            message: "Apple Music did not start playback. Check your internet connection and Apple Music subscription.".into(),
-                        });
-                    }
+                if self.active.as_ref().is_some_and(|t| !t.confirmed) {
+                    let t = self.active.take().unwrap();
+                    let path = t.path.clone();
+                    self.detached = Some((t.path, t.last_pos));
+                    out.push(SmEvent::StateChanged(PlaybackState::Paused));
+                    out.push(SmEvent::PlaybackError {
+                        path: Some(path),
+                        message: "Apple Music did not start playback. Check your internet connection and Apple Music subscription.".into(),
+                    });
                 }
             }
         }
@@ -2313,6 +2334,21 @@ mod macos {
                 if let Some((gen, started_at)) = self.sm.unconfirmed_started_at() {
                     if self.now_ms().saturating_sub(started_at) >= STARTUP_TIMEOUT.as_millis() as u64 {
                         self.pending_start_seek = None;
+                        if is_music_running() {
+                            if let (Some(app), Some(expected_pid)) = (
+                                self.sb_app.clone(),
+                                self.sm.active_persistent_id().map(str::to_owned),
+                            ) {
+                                let (cur_pid, cur_state, _, _) = poll_music_state(&app);
+                                if should_stop_music_on_timeout(
+                                    &expected_pid,
+                                    cur_pid.as_deref(),
+                                    cur_state,
+                                ) {
+                                    let _: () = unsafe { msg_send![&*app, stop] };
+                                }
+                            }
+                        }
                         self.dispatch(SmInput::StartupTimeout { gen });
                         return;
                     }
@@ -2871,6 +2907,8 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, SmEvent::PlayFailed { .. })));
         assert!(!sm.should_poll());
         assert!(!sm.has_active());
+        // Detached keeps (path, pos) so pressing Play/Resume later can retry.
+        assert_eq!(sm.take_detached(), Some((format!("apple:{ID_A}"), 0.0)));
     }
 
     #[test]
@@ -2898,12 +2936,12 @@ mod tests {
         assert!(!ev.iter().any(|e| matches!(e, SmEvent::TrackEnded(_))));
         assert!(!sm.should_poll());
 
-        // Offline / startup stall timeout emits paused + clear message, no crash or loop.
+        // Offline / startup stall timeout emits paused + clear message, preserves detached, no crash or loop.
         sm.handle(SmInput::CmdPlay {
             gen: 2,
             path: format!("apple:{ID_B}"),
             persistent_id: ID_B.into(),
-            start_at: 0.0,
+            start_at: 25.0,
             duration: 180.0,
             now_ms: 10_000,
         });
@@ -2916,6 +2954,18 @@ mod tests {
                 if p == &format!("apple:{ID_B}") && message.contains("internet connection")
         ));
         assert!(!sm.should_poll());
+        assert_eq!(sm.take_detached(), Some((format!("apple:{ID_B}"), 25.0)));
+    }
+
+    #[test]
+    fn timeout_stop_guard_only_stops_our_song_or_empty_player() {
+        assert!(should_stop_music_on_timeout(ID_A, Some(ID_A), MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(ID_A, Some(&ID_A.to_lowercase()), MusicPlayerState::Paused));
+        assert!(should_stop_music_on_timeout(ID_A, None, MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Stopped));
+        // Never stop a different song the user started inside Music.app.
+        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Playing));
+        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Paused));
     }
 
     #[test]
