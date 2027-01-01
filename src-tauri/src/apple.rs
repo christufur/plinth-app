@@ -1294,6 +1294,14 @@ pub fn spawn(app: AppHandle) -> AppleHandle {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn spawn_test<F>(emit: F) -> AppleHandle
+where
+    F: Fn(SmEvent) + Send + 'static,
+{
+    macos::spawn_with_emitter(emit)
+}
+
 #[cfg(not(target_os = "macos"))]
 mod stub {
     use super::*;

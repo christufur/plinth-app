@@ -2313,4 +2313,227 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Cmd::Play(p, _)) if p == "/new.wav"));
         assert!(rx.try_recv().is_err());
     }
+
+    /// Runs the 4 final live macOS Music.app verification scenarios (numbers only, no names):
+    /// 1) Apple -> file -> another Apple within 100 ms (second Apple plays >= 5 s, late Stop ignored)
+    /// 2) Apple -> file A -> file B within 20 ms during a library read (B starts, A never starts)
+    /// 3) start_at play then shutdown during the mute (Music volume matches before)
+    /// 4) favorites load then Pause immediately (ms until Music pauses)
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "controls live macOS Music.app"]
+    fn live_engine_final_scenarios() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        fn music_vol() -> i32 {
+            let out = std::process::Command::new("osascript")
+                .args(["-e", "tell application \"Music\" to get sound volume"])
+                .output()
+                .expect("osascript volume");
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .expect("parse volume")
+        }
+
+        fn music_state() -> String {
+            let out = std::process::Command::new("osascript")
+                .args(["-e", "tell application \"Music\" to get player state as text"])
+                .output()
+                .expect("osascript state");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        let events: Arc<Mutex<Vec<(u128, apple::SmEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+        let t0 = Instant::now();
+        let ev_clone = Arc::clone(&events);
+        let handle = apple::spawn_test(move |ev| {
+            ev_clone.lock().unwrap().push((t0.elapsed().as_millis(), ev));
+        });
+
+        let (ltx, lrx) = mpsc::channel();
+        handle.send(apple::Cmd::Library {
+            local_folder: None,
+            reply: ltx,
+        });
+        let tracks = lrx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let cands: Vec<&Track> = tracks.iter().filter(|t| t.secs >= 30.0).take(2).collect();
+        assert_eq!(cands.len(), 2, "need 2 Apple songs >= 30s");
+        let (a1, a2) = (cands[0].path.clone(), cands[1].path.clone());
+
+        // --- Scenario 1: Apple #1 -> file (gen 2) -> Apple #2 (gen 3) within 100 ms ---
+        handle.send(apple::Cmd::Play {
+            gen: 1,
+            path: a1.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(1800));
+
+        // Simulate Apple -> file (gen 2, Stop sent from spawned thread ~40 ms later) -> Apple #2 (gen 3) within 100 ms!
+        let h_stop = handle.clone();
+        let stop_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            h_stop.stop_and_wait(2, Duration::from_secs(2))
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        handle.send(apple::Cmd::Play {
+            gen: 3,
+            path: a2.clone(),
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        let late_stop_acked = stop_thread.join().unwrap();
+        assert!(late_stop_acked, "late Stop(gen 2) must still ack its waiter");
+
+        // Confirm Apple #2 plays for >= 5 s uninterrupted!
+        std::thread::sleep(Duration::from_secs(6));
+        let a2_pos_end = events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                apple::SmEvent::Position(p, _) => Some(*p),
+                _ => None,
+            })
+            .unwrap_or(0.0);
+        let st_after_s1 = music_state();
+        println!(
+            "scenario1 (Apple->file->Apple <100ms): late_stop_acked={}, music_state={}, a2_pos={:.2}s",
+            late_stop_acked, st_after_s1, a2_pos_end
+        );
+        assert_eq!(st_after_s1, "playing");
+        assert!(a2_pos_end >= 5.0, "expected Apple #2 to play >= 5s, got {a2_pos_end:.2}s");
+
+        // --- Scenario 2: Apple -> file A (gen 4) -> file B (gen 5) within 20 ms during a library read ---
+        let (rl_tx, rl_rx) = mpsc::channel();
+        handle.send(apple::Cmd::Library {
+            local_folder: None,
+            reply: rl_tx,
+        });
+        std::thread::sleep(Duration::from_millis(20));
+
+        let router = Arc::new(Mutex::new(Router {
+            active: ActiveEngine::Local,
+            gen: 4,
+            volume: 0.25,
+            local_folder: None,
+            waiting: Some(vec![player::Cmd::Play("/file-A.wav".into(), 0.0)]),
+        }));
+        let (local_tx_raw, local_rx) = mpsc::channel::<player::Cmd>();
+        let local_tx = Arc::new(Mutex::new(local_tx_raw));
+
+        let t_s2 = Instant::now();
+        let stop_done_at: Arc<Mutex<Option<u128>>> = Arc::new(Mutex::new(None));
+
+        let (h_a, r_a, tx_a) = (handle.clone(), Arc::clone(&router), Arc::clone(&local_tx));
+        let th_a = std::thread::spawn(move || {
+            finish_apple_to_local(4, &r_a, &tx_a, |g, timeout| h_a.stop_and_wait(g, timeout));
+        });
+
+        // 15 ms later (within 20 ms), user picks file B (gen 5)!
+        std::thread::sleep(Duration::from_millis(15));
+        {
+            let mut r = router.lock().unwrap();
+            r.gen = 5;
+            r.waiting = Some(vec![player::Cmd::Play("/file-B.wav".into(), 0.0)]);
+        }
+        let (h_b, r_b, tx_b, stop_at_b) = (
+            handle.clone(),
+            Arc::clone(&router),
+            Arc::clone(&local_tx),
+            Arc::clone(&stop_done_at),
+        );
+        let th_b = std::thread::spawn(move || {
+            finish_apple_to_local(5, &r_b, &tx_b, |g, timeout| {
+                let ok = h_b.stop_and_wait(g, timeout);
+                *stop_at_b.lock().unwrap() = Some(t_s2.elapsed().as_millis());
+                ok
+            });
+        });
+
+        let first_local = local_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let b_started_ms = t_s2.elapsed().as_millis();
+        th_a.join().unwrap();
+        th_b.join().unwrap();
+        let stop_ms = stop_done_at.lock().unwrap().unwrap_or(0);
+        let gap_ms = b_started_ms.saturating_sub(stop_ms);
+        assert!(local_rx.try_recv().is_err(), "no extra local Play should fire");
+        let started_path = match first_local {
+            player::Cmd::Play(p, _) => p,
+            _ => panic!("expected Play"),
+        };
+        println!(
+            "scenario2 (Apple->A->B <20ms during library read): started={}, stop_at={}ms, b_start={}ms, stop_to_b={}ms",
+            started_path, stop_ms, b_started_ms, gap_ms
+        );
+        assert_eq!(started_path, "/file-B.wav", "file A must never start");
+        let _ = rl_rx.recv_timeout(Duration::from_secs(15));
+
+        // --- Scenario 3: start_at play, then shutdown during the mute -> volume restored ---
+        let vol_before = 72;
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &format!("tell application \"Music\" to set sound volume to {vol_before}")])
+            .status();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(music_vol(), vol_before);
+
+        handle.send(apple::Cmd::Play {
+            gen: 6,
+            path: a1.clone(),
+            start_at: 20.0,
+            volume: 0.25,
+        });
+        // Wait briefly for handle_play to arm the mute and call playOnce:YES, then shutdown during mute.
+        std::thread::sleep(Duration::from_millis(120));
+        let t_shut = Instant::now();
+        handle.shutdown(Duration::from_millis(500));
+        let shut_ms = t_shut.elapsed().as_millis();
+        let vol_after_shut = music_vol();
+        println!(
+            "scenario3 (start_at + shutdown during mute): vol_before={}, vol_after={}, shutdown_ms={}",
+            vol_before, vol_after_shut, shut_ms
+        );
+        assert_eq!(vol_after_shut, vol_before, "Music volume must return to pre-mute value on shutdown");
+        // Stop the track cleanly before Scenario 4.
+        let _ = handle.stop_and_wait(7, Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(200));
+
+        // --- Scenario 4: favorites load then Pause immediately -> measure ms until Music pauses ---
+        handle.send(apple::Cmd::Play {
+            gen: 8,
+            path: a1,
+            start_at: 0.0,
+            volume: 0.25,
+        });
+        std::thread::sleep(Duration::from_millis(2000));
+        assert_eq!(music_state(), "playing");
+
+        let (ftx, frx) = mpsc::channel();
+        handle.send(apple::Cmd::Favorites {
+            local_folder: None,
+            reply: ftx,
+        });
+        std::thread::sleep(Duration::from_millis(10));
+        let t_pause = Instant::now();
+        handle.send(apple::Cmd::Pause { gen: 8 });
+        let mut paused_ms = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if music_state() == "paused" {
+                paused_ms = Some(t_pause.elapsed().as_millis());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let favs = frx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
+        println!(
+            "scenario4 (favorites + immediate Pause): paused_ms={:?}, favorites_count={}",
+            paused_ms,
+            favs.len()
+        );
+        assert!(paused_ms.is_some(), "Music must pause promptly during favorites read");
+    }
 }
