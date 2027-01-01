@@ -171,7 +171,7 @@
     padding: 0 8px;
     box-sizing: border-box;
     border: 1px solid var(--control);
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background: var(--ground);
     color: var(--text);
   }

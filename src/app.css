@@ -8,11 +8,13 @@
    and colour only on data (the playing track, the progress). Light mode mirrors it. */
 :root {
   color-scheme: light dark;
-  font: 400 13px/1.5 "JetBrains Mono", ui-monospace, monospace;
+  --font: "JetBrains Mono", ui-monospace, monospace;
+  font: 400 13px/1.5 var(--font);
   font-variant-numeric: tabular-nums;
   --ground: light-dark(#fff, #121212);
   --surface: light-dark(#f5f5f5, #1c1c1c);
   --raised: light-dark(#ebebeb, #2c2c2c);
+  --overlay: light-dark(#fff, #242424);
   --rule: light-dark(#ededed, #262626);
   --control: light-dark(#d1d5db, #4a4a4a);
   --text: light-dark(#111, #f0f0f0);
@@ -26,7 +28,12 @@
   --negative: light-dark(#c4242a, #e5484d);
   /* YouTube red: only on the YouTube controls, so they never look like the library search */
   --yt: light-dark(#c4302b, #ff4e45);
+  --radius-small: 4px;
+  --radius-control: 6px;
   --radius-row: 8px;
+  --radius-dialog: 16px;
+  --radius-pill: 999px;
+  --row-h: 28px;
   --sidebar-w: 220px;
   --top-h: 64px;
   /* player bar: fixed so it can't jump, and the page leaves room for it */
@@ -97,7 +104,7 @@ h3 {
   height: 36px;
   padding: 0 16px;
   border: 1px solid var(--control);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: none;
   white-space: nowrap;
   cursor: pointer;
@@ -132,7 +139,7 @@ h3 {
   gap: 8px;
   align-items: center;
   width: 100%;
-  min-height: 28px;
+  min-height: var(--row-h);
   /* the right side leaves room for a sort arrow past the last column */
   padding: 0 20px 0 6px;
   border-radius: var(--radius-row);
@@ -164,7 +171,7 @@ button.row.active .num:first-child {
   color: var(--accent);
 }
 .head {
-  min-height: 28px;
+  min-height: var(--row-h);
   font-size: var(--fs-small);
   color: var(--faint);
 }
@@ -201,7 +208,7 @@ button.row.active .num:first-child {
   width: max-content;
   max-width: 22rem;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   /* inverted ink in either theme, so the bubble reads on any ground */
   background: var(--primary);
   color: var(--on-primary);

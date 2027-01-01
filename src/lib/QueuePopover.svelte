@@ -146,8 +146,8 @@
     flex-direction: column;
     overflow: hidden;
     /* a step lighter than the page: it sits above it */
-    background: light-dark(#fff, #242424);
-    border-radius: 16px;
+    background: var(--overlay);
+    border-radius: var(--radius-dialog);
     /* it floats, so it is the one thing with a shadow */
     box-shadow: 0 12px 32px light-dark(#0002, #0005);
   }

@@ -542,7 +542,7 @@
     height: 36px;
     padding: 0 8px 0 14px;
     box-sizing: border-box;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--muted);
   }
@@ -563,7 +563,7 @@
   }
   kbd {
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-small);
     background: var(--raised);
     font: inherit;
     font-size: var(--fs-small);
@@ -760,7 +760,7 @@
     box-sizing: border-box;
     padding: 4px 10px;
     border: 1px solid var(--control);
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background: var(--ground);
     font-size: 24px;
     font-weight: 600;

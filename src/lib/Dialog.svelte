@@ -42,13 +42,13 @@
 <style>
   dialog {
     /* a step above the page, as the queue panel is */
-    --dialog-bg: light-dark(#fff, #242424);
+    --dialog-bg: var(--overlay);
     box-sizing: border-box;
     max-height: calc(100vh - 32px);
     /* the content pads itself, so a click on the dialog element itself is a click outside */
     padding: 0;
     border: none;
-    border-radius: 16px;
+    border-radius: var(--radius-dialog);
     /* a short window scrolls the dialog; the action row stays pinned below */
     overflow-y: auto;
     background: var(--dialog-bg);
