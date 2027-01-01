@@ -425,7 +425,10 @@
   .folded .top {
     justify-content: center;
   }
-  /* the window buttons end 23px down: the fold button goes under them */
+  /* the window buttons span x 12 to 72, y 17 to 31: the rail holds them, the fold button goes under */
+  .sidebar.folded.buttons {
+    --rail-w: 84px;
+  }
   .folded.buttons .top {
     align-items: flex-end;
     height: 60px;
@@ -656,7 +659,13 @@
       height: 8px;
     }
     .folded.buttons .top {
-      height: 28px;
+      height: 32px;
+    }
+    .folded.buttons {
+      padding-bottom: 2px;
+    }
+    .folded.buttons .middle {
+      padding-bottom: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {
