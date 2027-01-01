@@ -56,7 +56,7 @@
     const path = coverPath;
     if (!path) return;
     let active = true;
-    coverOf(path).then((src) => {
+    coverOf(path, 512).then((src) => {
       if (active) loaded = { path, src };
     });
     return () => {

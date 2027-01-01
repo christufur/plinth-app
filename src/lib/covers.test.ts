@@ -1,15 +1,56 @@
 // @ts-expect-error bun's built-in test module; run with `bun test` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { COVER_CACHE_LIMIT, CoverCache } from "./covers";
+import { COVER_LOADS, CoverCache, coverKey, coverSize } from "./covers";
 
 describe("CoverCache", () => {
-  test("exports a bounded default limit", () => {
-    expect(COVER_CACHE_LIMIT).toBeGreaterThan(0);
-    expect(COVER_CACHE_LIMIT).toBeLessThanOrEqual(300);
+  test("the cap counts characters: one large cover takes the room of many small ones", () => {
+    const cache = new CoverCache(100);
+    for (const k of ["a", "b", "c"]) cache.set(k, "x".repeat(20));
+    cache.set("large", "x".repeat(70));
+    expect(["a", "b", "c", "large"].map((k) => cache.has(k))).toEqual([false, false, true, true]);
+    // over the cap by itself, it still shows
+    cache.set("huge", "x".repeat(500));
+    expect([cache.size, cache.has("huge")]).toEqual([1, true]);
+    cache.set("huge", null);
+    cache.set("d", "x".repeat(100));
+    expect(cache.size).toBe(2);
+  });
+
+  test("a box asks for the smallest picture that looks sharp", () => {
+    expect([coverSize(40, 2), coverSize(0, 2), coverSize(180, 1), coverSize(300, 2), coverSize(600, 2)]).toEqual([96, 96, 512, 512, 0]);
+  });
+
+  test("the largest known size wins, and no art is known as no art", () => {
+    const cache = new CoverCache(100);
+    expect(cache.known("a")).toBeUndefined();
+    cache.set(coverKey("a", 96), "small");
+    expect(cache.known("a")).toEqual({ size: 96, url: "small" });
+    cache.set(coverKey("a", 512), "tile");
+    expect(cache.known("a")).toEqual({ size: 512, url: "tile" });
+    cache.set(coverKey("b", 96), null);
+    expect(cache.known("b")).toEqual({ size: 96, url: null });
+  });
+
+  test("only a few load at a time, and the newest request goes first", async () => {
+    const cache = new CoverCache(100);
+    const began: string[] = [];
+    const finish: (() => void)[] = [];
+    const ask = (path: string) =>
+      cache.load(path, () => {
+        began.push(path);
+        return new Promise<string | null>((r) => finish.push(() => r(path)));
+      });
+    const first = Array.from({ length: COVER_LOADS }, (_, i) => `${i}`);
+    const all = [...first, "old", "new"].map(ask);
+    expect(began).toEqual(first);
+    finish[0]();
+    await all[0];
+    await new Promise((r) => setTimeout(r));
+    expect(began).toEqual([...first, "new"]);
   });
 
   test("evicts the least recently used entry past the cap", () => {
-    const cache = new CoverCache(3);
+    const cache = new CoverCache(18);
     cache.set("a", "data:a");
     cache.set("b", "data:b");
     cache.set("c", "data:c");
@@ -70,7 +111,7 @@ describe("CoverCache", () => {
   });
 
   test("updating an existing key refreshes recency without growing size", () => {
-    const cache = new CoverCache(2);
+    const cache = new CoverCache(20);
     cache.set("a", null);
     cache.set("b", "data:b");
     cache.set("a", "data:a-fetched");

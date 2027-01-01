@@ -1,7 +1,7 @@
 <script lang="ts">
   import Disc3 from "@lucide/svelte/icons/disc-3";
   import { coverOf, fetchedArt } from "$lib/library.svelte";
-  import { coverCache } from "$lib/covers";
+  import { coverCache, coverSize } from "$lib/covers";
 
   let {
     path,
@@ -33,7 +33,8 @@
   });
 
   // read synchronously from the bounded LRU when already cached so scrolling back never flashes
-  let cached = $derived(path && coverCache.has(path) ? (coverCache.peek(path) ?? null) : undefined);
+  // any size will do until the right one is here
+  let cached = $derived(path ? coverCache.known(path)?.url : undefined);
 
   $effect(() => {
     if (eager || !box || !path || cached !== undefined || fetched) {
@@ -61,15 +62,18 @@
   $effect(() => {
     const target = path;
     if (!target || fetched) return;
-    if (coverCache.has(target)) {
-      loaded = { path: target, src: coverCache.get(target) ?? null };
+    if ((!near && !eager) || !box) return;
+    const size = coverSize(box.clientWidth, devicePixelRatio);
+    const known = coverCache.known(target);
+    // a larger one than needed is fine, and no art is no art in any size
+    if (known && (!known.url || !known.size || known.size >= (size || Infinity))) {
+      loaded = { path: target, src: known.url };
       return;
     }
-    if (!near && !eager) return;
 
     // cancel stale results when this slot switches path or unmounts before the IPC resolves
     let active = true;
-    coverOf(target).then((url) => {
+    coverOf(target, size).then((url) => {
       if (!active) return;
       loaded = { path: target, src: url };
     });

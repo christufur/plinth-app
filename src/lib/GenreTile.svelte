@@ -46,7 +46,7 @@
 
     let active = true;
     (async () => {
-      const src = onlineSrc ?? (await coverOf(path));
+      const src = onlineSrc ?? (await coverOf(path, 96));
       if (!active || !src) {
         if (active) wash = null;
         return;
