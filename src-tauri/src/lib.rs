@@ -735,7 +735,58 @@ async fn cover_art(
     .flatten()
 }
 
-/// **Command.** Lyrics for a track, from the cache or from LRCLIB. See [`online::fetch_lyrics`].
+/// Lyrics the user already has for a track: a `.ttml` or `.lrc` file beside it, or the file's own
+/// lyrics tag. Word-timed sheets only come this way.
+///
+/// A TTML sheet is handed over as is in `synced`; the frontend tells it from LRC by its `<`.
+fn own_lyrics(path: &Path) -> Option<online::Lyrics> {
+    use lofty::{file::TaggedFileExt, tag::ItemKey};
+    // a real sheet is a few KB; anything larger is not lyrics
+    const MAX: u64 = 2 << 20;
+    let sidecar = ["ttml", "lrc"].iter().find_map(|ext| {
+        let p = path.with_extension(ext);
+        (std::fs::metadata(&p).ok()?.len() <= MAX).then(|| std::fs::read(&p).ok()).flatten()
+    });
+    let text = match sidecar {
+        Some(b) => String::from_utf8_lossy(&b).into_owned(),
+        None => {
+            let f = lofty::read_from_path(path).ok()?;
+            let tags = || f.primary_tag().into_iter().chain(f.tags());
+            tags()
+                .find_map(|t| t.get_string(ItemKey::Lyrics).or_else(|| t.get_string(ItemKey::UnsyncLyrics)))?
+                .to_owned()
+        }
+    };
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return None;
+    }
+    let timed = text.starts_with('<')
+        || text.lines().any(|l| {
+            // "[01:" starts a timed line; "[Chorus: x]" and "[2 times]" do not
+            l.trim_start().strip_prefix('[').and_then(|r| r.split_once(':')).is_some_and(|(min, _)| {
+                !min.is_empty() && min.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+    let text = Some(text.to_owned());
+    Some(if timed { online::Lyrics { synced: text, plain: None } } else { online::Lyrics { synced: None, plain: text } })
+}
+
+/// The sheet to show out of the user's own and the looked-up one. The user's own wins, except that
+/// a timed sheet beats a plain one: "Save into file" can only store the plain text in an MP3.
+fn best_lyrics(
+    own: Option<online::Lyrics>,
+    looked_up: Result<Option<online::Lyrics>, String>,
+) -> Result<Option<online::Lyrics>, String> {
+    match (own, looked_up) {
+        (Some(_), Ok(Some(l))) if l.synced.is_some() => Ok(Some(l)),
+        (Some(own), _) => Ok(Some(own)),
+        (None, l) => l,
+    }
+}
+
+/// **Command.** Lyrics for a track: the user's own (see [`own_lyrics`]), else from the cache or from
+/// LRCLIB. See [`online::fetch_lyrics`].
 ///
 /// `artist` and `title` are the frontend's cleaned-up names, sent when the tags are only a video
 /// title; the tags are used otherwise. `Ok(None)` means no lyrics were found.
@@ -752,19 +803,29 @@ async fn fetch_lyrics(
     title: Option<String>,
 ) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let own = own_lyrics(Path::new(&path));
+    if own.as_ref().is_some_and(|l| l.synced.is_some()) {
+        return Ok(own);
+    }
     let t = read_track(Path::new(&path));
-    online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await
+    best_lyrics(own, online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await)
 }
 
-/// **Command.** Lyrics already cached for a track, with no request made. The lyrics panel uses
+/// **Command.** The user's own lyrics or those already cached for a track, with no request made. The lyrics panel uses
 /// this when online look-ups are switched off.
 #[tauri::command]
 async fn cached_lyrics(app: AppHandle, path: String) -> Result<Option<online::Lyrics>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let t = read_track(Path::new(&path));
-    tauri::async_runtime::spawn_blocking(move || online::cached_lyrics(&base, &t))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        let own = own_lyrics(p);
+        if own.as_ref().is_some_and(|l| l.synced.is_some()) {
+            return Ok(own);
+        }
+        best_lyrics(own, Ok(online::cached_lyrics(&base, &read_track(p))))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// **Command.** Album art from MusicBrainz and the Cover Art Archive, as a `data:` URL. See
@@ -925,6 +986,69 @@ fn load_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
 #[tauri::command]
 fn save_playlists(app: AppHandle, playlists: Vec<Playlist>) -> Result<(), String> {
    write_playlists(&playlists_file(&app)?, &playlists)
+}
+
+/// One play of a track, a line in `plays.jsonl`. The list is the source for play counts, recently
+/// played, Home and the recap.
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+struct Play {
+    /// The track's path.
+    path: String,
+    /// When it counted as played, in unix seconds.
+    at: u64,
+}
+
+/// The path of `plays.jsonl` in the app data folder.
+fn plays_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("plays.jsonl"))
+}
+
+/// Adds one play to the end of the log, creating it if needed.
+///
+/// The line break goes first: after a crash mid-write only the torn line is lost, not the next one.
+fn append_play(path: &Path, play: &Play) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let line = format!("\n{}", serde_json::to_string(play).map_err(|e| e.to_string())?);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(line.as_bytes()))
+        .map_err(|e| format!("Failed to write plays.jsonl: {e}"))
+}
+
+/// Reads the play log, oldest first. A missing file is no plays, and a damaged line is skipped.
+fn read_plays(path: &Path) -> Result<Vec<Play>, String> {
+    match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Failed to read plays.jsonl: {e}")),
+        Ok(b) => Ok(b.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()),
+    }
+}
+
+/// **Command.** Adds a play to the log. The frontend decides when a track counts as played.
+#[tauri::command]
+fn log_play(app: AppHandle, path: String, at: u64) -> Result<(), String> {
+    append_play(&plays_file(&app)?, &Play { path, at })
+}
+
+/// **Command.** Loads every play, oldest first. See [`read_plays`].
+#[tauri::command]
+async fn load_plays(app: AppHandle) -> Result<Vec<Play>, String> {
+    let file = plays_file(&app)?;
+    tauri::async_runtime::spawn_blocking(move || read_plays(&file)).await.map_err(|e| e.to_string())?
+}
+
+/// **Command.** Deletes the play log, when the user clears the history.
+#[tauri::command]
+fn clear_plays(app: AppHandle) -> Result<(), String> {
+    match std::fs::remove_file(plays_file(&app)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Failed to delete plays.jsonl: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// **Command.** Plays a file now, from `start_at` seconds in (from the start if absent). See
@@ -1250,6 +1374,9 @@ pub fn run() {
             download_audio,
             load_playlists,
             save_playlists,
+            log_play,
+            load_plays,
+            clear_plays,
             open_popout,
             set_now_playing
         ])
@@ -1590,6 +1717,48 @@ mod tests {
         std::fs::write(&p, b"not json").unwrap();
         // damaged file must not read as empty
         assert!(read_playlists(&p).is_err());
+    }
+
+    #[test]
+    fn plays_append_and_survive_a_torn_line() {
+        let dir = std::env::temp_dir().join("plinth_plays");
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("plays.jsonl");
+        assert_eq!(read_plays(&p).unwrap(), vec![]);
+        let play = |path: &str, at| Play { path: path.into(), at };
+        append_play(&p, &play("a.mp3", 1)).unwrap();
+        // a crash in the middle of a write
+        let mut torn = std::fs::read(&p).unwrap();
+        torn.extend_from_slice(b"\n{\"path\":\"b.m");
+        std::fs::write(&p, torn).unwrap();
+        append_play(&p, &play("c\nd.mp3", 3)).unwrap();
+        assert_eq!(read_plays(&p).unwrap(), vec![play("a.mp3", 1), play("c\nd.mp3", 3)]);
+    }
+
+    #[test]
+    fn own_lyrics_prefer_the_sheet_beside_the_file() {
+        let dir = std::env::temp_dir().join("plinth_own_lyrics");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("tone.m4a");
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tone.m4a"), &song).unwrap();
+        assert!(own_lyrics(&song).is_none());
+        // the file's own tag
+        let plain = online::Lyrics { synced: None, plain: Some("[Chorus]\nhi".into()) };
+        write_online_at(&song, None, Some(plain.clone())).unwrap();
+        assert_eq!(own_lyrics(&song), Some(plain));
+        // then the sheets beside it, word-timed first
+        std::fs::write(dir.join("tone.lrc"), "\u{feff}[ar:x]\n[00:01.00]hi").unwrap();
+        assert_eq!(own_lyrics(&song).unwrap().synced.as_deref(), Some("[ar:x]\n[00:01.00]hi"));
+        std::fs::write(dir.join("tone.ttml"), "<tt></tt>").unwrap();
+        assert_eq!(own_lyrics(&song).unwrap().synced.as_deref(), Some("<tt></tt>"));
+
+        // a fetched timed sheet beats the user's plain one, and being offline does not hide it
+        let plain = || Some(online::Lyrics { synced: None, plain: Some("mine".into()) });
+        let timed = Some(online::Lyrics { synced: Some("[00:01.00]x".into()), plain: None });
+        assert_eq!(best_lyrics(plain(), Ok(timed.clone())).unwrap(), timed);
+        assert_eq!(best_lyrics(plain(), Ok(Some(online::Lyrics { synced: None, plain: Some("x".into()) }))).unwrap(), plain());
+        assert_eq!(best_lyrics(plain(), Err("offline".into())).unwrap(), plain());
     }
 
     #[test]

@@ -63,8 +63,33 @@ cssVars(theme: Theme): Record<string, string>
 ### Wave 2: after the owner picks a design
 Shell (sidebar, header, player bar), cover grid and album page, Now Playing, settings page with sound, themes and import, command palette with sleep timer.
 
+### Wave 2b: the best parts of Sonora
+Sonora (sonorahq/sonora, GPL-3.0, Rust and GPUI) is the strongest new rival: eight services, local files, Mac, Windows and Linux. We take ideas and write our own code. Nothing is copied.
+
+| Idea | In Plinth | Data it uses |
+|---|---|---|
+| Home with quick picks and shelves | Home view: jump back in, quick picks, recently added, favorites not heard for a while | `plays.jsonl`, `Track.added`, favorites |
+| Recents and play counts | Recents view, Plays column, smart rules "plays" and "last played" | `plays.jsonl` |
+| Quick search | Cmd/Ctrl+K: songs, albums, artists, playlists, commands, settings. Shift+Enter adds to the queue | library |
+| Word-by-word lyrics, far lines dimmed | same, from a `.ttml` or `.lrc` file beside the song or its own tag; LRCLIB gives line timing | own files first, then LRCLIB |
+| Living full-screen background | slow colour field from the cover, only on Now Playing, with a switch, still with reduced motion | cover |
+| Back and forward, pins, sidebar that folds | same | local |
+| Background image, interface scale | Appearance settings | local |
+| Scrobbling, drag many songs, folder import, M3U | later in wave 4 | local |
+
+Not taken: how Sonora plays Apple Music. It keeps the cookie of an Apple web sign-in and decrypts songs with Google's Widevine module. Apple gives no permission for that, so it can stop on any day and puts the account at risk. Also not taken: comments, social sessions, AI-music filters.
+
+Contracts (done in Rust): `log_play(path, at)`, `load_plays() -> {path, at}[]` oldest first, `clear_plays()`. `fetch_lyrics` and `cached_lyrics` now give the user's own sheet first; `synced` holds LRC, enhanced LRC (`<mm:ss.xx>` before each word) or TTML (starts with `<`).
+
 ### Wave 3: Apple Music engine
 Router, macOS engine, library merge, catalogue search, Windows engine.
+
+Proved on the owner's Mac (macOS 26.6.2, Music 1.6.6): subscription songs start by persistent ID 5 of 5 times, first sound after 0.7 s (median); seek is right to 0.07 s; all 11 library columns read in 0.27 s; covers are 600 px. Rules from that test:
+- Build it in Rust with ScriptingBridge plus the `com.apple.Music.playerInfo` notification, not a child `osascript`.
+- `play(track, once: true)`; the end is player state "stopped". The position is the old song's until the current track's ID has changed. Volume writes at least 200 ms apart, last one wins.
+- Resume is `play` with no track. After Music quits, the first call starts it again; wait 2 s before `play`.
+- A song outside the library cannot start by itself. Plinth opens it in Music and the user adds it there.
+- Show clear states: no permission, Music not installed, offline, song not available.
 
 ### Wave 4: finish
 Library doctor, stats and recap, natural sort, several music folders, Homebrew tap, size and speed trims, README.
