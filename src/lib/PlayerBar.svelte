@@ -20,7 +20,9 @@
   import { isFavorite, toggleFavorite } from "$lib/playlists.svelte";
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
-  import { arrive, linger, pop } from "$lib/motion";
+  import { arrive, linger, pop, pulse } from "$lib/motion";
+  import { notice } from "$lib/notice.svelte";
+  import { untrack } from "svelte";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";
 
@@ -54,6 +56,15 @@
   }
 
   let shown = $derived(nowCover());
+
+  let queueButton = $state<HTMLElement | null>(null);
+  // the count at mount, so songs queued before the bar came back do not pulse
+  let seen = notice.queued;
+  $effect(() => {
+    if (notice.queued === seen) return;
+    seen = notice.queued;
+    untrack(() => shell.panel !== "queue" && pulse(queueButton));
+  });
 </script>
 
 
@@ -166,6 +177,7 @@
       class="icon bar-icon"
       class:on={shell.panel === "queue"}
       data-panel="queue"
+      bind:this={queueButton}
       aria-pressed={shell.panel === "queue"}
       aria-label="Up next, {upcoming()} songs"
       data-tip="Up next"

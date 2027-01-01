@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp, listName, moveBetween } from "./queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp, listName, moveBetween, takeBack } from "./queue";
 
 test("moveItem keeps the playing track current", () => {
   // "c" playing, at = 2
@@ -183,5 +183,38 @@ describe("moveBetween", () => {
   test("the given lists are not changed", () => {
     moveBetween(lists, c(1), q(0));
     expect(lists).toEqual({ context: ["a", "b", "c", "d"], queue: ["x", "y"] });
+  });
+});
+
+describe("takeBack", () => {
+  const many = Array.from({ length: 1000 }, (_, k) => `s${k % 7}`);
+  const put = (list: string[], i: number, added: string[]) => [...list.slice(0, i), ...added, ...list.slice(i)];
+
+  test("removes exactly the songs put in, at the end, the front and the middle", () => {
+    const old = ["a", "b", "a"];
+    for (const i of [0, 1, 3])
+      for (const added of [["a"], ["b", "b"], many]) {
+        const after = put(old, i, added);
+        expect(takeBack(after, after, i, added.length)).toEqual(old);
+      }
+  });
+  test("leaves songs that played, and songs put in front since", () => {
+    const after = ["a", "b", "x", "a", "y"];
+    // "a", "b" and the first added song played
+    expect(takeBack(after.slice(3), after, 2, 2)).toEqual(["y"]);
+    // all added songs played
+    expect(takeBack(["y"], after, 2, 2)).toBe(null);
+    // previous put a song back in front
+    expect(takeBack(["z", ...after.slice(1)], after, 2, 2)).toEqual(["z", "b", "y"]);
+    // songs added at the end after it
+    expect(takeBack([...after, "q"], after, 2, 2)).toEqual(["a", "b", "y", "q"]);
+  });
+  test("in the playing list, keeps what is at or before the playing place", () => {
+    const after = ["a", "x", "x", "b"];
+    expect(takeBack(after, after, 1, 2, 0)).toEqual(["a", "b"]);
+    expect(takeBack(after, after, 1, 2, 1)).toEqual(["a", "x", "b"]);
+    expect(takeBack(after, after, 1, 2, 2)).toBe(null);
+    // another list plays now
+    expect(takeBack(["m", "n"], after, 1, 2)).toBe(null);
   });
 });

@@ -14,6 +14,8 @@ import {
   stripReadOnlyPlaylists,
   updateFavoriteList,
 } from "$lib/apple";
+import { hide, say } from "$lib/notice.svelte";
+import { songs, takeBack } from "$lib/queue";
 
 export type Playlist = {
   id: string;
@@ -134,6 +136,13 @@ export function setFavorites(paths: string[], on: boolean) {
     }
   }
   for (const p of change) if (isApplePath(p)) toggleFavorite(p);
+  return [...change];
+}
+
+// a drop on Favorites: undo takes the hearts off only those that did not have one
+export function dropFavorites(paths: string[]) {
+  const on = setFavorites(paths, true);
+  if (on?.length) say(`${songs(on.length)} added to Favorites`, () => setFavorites(on, false), "list");
 }
 
 // the tracks the heart has on (Plinth's hearts first, then Apple favourites not in it yet);
@@ -162,6 +171,7 @@ export function setRules(id: string, name: string, rules: SmartRules) {
 
 export function remove(id: string) {
   if (!loaded || isApplePlaylistId(id)) return;
+  hide("list");
   playlists.playlists = playlists.playlists.filter((p) => p.id !== id);
   save();
 }
@@ -186,15 +196,34 @@ export function addTracks(id: string, paths: string[]) {
   edit(id, (p) => ({ ...p, tracks: [...p.tracks, ...paths] }));
 }
 
+// "Add to playlist" and drops: says so, with undo. `created`: the playlist was made for these songs
+export function addAndSay(id: string, paths: string[], created = false) {
+  addTracks(id, paths);
+  const p = playlists.playlists.find((x) => x.id === id);
+  // read-only, or the playlists never loaded: nothing went in
+  if (!p || !paths.length || p.tracks.at(-1) !== paths.at(-1)) return;
+  const after = p.tracks;
+  say(
+    `Added to ${p.name}`,
+    () => {
+      if (created) return remove(id);
+      edit(id, (x) => ({ ...x, tracks: takeBack(x.tracks, after, after.length - paths.length, paths.length) ?? x.tracks }));
+    },
+    "list",
+  );
+}
+
 // by row index, not path: the same song can be in a playlist twice
 export function removeTracks(id: string, indexes: number[]) {
   if (isApplePlaylistId(id)) return;
+  hide("list");
   const gone = new Set(indexes);
   edit(id, (p) => ({ ...p, tracks: p.tracks.filter((_, i) => !gone.has(i)) }));
 }
 
 export function moveTrack(id: string, from: number, to: number) {
   if (isApplePlaylistId(id)) return;
+  hide("list");
   edit(id, (p) => {
     // Favorites shows Apple Music's hearts below the stored songs; those keep Music's order
     if (from >= p.tracks.length) return p;

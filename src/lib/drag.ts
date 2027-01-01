@@ -1,6 +1,6 @@
 // dragging songs out of a table. Pointer events, not HTML5 drag-and-drop: Tauri's file-drop handling
 // (dragDropEnabled) swallows HTML5 drag events in the webview; see reorder.ts
-import { addTracks, setFavorites, FAVORITES } from "$lib/playlists.svelte";
+import { addAndSay, dropFavorites, FAVORITES } from "$lib/playlists.svelte";
 import { insertInContext, insertInQueue, addToQueue, player } from "$lib/player.svelte";
 import { go } from "$lib/nav.svelte";
 import { isApplePlaylistId } from "$lib/apple";
@@ -27,7 +27,7 @@ function spotAt(x: number, y: number): Spot | null {
   const arg = rest.join(":");
   if (kind === "no") return { el, cls: "drop-no", note: arg };
   if (kind === "playlist")
-    return { el, cls: "drop-over", note: "", drop: (p) => (arg === FAVORITES ? setFavorites(p, true) : addTracks(arg, p)) };
+    return { el, cls: "drop-over", note: "", drop: (p) => (arg === FAVORITES ? dropFavorites(p) : addAndSay(arg, p)) };
   if (kind === "open") return { el, cls: "drop-over", note: "" };
   // Up next: above or below the row under the pointer
   const row = hit.closest<HTMLElement>("[data-at]");
