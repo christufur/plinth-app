@@ -474,6 +474,12 @@ fn clamp_pos(pos: f64, duration: f64) -> f64 {
     }
 }
 
+/// Returns `true` when `incoming` is strictly older than `current` using wrapping serial-number
+/// arithmetic (handles `u64::MAX -> 0` wrap-around cleanly).
+pub fn is_older_gen(incoming: u64, current: u64) -> bool {
+    incoming != current && current.wrapping_sub(incoming) < (1u64 << 63)
+}
+
 /// Whether `StartupTimeout` is allowed to send `stop` to Music.app: only if Music's current
 /// track is still our song or nothing is playing. Never stops a song the user started in Music.
 pub fn should_stop_music_on_timeout(
@@ -546,7 +552,7 @@ impl StartSeekMute {
 /// Pure playback state machine for the Apple Music engine.
 #[derive(Clone, Debug, Default)]
 pub struct AppleStateMachine {
-    active_gen: u64,
+    active_gen: Option<u64>,
     active: Option<ActiveTrack>,
     /// Remembered `(path, last_pos)` when Plinth lets go (user switched song in Music or Music
     /// quit), so an explicit Resume click in Plinth can restart it.
@@ -565,15 +571,21 @@ impl AppleStateMachine {
 
     /// Current generation number owned by the state machine.
     pub fn active_gen(&self) -> u64 {
-        self.active_gen
+        self.active_gen.unwrap_or(0)
+    }
+
+    /// Whether `gen` is strictly older than the last accepted generation (handles wrapping).
+    pub fn is_older_than_active(&self, gen: u64) -> bool {
+        self.active_gen.is_some_and(|cur| is_older_gen(gen, cur))
     }
 
     /// Timestamp (ms) when an unconfirmed `CmdPlay` began, for startup timeout checks.
     pub fn unconfirmed_started_at(&self) -> Option<(u64, u64)> {
+        let gen = self.active_gen?;
         self.active
             .as_ref()
             .filter(|t| !t.confirmed && t.playing)
-            .map(|t| (self.active_gen, t.started_at_ms))
+            .map(|t| (gen, t.started_at_ms))
     }
 
     /// Whether the state machine currently tracks an active Apple song.
@@ -603,7 +615,10 @@ impl AppleStateMachine {
                 duration,
                 now_ms,
             } => {
-                self.active_gen = gen;
+                if self.is_older_than_active(gen) {
+                    return out;
+                }
+                self.active_gen = Some(gen);
                 self.detached = None;
                 let dur = sanitize_duration(duration);
                 let pos = clamp_pos(start_at, dur);
@@ -621,7 +636,7 @@ impl AppleStateMachine {
                 });
             }
             SmInput::PlayStarted { gen, duration } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 if let Some(t) = &mut self.active {
@@ -642,7 +657,7 @@ impl AppleStateMachine {
                 message,
                 fatal,
             } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 let prev_pos = self.active.take().map_or(0.0, |t| t.last_pos);
@@ -662,12 +677,15 @@ impl AppleStateMachine {
                 }
             }
             SmInput::CmdStop { gen } => {
-                self.active_gen = gen;
+                if self.is_older_than_active(gen) {
+                    return out;
+                }
+                self.active_gen = Some(gen);
                 self.active = None;
                 self.detached = None;
             }
             SmInput::CmdPause { gen } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 if let Some(t) = &mut self.active {
@@ -678,7 +696,7 @@ impl AppleStateMachine {
                 }
             }
             SmInput::CmdResume { gen } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 if let Some(t) = &mut self.active {
@@ -689,7 +707,7 @@ impl AppleStateMachine {
                 }
             }
             SmInput::CmdSeek { gen, secs } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 if let Some(t) = &mut self.active {
@@ -710,7 +728,7 @@ impl AppleStateMachine {
                 music_running,
                 now_ms,
             } => {
-                if gen != self.active_gen || self.active.is_none() {
+                if Some(gen) != self.active_gen || self.active.is_none() {
                     return out;
                 }
                 if !music_running {
@@ -726,7 +744,7 @@ impl AppleStateMachine {
                 self.handle_terminated(&mut out);
             }
             SmInput::StartupTimeout { gen } => {
-                if gen != self.active_gen {
+                if Some(gen) != self.active_gen {
                     return out;
                 }
                 if self.active.as_ref().is_some_and(|t| !t.confirmed) {
@@ -2733,7 +2751,9 @@ mod macos {
                     start_at,
                     volume,
                 } => {
-                    self.handle_play(gen, path, start_at, volume);
+                    if !self.sm.is_older_than_active(gen) {
+                        self.handle_play(gen, path, start_at, volume);
+                    }
                 }
                 Cmd::Pause { gen } => {
                     if gen == self.sm.active_gen() && self.sm.has_active() {
@@ -2764,6 +2784,14 @@ mod macos {
                     }
                 }
                 Cmd::Stop { gen, ack } => {
+                    if self.sm.is_older_than_active(gen) {
+                        // Stale Stop (a newer Play already took over): leave Music and state alone,
+                        // but still wake the waiting local-handoff thread.
+                        if let Some(tx) = ack {
+                            let _ = tx.send(());
+                        }
+                        return;
+                    }
                     let had_active = self.sm.has_active();
                     self.dispatch(SmInput::CmdStop { gen });
                     if had_active && is_music_running() {
@@ -3231,6 +3259,33 @@ mod tests {
                 now_ms: 25_000,
             }))
             .is_empty());
+    }
+
+    #[test]
+    fn sm_late_stop_ignores_older_gen_including_wraparound() {
+        assert!(is_older_gen(5, 6));
+        assert!(!is_older_gen(6, 6));
+        assert!(!is_older_gen(7, 6));
+        assert!(is_older_gen(u64::MAX, 0));
+        assert!(is_older_gen(u64::MAX - 1, 1));
+        assert!(!is_older_gen(0, u64::MAX));
+
+        // Play(gen 3) handled before Stop(gen 2): late Stop must leave gen 3 playing.
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 3, ID_B, 150.0);
+        assert!(sm.handle(SmInput::CmdStop { gen: 2 }).is_empty());
+        assert_eq!(sm.active_gen(), 3);
+        assert!(sm.has_active());
+        assert!(sm.should_poll());
+
+        // Same across u64::MAX -> 0 wrap-around: Stop(u64::MAX) must not stop Play(0).
+        let mut wrapped = AppleStateMachine::new();
+        start_confirmed(&mut wrapped, u64::MAX, ID_A, 120.0);
+        start_confirmed(&mut wrapped, 0, ID_B, 150.0);
+        assert!(wrapped.handle(SmInput::CmdStop { gen: u64::MAX }).is_empty());
+        assert_eq!(wrapped.active_gen(), 0);
+        assert!(wrapped.has_active());
+        assert!(wrapped.should_poll());
     }
 
     #[test]
