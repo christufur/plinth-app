@@ -5,7 +5,8 @@
 //! that allows reuse is kept. The cache is `artists/<key>.*` under the app data folder:
 //!
 //! - `.img` and `.json`: the fetched picture and its credit.
-//! - `.miss`: the unix time a look-up found nothing, trusted for [`MISS_TTL`].
+//! - `.miss`: the unix time a look-up found nothing, trusted for [`MISS_TTL`]; an empty search is
+//!   trusted only for [`EMPTY_SEARCH_TTL`].
 //! - `.own`: the owner's own picture, which wins over the look-up.
 //! - `.off`: the owner removed the picture; no more look-ups.
 
@@ -26,6 +27,7 @@ use crate::{catalog::encode, online};
 const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MISS_TTL: u64 = 7 * 24 * 60 * 60;
+const EMPTY_SEARCH_TTL: u64 = 24 * 60 * 60;
 const MAX_JSON: usize = 1_000_000;
 const MAX_PICTURE: usize = 4 * 1024 * 1024;
 const MAX_OWN: u64 = 20 * 1024 * 1024;
@@ -194,41 +196,82 @@ async fn json(url: &str) -> Result<Option<Value>, String> {
     let Some(body) = get(url, MAX_JSON).await? else {
         return Ok(None);
     };
-    serde_json::from_slice(&body).map(Some).map_err(|e| e.to_string())
+    parse(&body).map(Some)
 }
 
-/// `Ok(None)` is a miss: the services answered and have no picture we may use.
-async fn look_up(artist: &str, album: &str) -> Result<Option<(Vec<u8>, Credit)>, String> {
+/// An answer that reports an error is not an answer: these services can send one with status 200.
+fn parse(body: &[u8]) -> Result<Value, String> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    match v.get("error") {
+        Some(e) => Err(e.to_string()),
+        None => Ok(v),
+    }
+}
+
+enum Found {
+    Picture(Vec<u8>, Credit),
+    /// The search named no such artist. An overloaded search can answer like this too.
+    NoArtist,
+    /// The artist is known and has no picture we may use.
+    NoPicture,
+}
+
+/// The time to write into `.miss`: an empty search is dated back, so that it ends sooner.
+fn miss_stamp(now: u64, empty_search: bool) -> u64 {
+    if empty_search {
+        now.saturating_sub(MISS_TTL - EMPTY_SEARCH_TTL)
+    } else {
+        now
+    }
+}
+
+/// A MusicBrainz request in its rate-limit slot. Its search sheds load with a 503 that asks for one
+/// second, so the slot's own wait is enough before another try.
+async fn musicbrainz(url: &str) -> Result<Option<Value>, String> {
+    let mut tries = 3;
+    loop {
+        online::slot().await;
+        tries -= 1;
+        match json(url).await {
+            Err(e) if tries > 0 && e == "HTTP 503" => {}
+            answer => return answer,
+        }
+    }
+}
+
+/// `Err` is a failed request, never a miss.
+async fn look_up(artist: &str, album: &str) -> Result<Found, String> {
     let lucene = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     // the same query form as online.rs
     let query = format!("release:\"{}\" AND artist:\"{}\"", lucene(album), lucene(artist));
-    online::slot().await;
     let url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=5", encode(&query));
-    let Some(id) = json(&url).await?.and_then(|v| artist_id(&v, artist)) else {
-        return Ok(None);
+    let Some(id) = musicbrainz(&url).await?.and_then(|v| artist_id(&v, artist)) else {
+        return Ok(Found::NoArtist);
     };
-    online::slot().await;
     let url = format!("https://musicbrainz.org/ws/2/artist/{id}?inc=url-rels&fmt=json");
-    let Some(item) = json(&url).await?.and_then(|v| wikidata_id(&v)) else {
-        return Ok(None);
+    let Some(item) = musicbrainz(&url).await?.and_then(|v| wikidata_id(&v)) else {
+        return Ok(Found::NoPicture);
     };
     let url = format!("https://www.wikidata.org/w/api.php?action=wbgetclaims&entity={item}&property=P18&format=json");
     let file = json(&url).await?.and_then(|v| v["claims"]["P18"][0]["mainsnak"]["datavalue"]["value"].as_str().map(str::to_owned));
     let Some(file) = file else {
-        return Ok(None);
+        return Ok(Found::NoPicture);
     };
     let url = format!(
         "https://commons.wikimedia.org/w/api.php?action=query&titles={}&prop=imageinfo&iiprop=url%7Cextmetadata&iiurlwidth=1000&format=json&formatversion=2",
         encode(&format!("File:{file}"))
     );
     let Some((picture, credit)) = json(&url).await?.and_then(|v| commons_picture(&v)) else {
-        return Ok(None);
+        return Ok(Found::NoPicture);
     };
     let Some(picture) = picture_url(&picture) else {
-        return Ok(None);
+        return Ok(Found::NoPicture);
     };
     let bytes = get(picture, MAX_PICTURE).await?;
-    Ok(bytes.filter(|b| picture_mime(b).is_some()).map(|b| (b, credit)))
+    Ok(match bytes.filter(|b| picture_mime(b).is_some()) {
+        Some(b) => Found::Picture(b, credit),
+        None => Found::NoPicture,
+    })
 }
 
 fn now() -> u64 {
@@ -292,9 +335,13 @@ pub async fn artist_photo(app: AppHandle, name: String, album: String, online: b
     if let Some(answer) = cached(&base, &name) {
         return Ok(answer);
     }
-    let Some((bytes, credit)) = found else {
-        let _ = write(&file(&base, &name, "miss"), now().to_string().as_bytes());
-        return Ok(None);
+    let (bytes, credit) = match found {
+        Found::Picture(bytes, credit) => (bytes, credit),
+        miss => {
+            let stamp = miss_stamp(now(), matches!(miss, Found::NoArtist));
+            let _ = write(&file(&base, &name, "miss"), stamp.to_string().as_bytes());
+            return Ok(None);
+        }
     };
     // still shown this time if it cannot be cached
     let _ = write(&file(&base, &name, "img"), &bytes);
@@ -411,6 +458,15 @@ mod tests {
         assert_eq!(answered(404), Ok(false));
         assert!(answered(503).is_err());
         assert!(answered(429).is_err());
+    }
+
+    #[test]
+    fn an_empty_search_ends_after_a_day_and_an_error_answer_is_no_miss() {
+        let now = 10 * MISS_TTL;
+        assert_eq!(now - miss_stamp(now, false), 0);
+        assert_eq!(MISS_TTL - (now - miss_stamp(now, true)), EMPTY_SEARCH_TTL);
+        assert!(parse(br#"{"error": "busy"}"#).is_err());
+        assert!(parse(br#"{"releases": []}"#).is_ok());
     }
 
     #[test]
