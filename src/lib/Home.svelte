@@ -24,6 +24,7 @@
     onplaytrack,
     onopenrecents,
     onopenadded,
+    onopenalbums,
     mixedSources,
   }: {
     tracks: Track[];
@@ -34,6 +35,7 @@
     onplaytrack: (track: Track, context: Track[]) => void;
     onopenrecents?: () => void;
     onopenadded?: () => void;
+    onopenalbums?: () => void;
     mixedSources?: boolean;
   } = $props();
 
@@ -67,12 +69,10 @@
   );
 
   let quickPicks = $derived(shelves.quickPicks.slice(0, 9));
-  let hasContent = $derived(
-    cards.length > 0 ||
-      shelves.jumpBackIn.length > 0 ||
-      quickPicks.length > 0 ||
-      shelves.recentlyAdded.length > 0,
-  );
+  // a library with no plays and no dates has no shelf of its own: show what is in it
+  let bare = $derived(!cards.length && !shelves.jumpBackIn.length && !quickPicks.length && !shelves.recentlyAdded.length);
+  let fallbackAlbums = $derived(bare ? albums.slice(0, 16) : []);
+  let picks = $derived(bare && !albums.length ? tracks.slice(0, 9) : quickPicks);
 
   function activateCard(card: HomeCard<Track>) {
     switch (card.kind) {
@@ -242,13 +242,13 @@
   {@render albumShelf("Recently played", shelves.jumpBackIn, onopenrecents)}
 {/if}
 
-{#if quickPicks.length}
+{#if picks.length}
   <section class="shelf">
     <div class="shelf-head">
-      <h2>Quick picks</h2>
+      <h2>{bare ? "Songs" : "Quick picks"}</h2>
     </div>
-    <div class="picks" role="list" aria-label="Quick picks">
-      {#each quickPicks as track (track.path)}
+    <div class="picks" role="list" aria-label={bare ? "Songs" : "Quick picks"}>
+      {#each picks as track (track.path)}
         {@const localFile = showFileMark && !isApple(track.path)}
         <div class="pick" role="listitem">
           <div class="pick-cover">
@@ -257,7 +257,7 @@
               type="button"
               class="tile-play"
               aria-label={`Play ${track.title}`}
-              onclick={() => onplaytrack(track, quickPicks)}
+              onclick={() => onplaytrack(track, picks)}
             >
               <Play size={13} fill="currentColor" aria-hidden="true" />
             </button>
@@ -265,7 +265,7 @@
           <button
             type="button"
             class="pick-open"
-            onclick={() => onplaytrack(track, quickPicks)}
+            onclick={() => onplaytrack(track, picks)}
           >
             <span class="pick-title">{track.title}</span>
             <span class="pick-meta">
@@ -287,7 +287,11 @@
   {@render albumShelf("Recently added", shelves.recentlyAdded, onopenadded)}
 {/if}
 
-{#if !hasContent}
+{#if fallbackAlbums.length}
+  {@render albumShelf("Albums", fallbackAlbums, onopenalbums)}
+{/if}
+
+{#if bare && !tracks.length}
   <p class="empty">Add albums to your library and they will show here.</p>
 {/if}
 </div>
@@ -426,14 +430,15 @@
     overflow: hidden;
   }
   .hero-sub {
-    display: block;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     margin-top: 3px;
     font-size: 12.5px;
     line-height: 1.35;
     color: rgb(255 255 255 / 0.92);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .shelf {
     margin-bottom: 30px;

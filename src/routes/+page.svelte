@@ -514,6 +514,7 @@
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
           onopenrecents={() => go("recents")}
           onopenadded={() => go("added")}
+          onopenalbums={() => go("albums")}
           mixedSources={mixed}
         />
       {:else if view === "favorites"}
