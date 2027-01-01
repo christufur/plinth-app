@@ -19,6 +19,8 @@ export type Track = {
   secs: number;
   // unix seconds the file was added to disk; 0 = unknown
   added: number;
+  // true for Apple Music songs that appear only in playlists and not in the user's library
+  extra?: boolean;
 };
 
 export const library = $state({
@@ -28,13 +30,19 @@ export const library = $state({
 
 let localTracks: Track[] = [];
 let appleTracks: Track[] = [];
+let appleExtraTracks: Track[] = [];
 
 function syncTracks() {
-  library.tracks = mergeTracks(localTracks, appleTracks);
+  library.tracks = mergeTracks(localTracks, appleTracks, appleExtraTracks);
 }
 
 export function setAppleTracks(tracks: Track[]) {
   appleTracks = tracks;
+  syncTracks();
+}
+
+export function setAppleExtraTracks(tracks: Track[]) {
+  appleExtraTracks = tracks;
   syncTracks();
 }
 

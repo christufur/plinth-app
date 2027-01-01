@@ -12,6 +12,11 @@ export type ApplePlaylist = {
   tracks: string[];
 };
 
+export type ApplePlaylistsResult<T> = {
+  playlists: ApplePlaylist[];
+  songs: T[];
+};
+
 export const APPLE_PLAYLIST_PREFIX = "apple-pl:";
 export const APPLE_REFRESH_MS = 60_000;
 
@@ -159,12 +164,18 @@ function cmpOptNum(a: number | null, b: number | null): number {
 }
 
 /**
- * Merges local and Apple Music track lists into one sorted library list matching Rust's
- * `sort_tracks` order, deduplicating by path with local files taking precedence.
+ * Merges local, Apple Music library, and extra playlist-only track lists into one sorted array
+ * matching Rust's `sort_tracks` order. Deduplicates by path with precedence: local > Apple library
+ * (no `extra` flag) > Apple playlist-only (`extra: true`), so a song added to the library later
+ * drops `extra` and never shows twice.
  */
-export function mergeTracks<T extends SortableTrack>(local: T[], apple: T[]): T[] {
-  if (!apple.length) return local;
-  if (!local.length) return apple;
+export function mergeTracks<T extends SortableTrack>(
+  local: T[],
+  apple: T[],
+  appleExtra: T[] = [],
+): T[] {
+  if (!apple.length && !appleExtra.length) return local;
+  if (!local.length && !appleExtra.length) return apple;
   const seen = new Set<string>();
   const combined: T[] = [];
   for (const t of local) {
@@ -174,6 +185,12 @@ export function mergeTracks<T extends SortableTrack>(local: T[], apple: T[]): T[
     }
   }
   for (const t of apple) {
+    if (!seen.has(t.path)) {
+      seen.add(t.path);
+      combined.push(t);
+    }
+  }
+  for (const t of appleExtra) {
     if (!seen.has(t.path)) {
       seen.add(t.path);
       combined.push(t);

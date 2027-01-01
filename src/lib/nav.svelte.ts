@@ -3,7 +3,7 @@
 import { tick } from "svelte";
 import { albumKey, artistOf, library } from "$lib/library.svelte";
 import { FAVORITES, allPlaylists } from "$lib/playlists.svelte";
-import type { Source } from "$lib/source";
+import { inSource, type Source } from "$lib/source";
 import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
 
 export type NavView =
@@ -96,9 +96,12 @@ export function showNowPlaying(on: boolean) {
   if (!on) restore();
 }
 
-let names = $derived({
-  albums: new Set(library.tracks.map(albumKey)),
-  artists: new Set(library.tracks.map(artistOf)),
+let names = $derived.by(() => {
+  const lib = inSource(library.tracks, "all");
+  return {
+    albums: new Set(lib.map(albumKey)),
+    artists: new Set(lib.map(artistOf)),
+  };
 });
 // a deleted playlist, or an album or artist that left the library, is skipped
 const exists = ({ sel }: Place) =>
