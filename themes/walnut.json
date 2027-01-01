@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "walnut",
+  "name": "Walnut",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Sepia hi-fi tones: parchment, dark walnut, square corners, and amber.",
+  "tags": ["warm", "retro"],
+  "colors": {
+    "ground": { "light": "#f6f0e6", "dark": "#17120d" },
+    "surface": { "light": "#ece3d4", "dark": "#211a13" },
+    "raised": { "light": "#e0d3be", "dark": "#30261c" },
+    "overlay": { "light": "#faf5ec", "dark": "#282017" },
+    "rule": { "light": "#ded2bf", "dark": "#2f251b" },
+    "control": { "light": "#ad9c82", "dark": "#574636" },
+    "text": { "light": "#1e160e", "dark": "#f1e6d6" },
+    "muted": { "light": "#584836", "dark": "#bda991" },
+    "faint": { "light": "#675541", "dark": "#a08c74" },
+    "accent": { "light": "#8c4f0a", "dark": "#d9963b" },
+    "primary": { "light": "#2a1e12", "dark": "#f1e6d6" },
+    "onPrimary": { "light": "#f6f0e6", "dark": "#17120d" },
+    "negative": { "light": "#ad2420", "dark": "#e65c55" }
+  },
+  "radius": "square",
+  "density": "normal",
+  "font": "mono"
+}

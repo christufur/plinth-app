@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "obsidian",
+  "name": "Obsidian",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "True black OLED dark mode and crisp white light mode, compact rows.",
+  "tags": ["mono", "cool"],
+  "colors": {
+    "ground": { "light": "#f8f9fa", "dark": "#000000" },
+    "surface": { "light": "#eef0f3", "dark": "#0c0d11" },
+    "raised": { "light": "#e2e5ea", "dark": "#181a22" },
+    "overlay": { "light": "#ffffff", "dark": "#12141b" },
+    "rule": { "light": "#dfe3e8", "dark": "#1c1f28" },
+    "control": { "light": "#a6aeb8", "dark": "#444959" },
+    "text": { "light": "#0d0f12", "dark": "#edeff5" },
+    "muted": { "light": "#4a5059", "dark": "#a4aab8" },
+    "faint": { "light": "#59606b", "dark": "#888f9f" },
+    "accent": { "light": "#3b4db8", "dark": "#7c93e8" },
+    "primary": { "light": "#101216", "dark": "#edeff5" },
+    "onPrimary": { "light": "#f8f9fa", "dark": "#000000" },
+    "negative": { "light": "#bf242a", "dark": "#eb5a60" }
+  },
+  "radius": "soft",
+  "density": "compact",
+  "font": "mono"
+}

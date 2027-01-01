@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "petal",
+  "name": "Petal",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Soft blush ivory and deep plum with rounded shapes and rose accents.",
+  "tags": ["warm", "pastel"],
+  "colors": {
+    "ground": { "light": "#fbf6f7", "dark": "#171114" },
+    "surface": { "light": "#f4eaec", "dark": "#21191d" },
+    "raised": { "light": "#eadbe0", "dark": "#30242a" },
+    "overlay": { "light": "#fffbfc", "dark": "#281e23" },
+    "rule": { "light": "#e8dae0", "dark": "#302329" },
+    "control": { "light": "#bfa3ad", "dark": "#59434d" },
+    "text": { "light": "#201217", "dark": "#f4e9ed" },
+    "muted": { "light": "#5e434d", "dark": "#bfa7b1" },
+    "faint": { "light": "#6d505b", "dark": "#a38b95" },
+    "accent": { "light": "#a32652", "dark": "#e0759a" },
+    "primary": { "light": "#29161d", "dark": "#f4e9ed" },
+    "onPrimary": { "light": "#fbf6f7", "dark": "#171114" },
+    "negative": { "light": "#b5222a", "dark": "#eb5b63" }
+  },
+  "radius": "round",
+  "density": "normal",
+  "font": "rounded"
+}

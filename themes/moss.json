@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "moss",
+  "name": "Moss",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Quiet sage linen and deep pine green with calm emerald highlights.",
+  "tags": ["cool"],
+  "colors": {
+    "ground": { "light": "#f5f8f5", "dark": "#0f1612" },
+    "surface": { "light": "#eaf0ea", "dark": "#16201a" },
+    "raised": { "light": "#dde6dd", "dark": "#212f27" },
+    "overlay": { "light": "#fbfdfb", "dark": "#1b2620" },
+    "rule": { "light": "#dce5dc", "dark": "#223128" },
+    "control": { "light": "#9fb0a0", "dark": "#43594b" },
+    "text": { "light": "#111b13", "dark": "#e8f0ea" },
+    "muted": { "light": "#425646", "dark": "#a2b6a8" },
+    "faint": { "light": "#4f6553", "dark": "#879d8e" },
+    "accent": { "light": "#1b6e42", "dark": "#4db87a" },
+    "primary": { "light": "#142618", "dark": "#e8f0ea" },
+    "onPrimary": { "light": "#f5f8f5", "dark": "#0f1612" },
+    "negative": { "light": "#b6292a", "dark": "#ea5c5a" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}

@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "fjord",
+  "name": "Fjord",
+  "author": "christufur",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Cold blue-slate surfaces with steel cerulean accents and system type.",
+  "tags": ["cool"],
+  "colors": {
+    "ground": { "light": "#f6f8fb", "dark": "#11161f" },
+    "surface": { "light": "#ebf0f6", "dark": "#18202c" },
+    "raised": { "light": "#dde5ef", "dark": "#242f40" },
+    "overlay": { "light": "#fcfdff", "dark": "#1d2634" },
+    "rule": { "light": "#dde4ee", "dark": "#243042" },
+    "control": { "light": "#a3b2c4", "dark": "#485972" },
+    "text": { "light": "#0f1722", "dark": "#e9eff7" },
+    "muted": { "light": "#435368", "dark": "#a4b3c7" },
+    "faint": { "light": "#516278", "dark": "#899ab2" },
+    "accent": { "light": "#1b5fa8", "dark": "#5fa4e6" },
+    "primary": { "light": "#142030", "dark": "#e9eff7" },
+    "onPrimary": { "light": "#f6f8fb", "dark": "#11161f" },
+    "negative": { "light": "#ba282c", "dark": "#ec5d62" }
+  },
+  "radius": "soft",
+  "density": "normal",
+  "font": "system"
+}
