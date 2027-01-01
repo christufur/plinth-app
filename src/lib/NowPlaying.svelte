@@ -483,6 +483,20 @@
   .now-playing.visual .fmt-tag {
     color: var(--muted);
   }
+  /* the queue has small text over its full width, so it needs a darker ground than the lyrics */
+  .now-playing.visual #np-panel-queue {
+    position: relative;
+    z-index: 0;
+  }
+  .now-playing.visual #np-panel-queue::before {
+    content: "";
+    position: absolute;
+    inset: 0 -20px;
+    z-index: -1;
+    background: rgb(6 6 10 / 0.72);
+    filter: blur(20px);
+    pointer-events: none;
+  }
   /* full screen covers the sidebar too: only the cover, the words and the colours */
   .now-playing.full {
     position: fixed;
