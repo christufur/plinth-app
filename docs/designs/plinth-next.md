@@ -75,6 +75,12 @@ Every wave: `bun run check`, `bun test`, `cargo test`, browser harness screensho
 - Import finds no match: show it in the report. Never add a near match without a yes.
 - Theme file is bad or the gallery is offline: keep the present theme, use the built-in index.
 
+### Evidence on the stack (measured 2027-01-01, Linux test machine)
+- Plinth v0.1.1 uses 309-326 MB idle; 215-227 MB of that is the web engine. The main program is 14.8 MB. Uzumaki's is 70 MB plus a 235 MB Electron.
+- Blood 0.0.29 is as fast as Rust on filter and sort, but has no audio output (#337), no media controls (#1854), and no compatibility promise. Look again when those ship.
+- Rune has no tagged release. Look again when it has one and a small Plinth prototype uses less than half the idle memory.
+- Trims to do in wave 4, one at a time, each measured: drop the `yt-dlp` crate (30 of 629 packages), smaller `reqwest` features, covers as binary, cached sort keys, `removeUnusedCommands`, deb/rpm before AppImage.
+
 ### Alternatives
 Rune UI (good evidence, full rewrite), Blood (3 weeks old, full rewrite), MusicKit with a paid key (best on Windows, owner has no account), hidden Electron as in Uzumaki (300 MB and borrowed tokens).
 
