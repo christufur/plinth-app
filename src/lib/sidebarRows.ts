@@ -33,3 +33,10 @@ export function moveRow(r: Rows, from: number, to: number): Rows {
   order.splice(order.indexOf(target) + (to > from ? 1 : 0), 0, id);
   return { order, hidden: r.hidden };
 }
+
+export const SIDEBAR_W = { min: 200, max: 320, start: 236 };
+// a dragged or stored width, held inside the limits; anything else is the start width
+export const sidebarWidth = (v: unknown) => {
+  const n = v === null || v === "" ? NaN : Number(v);
+  return Number.isFinite(n) ? Math.round(Math.min(SIDEBAR_W.max, Math.max(SIDEBAR_W.min, n))) : SIDEBAR_W.start;
+};

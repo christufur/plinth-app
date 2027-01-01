@@ -21,7 +21,8 @@
   import Settings from "@lucide/svelte/icons/settings";
   import Cover from "$lib/Cover.svelte";
   import { reorder } from "$lib/reorder";
-  import { LIBRARY_ROWS, mergeRows, moveRow, shownRows, type RowId, type Rows } from "$lib/sidebarRows";
+  import { LIBRARY_ROWS, SIDEBAR_W, mergeRows, moveRow, shownRows, sidebarWidth, type RowId, type Rows } from "$lib/sidebarRows";
+  import { artistPhoto } from "$lib/artistPhoto.svelte";
   import { apple } from "$lib/apple.svelte";
   import { sourceLine } from "$lib/sourceLine";
   import { sourceNow, type NavView } from "$lib/nav.svelte";
@@ -74,6 +75,19 @@
   function fold() {
     chosen = !chosen;
     localStorage.setItem("sidebarFolded", chosen ? "1" : "0");
+  }
+
+  let width = $state(sidebarWidth(localStorage.getItem("sidebarW")));
+  function setWidth(v: number, keep = true) {
+    width = sidebarWidth(v);
+    if (keep) localStorage.setItem("sidebarW", String(width));
+  }
+  function resizeKey(e: KeyboardEvent) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    // the arrows are seek keys at window level
+    e.stopPropagation();
+    setWidth(width + (e.key === "ArrowLeft" ? -10 : 10));
   }
 
   let listOpen = $state(localStorage.getItem("playlistsOpen") === "1");
@@ -159,12 +173,12 @@
     title={it.key ? `${it.label} (${it.key})` : it.label}
     onclick={() => onnavigate(it.id)}
   >
-    <Icon size={18} aria-hidden="true" />
+    <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
     <span class="cell label">{it.label}</span>
   </button>
 {/snippet}
 
-<nav class="sidebar" class:folded aria-label="Library">
+<nav class="sidebar" class:folded style:--sidebar-w="{width}px" aria-label="Library">
   <div class="top" data-tauri-drag-region>
     {#if !narrow.current}
       <button
@@ -203,7 +217,11 @@
             }}
           >
             {#if p.kind === "artist"}
-              <span class="thumb plain"><MicVocal size={15} aria-hidden="true" /></span>
+              {@const photo = artistPhoto(p.label)}
+              <span class="thumb round">
+                <Cover path={p.cover} iconSize={12} />
+                {#if photo}<img src={photo} alt="" />{/if}
+              </span>
             {:else if p.kind === "genre"}
               <span class="thumb plain"><Guitar size={15} aria-hidden="true" /></span>
             {:else if p.cover}
@@ -243,7 +261,7 @@
             onpointerdown={(e) => (downY = e.clientY)}
             oncontextmenu={(e) => rowMenu(e, id, i)}
           >
-            <Icon size={18} aria-hidden="true" />
+            <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
             <span class="cell label">{it.label}</span>
           </button>
           {#if id === "playlists" && !folded}
@@ -302,17 +320,42 @@
       title="Sources and settings (⌘,) · {detail}"
       onclick={onsettings}
     >
-      <Settings size={18} aria-hidden="true" />
+      <Settings size={18} strokeWidth={1.75} aria-hidden="true" />
       <span class="two label">
         <span class="cell">Sources and settings</span>
         <small class="cell">{stateLine}</small>
       </span>
     </button>
   </div>
+
+  {#if !folded}
+    <!-- a separator that takes focus is the ARIA window splitter -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div
+      class="resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Sidebar width"
+      aria-valuemin={SIDEBAR_W.min}
+      aria-valuemax={SIDEBAR_W.max}
+      aria-valuenow={width}
+      tabindex="0"
+      onpointerdown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onpointermove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && setWidth(e.clientX, false)}
+      onlostpointercapture={() => setWidth(width)}
+      ondblclick={() => setWidth(SIDEBAR_W.start)}
+      onkeydown={resizeKey}
+    ></div>
+  {/if}
 </nav>
 
 <style>
   .sidebar {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: var(--sidebar-w);
@@ -322,6 +365,36 @@
     background: var(--surface);
     border-right: 1px solid var(--rule);
     user-select: none;
+  }
+  /* over the border, a little into the strip: easy to catch, not part of the window drag region */
+  .resize {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: -4px;
+    z-index: 16;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .resize::after {
+    content: "";
+    position: absolute;
+    inset: 0 3px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 140ms ease-out;
+  }
+  .resize:hover::after {
+    opacity: 0.5;
+    transition-delay: 200ms;
+  }
+  .resize:focus-visible {
+    outline: none;
+  }
+  .resize:focus-visible::after,
+  .resize:active::after {
+    opacity: 1;
   }
   .sidebar.folded {
     width: var(--rail-w);
@@ -384,6 +457,16 @@
   }
   .nav :global(svg) {
     flex: none;
+    color: var(--faint);
+  }
+  .nav:hover :global(svg) {
+    color: var(--muted);
+  }
+  .nav.active > :global(svg) {
+    color: var(--accent);
+  }
+  .nav:active {
+    background: var(--raised);
   }
   .nav:hover:not(.active) {
     color: var(--text);
@@ -437,6 +520,22 @@
   }
   .thumb :global(.cover) {
     width: 24px;
+  }
+  .thumb.round {
+    position: relative;
+    height: 24px;
+    --cover-radius: 50%;
+  }
+  .thumb img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+  .icon.small:focus-visible {
+    outline-offset: -2px;
   }
   .parent {
     position: relative;
@@ -515,6 +614,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .resize::after,
     .chevron :global(svg) {
       transition: none;
     }
