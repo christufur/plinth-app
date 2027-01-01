@@ -138,7 +138,7 @@
       {#if noPlays}
         Play a song through, and Jump back in, Quick picks, and older favorites will show here.
       {:else}
-        Jump back in, picks for today, and albums you just added.
+        Albums and songs from your library.
       {/if}
     </p>
   </div>
@@ -227,6 +227,7 @@
   .song {
     position: relative;
     min-width: 0;
+    overflow: hidden;
   }
   .song {
     display: flex;
@@ -253,7 +254,9 @@
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
+    width: 100%;
     min-width: 0;
+    overflow: hidden;
     cursor: pointer;
     border-radius: var(--radius-row);
   }
@@ -286,6 +289,7 @@
   }
   .song-title {
     margin-top: 0;
+    max-width: 100%;
   }
   .album-meta,
   .song-artist {
@@ -347,7 +351,11 @@
   }
   @media (max-width: 720px) {
     .albums .tile {
-      width: 120px;
+      width: 112px;
+    }
+    .album-title,
+    .album-artist {
+      max-width: 100%;
     }
     .songs.picks {
       grid-auto-columns: minmax(180px, 200px);
