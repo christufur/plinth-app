@@ -5,11 +5,12 @@
 //! `invoke`, and the backend reports back with Tauri events. In brief:
 //!
 //! - **Library**: [`scan_folder`] walks a folder for audio files and reads their tags with
-//!   `lofty`, keeping a tag cache (`tags-v3.json` in app data) so unchanged files are not read
+//!   `lofty`, keeping a tag cache (`tags-v4.json` in app data) so unchanged files are not read
 //!   again. [`cached_tracks`] answers from that cache alone so the list shows at once on launch.
 //!   A file watcher then rescans on changes and emits `library_changed`.
-//! - **Playback**: [`play`], [`pause`], [`seek`] and friends forward to the audio thread in
-//!   [`player`], which emits the playback events.
+//! - **Playback**: [`play`], [`pause`], [`seek`], [`set_eq`], [`set_replaygain`],
+//!   [`audio_devices`] and [`set_audio_device`] forward to [`player`], [`eq`] and [`replaygain`],
+//!   which emit the playback and device events.
 //! - **Tags**: [`write_tags`] edits a file's tags; [`save_online_tags`] embeds fetched art and
 //!   lyrics.
 //! - **Online look-ups**: [`fetch_lyrics`] and [`fetch_cover`] call free web services through
@@ -26,7 +27,7 @@
 //! Almost everything in this crate is private, so build these docs with
 //! `cargo doc --document-private-items --open`.
 #![allow(rustdoc::private_intra_doc_links)]
-use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Mutex}, time::Duration};
+use std::{path::{Path, PathBuf}, sync::{mpsc::Sender, Arc, Mutex}, time::Duration};
 use notify_debouncer_mini::{
     new_debouncer,
     notify::{RecommendedWatcher, RecursiveMode},
@@ -36,8 +37,10 @@ use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, P
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
+mod eq;
 mod online;
 mod player;
+mod replaygain;
 
 /// One audio file in the library, as the frontend sees it. Also the value stored in the tag cache.
 ///
@@ -62,6 +65,12 @@ struct Track {
     disc: Option<u32>,
     /// Release year.
     year: Option<u32>,
+    /// International Standard Recording Code, used to match tracks across libraries.
+    #[serde(default)]
+    isrc: Option<String>,
+    /// The genre tag.
+    #[serde(default)]
+    genre: Option<String>,
     /// Length in seconds; `0.0` when the audio could not be parsed.
     secs: f64,
     /// When the file was added: its creation time in unix seconds (see [`added_at`]).
@@ -106,6 +115,8 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
         track_no: None,
         disc: None,
         year: None,
+        isrc: None,
+        genre: None,
         secs: 0.0,
         added: added_at(meta),
     };
@@ -132,6 +143,8 @@ fn read_track_with(path: &Path, meta: Option<&std::fs::Metadata>) -> Track {
         t.track_no = tag.track();
         t.disc = tag.disk();
         t.year = tag.date().map(|d| d.year as u32);
+        t.isrc = own(tag.get_string(ItemKey::Isrc).map(Into::into));
+        t.genre = own(tag.genre());
     }
     // mixtapes often carry the order only in filenames: "01 - Song.mp3"
     if t.track_no.is_none() {
@@ -453,16 +466,20 @@ async fn download_audio(
     Ok(read_track(Path::new(&final_path)))
 }
 
-/// Tauri-managed state: the channel to the audio thread started by [`player::spawn`].
-struct Audio(Mutex<Sender<player::Cmd>>);
+/// Tauri-managed state: the channel to the audio thread and the shared live DSP settings.
+struct Audio {
+    tx: Mutex<Sender<player::Cmd>>,
+    eq: Arc<eq::EqState>,
+    rg: Arc<replaygain::ReplayGainState>,
+}
 
-/// Sends a command to the audio thread. If the thread is gone (no audio device) it is dropped.
+/// Sends a command to the audio thread. If the thread is gone it is dropped.
 fn send(a: &State<Audio>, c: player::Cmd) {
-    let _ = a.0.lock().unwrap().send(c);
+    let _ = a.tx.lock().unwrap().send(c);
 }
 
 /// File extensions treated as audio, compared case-insensitively.
-const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a"];
+const AUDIO_EXT: &[&str] = &["mp3", "flac", "wav", "ogg", "aac", "m4a", "aif", "aiff"];
 
 /// Recursively collects every audio file under `dir` into `out`. Folders that cannot be read are
 /// skipped.
@@ -563,7 +580,7 @@ fn watch(app: &AppHandle, root: PathBuf, cache: PathBuf) -> Result<(), String> {
 #[tauri::command]
 async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (root, cache) = (PathBuf::from(path), base.join("tags-v3.json"));
+    let (root, cache) = (PathBuf::from(path), base.join("tags-v4.json"));
     // a missing folder (drive unplugged) must not scan as empty: that would wipe the tag cache
     if !root.is_dir() {
         return Err(format!("Folder not found: {}", root.display()));
@@ -584,13 +601,13 @@ async fn scan_folder(app: AppHandle, path: String) -> Result<Vec<Track>, String>
 /// catch up with whatever changed.
 #[tauri::command]
 async fn cached_tracks(app: AppHandle, path: String) -> Result<Vec<Track>, String> {
-    let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v3.json");
+    let cache = app.path().app_data_dir().map_err(|e| e.to_string())?.join("tags-v4.json");
     tauri::async_runtime::spawn_blocking(move || cached(&cache, Path::new(&path)))
         .await
         .map_err(|e| e.to_string())
 }
 
-/// The tag cache, as stored in `tags-v3.json`: file path to `((mtime, size), track)`.
+/// The tag cache, as stored in `tags-v4.json`: file path to `((mtime, size), track)`.
 ///
 /// An entry is reused while the file's mtime and size still match its stamp (see [`stamp`]).
 type Cache = std::collections::HashMap<String, ((u64, u64), Track)>;
@@ -948,6 +965,45 @@ fn set_volume(vol: f32, a: State<Audio>) {
     send(&a, player::Cmd::Volume(vol))
 }
 
+/// **Command.** Lists available audio output devices, default first.
+#[tauri::command]
+async fn audio_devices() -> Result<Vec<player::AudioDevice>, String> {
+    tauri::async_runtime::spawn_blocking(player::list_devices)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// **Command.** Switches playback to the output device with `id`, or `None` to follow the system
+/// default. Keeps the current track, position and play/pause state.
+#[tauri::command]
+fn set_audio_device(id: Option<String>, a: State<Audio>) {
+    send(&a, player::Cmd::SetDevice(id))
+}
+
+/// **Command.** Updates the 10-band equalizer settings live.
+///
+/// # Errors
+///
+/// When `gains` does not have 10 entries or `preamp` or any band gain is not finite.
+#[tauri::command]
+fn set_eq(enabled: bool, preamp: f32, gains: Vec<f32>, a: State<Audio>) -> Result<(), String> {
+    let params = eq::EqParams::from_input(enabled, preamp, &gains)?;
+    a.eq.update(params);
+    Ok(())
+}
+
+/// **Command.** Updates the ReplayGain mode and preamp live.
+///
+/// # Errors
+///
+/// When `preamp` is not finite.
+#[tauri::command]
+fn set_replaygain(mode: replaygain::ReplayGainMode, preamp: f32, a: State<Audio>) -> Result<(), String> {
+    let params = replaygain::ReplayGainParams::from_input(mode, preamp)?;
+    a.rg.update(params);
+    Ok(())
+}
+
 /// Where the mini player's last position and size are kept: `popout-frame.txt` in app data.
 fn popout_frame_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("popout-frame.txt"))
@@ -1151,7 +1207,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            app.manage(Audio(Mutex::new(player::spawn(app.handle().clone()))));
+            let eq = Arc::new(eq::EqState::new());
+            let rg = Arc::new(replaygain::ReplayGainState::new());
+            let tx = player::spawn(app.handle().clone(), Arc::clone(&eq), Arc::clone(&rg));
+            app.manage(Audio { tx: Mutex::new(tx), eq, rg });
             app.manage(Watch(Mutex::new(None)));
             app.manage(NowPlaying(Mutex::new(init_now_playing(app.handle()))));
             Ok(())
@@ -1184,6 +1243,10 @@ pub fn run() {
             resume,
             seek,
             set_volume,
+            audio_devices,
+            set_audio_device,
+            set_eq,
+            set_replaygain,
             download_audio,
             load_playlists,
             save_playlists,
@@ -1243,6 +1306,33 @@ mod tests {
         assert_eq!((t.title.as_str(), t.artist.as_deref(), t.album.as_deref(), t.track_no),
                    ("Song", Some("Band"), Some("Record"), Some(3)));
         assert!((t.secs - 0.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn reads_isrc_and_genre_and_allows_missing_json_fields() {
+        use lofty::{config::WriteOptions, prelude::*, tag::{ItemKey, Tag, TagType}};
+        let dir = std::env::temp_dir().join("plinth_isrc_genre_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("track.aiff");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tone.aiff");
+        std::fs::copy(fixture, &p).unwrap();
+
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Song".into());
+        tag.set_genre("Ambient".into());
+        tag.insert_text(ItemKey::Isrc, "USRC17607839".into());
+        tag.save_to_path(&p, WriteOptions::default()).unwrap();
+
+        let t = read_track(&p);
+        assert_eq!(t.isrc.as_deref(), Some("USRC17607839"));
+        assert_eq!(t.genre.as_deref(), Some("Ambient"));
+
+        // old cache entries written without isrc, genre or added must still load
+        let old_json = r#"{"path":"/a.mp3","title":"A","artist":null,"album_artist":null,"album":null,"track_no":null,"disc":null,"year":null,"secs":12.0}"#;
+        let parsed: Track = serde_json::from_str(old_json).unwrap();
+        assert_eq!((parsed.isrc, parsed.genre, parsed.added), (None, None, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1525,5 +1615,39 @@ mod tests {
         }];
         write_playlists(&p, &smart).unwrap();
         assert_eq!(read_playlists(&p).unwrap(), smart);
+    }
+
+    #[test]
+    fn writes_tags_on_alac_and_aiff() {
+        let dir = std::env::temp_dir().join("plinth_alac_aiff_tags");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+
+        for name in ["tone.m4a", "tone.aiff"] {
+            let dst = dir.join(name);
+            std::fs::copy(fixtures.join(name), &dst).unwrap();
+            assert!(is_audio(&dst), "{name} should be treated as audio");
+            let t = write_tags_at(
+                &dst,
+                Tags {
+                    title: Some("Tone".into()),
+                    artist: Some("Synth".into()),
+                    album: Some("Tests".into()),
+                    album_artist: Some("Various".into()),
+                    year: Some(2026),
+                    track_no: Some(1),
+                    disc: Some(1),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                (t.title.as_str(), t.artist.as_deref(), t.album.as_deref()),
+                ("Tone", Some("Synth"), Some("Tests"))
+            );
+            assert!(t.secs > 0.03, "{name} duration was {}", t.secs);
+            assert_eq!(read_track(&dst).title, "Tone");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

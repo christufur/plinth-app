@@ -603,6 +603,8 @@ mod tests {
             track_no: None,
             disc: None,
             year: None,
+            isrc: None,
+            genre: None,
             secs: 0.0,
             added: 0,
         }
@@ -662,6 +664,8 @@ mod tests {
                 track_no: Some(3),
                 disc: None,
                 year: Some(1991),
+                isrc: None,
+                genre: None,
                 secs: 219.0,
                 added: 0,
             };

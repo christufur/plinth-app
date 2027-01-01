@@ -23,7 +23,7 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-dialog = "2"
-rodio = "0.22.2"
+rodio = { version = "0.22.2", features = ["symphonia-alac", "symphonia-aiff"] }
 yt-dlp = "2.8.3"
 # same major as yt-dlp's own reqwest, so the lock's rustls stack is reused; json for the API answers
 reqwest = { version = "0.13", features = ["json"] }

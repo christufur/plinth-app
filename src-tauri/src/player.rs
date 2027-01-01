@@ -4,23 +4,171 @@
 //! The frontend talks to it through the [`Sender<Cmd>`] that [`spawn`] returns, and hears back
 //! through Tauri events:
 //!
-//! | Event           | Payload                    | Sent when                                         |
-//! |-----------------|----------------------------|---------------------------------------------------|
-//! | `track_changed` | path (`String`)            | a track starts, by [`Cmd::Play`] or a gapless hand-over |
-//! | `state_changed` | `"playing"` / `"paused"`   | playback starts, pauses or resumes                |
-//! | `position`      | `(secs, duration)`         | every tick (about 100 ms) while a track is loaded |
-//! | `track_ended`   | `()`                       | the player ran dry after playing                  |
-//! | `play_failed`   | path (`String`)            | a file to play is missing or not decodable        |
+//! | Event                  | Payload                    | Sent when                                              |
+//! |------------------------|----------------------------|--------------------------------------------------------|
+//! | `track_changed`        | path (`String`)            | a track starts, by [`Cmd::Play`] or a gapless hand-over |
+//! | `state_changed`        | `"playing"` / `"paused"`   | playback starts, pauses or resumes                     |
+//! | `position`             | `(secs, duration)`         | every tick (about 100 ms) while a track is loaded      |
+//! | `track_ended`          | `()`                       | the player ran dry after playing                       |
+//! | `play_failed`          | path (`String`)            | a file to play is missing or not decodable             |
+//! | `audio_device_changed` | [`DeviceChanged`]          | the active output switches, falls back, or recovers    |
 //!
 //! The queue itself lives in the frontend. Gapless playback works by staging the next track with
 //! [`Cmd::Preload`]: it is decoded and appended behind the current one, so rodio runs straight
 //! from one into the other with no silence. A staged track is wrapped in [`Staged`] so it can be
 //! cancelled before it plays, and so the thread can tell when the hand-over happened.
+//!
+//! Every decoded source is wrapped in a per-track [`GainSource`] (ReplayGain) and the live
+//! [`EqSource`] (10-band equalizer) before it reaches the player.
+use crate::eq::{EqSource, EqState};
+use crate::replaygain::{GainSource, ReplayGain, ReplayGainState};
+use rodio::cpal::traits::{DeviceTrait, HostTrait};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+/// How many 100 ms ticks between periodic device-list checks (~2 seconds) when a specific device
+/// is preferred or no output device is currently open.
+const DEVICE_CHECK_TICKS: u32 = 20;
+
+/// Cooldown ticks (~1 second) after a stream error reopen so a broken driver cannot busy-loop.
+const ERROR_RETRY_COOLDOWN_TICKS: u32 = 10;
+
+/// One audio output device reported to the frontend.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AudioDevice {
+    /// Stable cpal device identifier (`host:device_id`), passed back to `set_audio_device`.
+    pub id: String,
+    /// Human-readable device name.
+    pub name: String,
+    /// Whether this device is currently the system's default output.
+    pub default: bool,
+}
+
+/// Payload emitted with `audio_device_changed` when the active output switches or falls back.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DeviceChanged {
+    /// The user's chosen device id, kept even while on fallback (`None` = system default).
+    pub preferred: Option<String>,
+    /// The device id currently playing audio, or `None` when no output is open.
+    pub active: Option<String>,
+    /// `true` when the preferred device is unavailable or failed and playback fell back.
+    pub fallback: bool,
+}
+
+/// Which output device the audio thread should open given the user's preference and available
+/// devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceTarget {
+    /// Open the user's preferred device with this id.
+    Preferred(String),
+    /// The preferred device is missing; open the system default while keeping the preference.
+    FallbackToDefault,
+    /// Follow the system default device.
+    SystemDefault,
+    /// No output device is available.
+    Unavailable,
+}
+
+/// Pure device selection logic: decides what to open for `preferred` given `devices`.
+pub fn resolve_device_target(preferred: Option<&str>, devices: &[AudioDevice]) -> DeviceTarget {
+    if devices.is_empty() {
+        return DeviceTarget::Unavailable;
+    }
+    match preferred {
+        None => DeviceTarget::SystemDefault,
+        Some(wanted) => {
+            if devices.iter().any(|d| d.id == wanted) {
+                DeviceTarget::Preferred(wanted.to_owned())
+            } else {
+                DeviceTarget::FallbackToDefault
+            }
+        }
+    }
+}
+
+/// Pure device recovery logic: decides whether the audio thread should reopen the output sink.
+///
+/// Reopens when the active stream errored, when the chosen device vanished, when playback is on
+/// fallback (or disconnected) and the preferred device returned, or when following system default
+/// with no open sink and a device becomes available.
+pub fn needs_reopen(
+    preferred: Option<&str>,
+    active: Option<&str>,
+    fallback: bool,
+    stream_failed: bool,
+    devices: &[AudioDevice],
+) -> bool {
+    if stream_failed {
+        return true;
+    }
+    match (preferred, active) {
+        (Some(wanted), _) if (fallback || active.is_none()) && devices.iter().any(|d| d.id == wanted) => true,
+        (Some(wanted), Some(act)) if act == wanted && !devices.iter().any(|d| d.id == wanted) => true,
+        (None, None) if !devices.is_empty() => true,
+        _ => false,
+    }
+}
+
+/// Builds the [`DeviceChanged`] status for a completed open attempt.
+pub fn device_changed_state(
+    preferred: Option<&str>,
+    opened_id: Option<&str>,
+    opened_preferred: bool,
+) -> DeviceChanged {
+    DeviceChanged {
+        preferred: preferred.map(str::to_owned),
+        active: opened_id.map(str::to_owned),
+        fallback: preferred.is_some() && !opened_preferred,
+    }
+}
+
+/// Enumerates all available audio output devices, default first and then sorted by name.
+pub fn list_devices() -> Vec<AudioDevice> {
+    let host = rodio::cpal::default_host();
+    let default_dev = host.default_output_device();
+    let default_id = default_dev.as_ref().and_then(|d| d.id().ok());
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push_dev = |dev: rodio::cpal::Device| {
+        let Ok(id) = dev.id() else {
+            return;
+        };
+        let id_str = id.to_string();
+        if !seen.insert(id_str.clone()) {
+            return;
+        }
+        let name = dev
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| id_str.clone());
+        let default = default_id.as_ref().is_some_and(|def| def == &id);
+        out.push(AudioDevice {
+            id: id_str,
+            name,
+            default,
+        });
+    };
+    if let Ok(devices) = host.output_devices() {
+        for dev in devices {
+            push_dev(dev);
+        }
+    }
+    if let Some(dev) = default_dev {
+        push_dev(dev);
+    }
+    out.sort_by(|a, b| {
+        b.default
+            .cmp(&a.default)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
 
 /// A request to the audio thread, sent over the channel [`spawn`] returns.
 pub enum Cmd {
@@ -39,6 +187,8 @@ pub enum Cmd {
     Seek(f64),
     /// Set the output volume, clamped to `0.0..=1.0`.
     Volume(f32),
+    /// Switch to the output device with this id, or `None` to follow the system default.
+    SetDevice(Option<String>),
 }
 
 /// A file decoded by rodio, read through a buffer.
@@ -52,6 +202,16 @@ fn decode(path: &str) -> Option<(Decoded, f64)> {
     let src = Decoded::try_from(std::fs::File::open(path).ok()?).ok()?;
     let secs = rodio::Source::total_duration(&src).map_or(0.0, |d| d.as_secs_f64());
     Some((src, secs))
+}
+
+/// Wraps a decoded source with its per-track ReplayGain and the shared live equalizer.
+fn wrap_source(
+    src: Decoded,
+    rg: ReplayGain,
+    rg_state: &Arc<ReplayGainState>,
+    eq_state: &Arc<EqState>,
+) -> EqSource<GainSource<Decoded>> {
+    EqSource::new(GainSource::new(src, rg, Arc::clone(rg_state)), Arc::clone(eq_state))
 }
 
 /// A source queued behind the current track that the audio thread can still drop before it plays.
@@ -123,126 +283,482 @@ struct Preloaded {
     started: Arc<AtomicBool>,
 }
 
-/// Checks whether the player has moved on to the staged track by itself, and if so emits
-/// `track_changed` for it and makes its length the current `duration`.
-///
-/// The frontend then advances its queue just as it would after `track_ended`; no `track_ended`
-/// is sent for a gapless hand-over. Returns `true` when a switch was announced, after which
-/// `preloaded` is `None`.
-fn announce_switch(app: &AppHandle, preloaded: &mut Option<Preloaded>, duration: &mut f64) -> bool {
-    if !preloaded.as_ref().is_some_and(|p| p.started.load(Ordering::SeqCst)) {
-        return false;
+/// An open OS audio sink and the [`rodio::Player`] attached to its mixer.
+struct AudioOutput {
+    /// Kept alive for the lifetime of playback; dropping stops the OS stream.
+    _sink: rodio::MixerDeviceSink,
+    player: rodio::Player,
+    /// The cpal id of the device this sink opened.
+    active_id: Option<String>,
+    /// `true` when the user preferred another device and this sink is the system default fallback.
+    fallback: bool,
+    /// Set by the cpal stream error callback when the device disconnects or fails.
+    stream_error: Arc<AtomicBool>,
+}
+
+fn open_cpal_device(
+    device: rodio::cpal::Device,
+    err_flag: Arc<AtomicBool>,
+) -> Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    let mut sink = rodio::DeviceSinkBuilder::from_device(device)?
+        .with_error_callback(move |err| {
+            eprintln!("Audio stream error: {err}");
+            err_flag.store(true, Ordering::SeqCst);
+        })
+        .open_sink_or_fallback()?;
+    // intentional drops happen on every device switch; keep stderr clean
+    sink.log_on_drop(false);
+    Ok(sink)
+}
+
+fn open_default_sink(err_flag: Arc<AtomicBool>) -> Option<(rodio::MixerDeviceSink, Option<String>)> {
+    let host = rodio::cpal::default_host();
+    if let Some(dev) = host.default_output_device() {
+        let id = dev.id().ok().map(|i| i.to_string());
+        if let Ok(sink) = open_cpal_device(dev, Arc::clone(&err_flag)) {
+            return Some((sink, id));
+        }
     }
-    let p = preloaded.take().unwrap();
-    *duration = p.secs;
-    let _ = app.emit("track_changed", &p.path);
-    true
+    // fall back to the first non-null output device, mirroring rodio::open_default_sink
+    let devices = host.output_devices().ok()?;
+    for dev in devices {
+        let is_null = dev
+            .description()
+            .ok()
+            .and_then(|d| d.driver().map(|drv| drv == "null"))
+            .unwrap_or(false);
+        if is_null {
+            continue;
+        }
+        let id = dev.id().ok().map(|i| i.to_string());
+        if let Ok(sink) = open_cpal_device(dev, Arc::clone(&err_flag)) {
+            return Some((sink, id));
+        }
+    }
+    None
+}
+
+fn open_output(preferred: Option<&str>, volume: f32) -> Option<AudioOutput> {
+    let devices = list_devices();
+    let target = resolve_device_target(preferred, &devices);
+    let err_flag = Arc::new(AtomicBool::new(false));
+    let (sink, active_id, fallback) = match target {
+        DeviceTarget::Unavailable => return None,
+        DeviceTarget::Preferred(wanted) => {
+            let host = rodio::cpal::default_host();
+            let opened = host.output_devices().ok().and_then(|devs| {
+                devs.into_iter()
+                    .find(|d| d.id().ok().map(|i| i.to_string()).as_deref() == Some(wanted.as_str()))
+                    .and_then(|dev| open_cpal_device(dev, Arc::clone(&err_flag)).ok())
+            });
+            if let Some(sink) = opened {
+                (sink, Some(wanted), false)
+            } else {
+                // preferred device failed to open: fall back to the system default
+                let (sink, active_id) = open_default_sink(Arc::clone(&err_flag))?;
+                (sink, active_id, true)
+            }
+        }
+        DeviceTarget::FallbackToDefault => {
+            let (sink, active_id) = open_default_sink(Arc::clone(&err_flag))?;
+            (sink, active_id, true)
+        }
+        DeviceTarget::SystemDefault => {
+            let (sink, active_id) = open_default_sink(Arc::clone(&err_flag))?;
+            (sink, active_id, false)
+        }
+    };
+    let player = rodio::Player::connect_new(sink.mixer());
+    player.set_volume(volume);
+    Some(AudioOutput {
+        _sink: sink,
+        player,
+        active_id,
+        fallback,
+        stream_error: err_flag,
+    })
+}
+
+/// Owns the audio thread's playback state, output sink, and device recovery logic.
+struct Engine {
+    app: AppHandle,
+    eq_state: Arc<EqState>,
+    rg_state: Arc<ReplayGainState>,
+    output: Option<AudioOutput>,
+    preferred_device: Option<String>,
+    current_path: Option<String>,
+    duration: f64,
+    pos_offset: f64,
+    last_pos: f64,
+    paused: bool,
+    was_playing: bool,
+    volume: f32,
+    preloaded: Option<Preloaded>,
+    device_check_ticks: u32,
+    error_cooldown_ticks: u32,
+    last_device_event: Option<DeviceChanged>,
+}
+
+impl Engine {
+    fn new(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainState>) -> Self {
+        let output = open_output(None, 1.0);
+        if output.is_none() {
+            eprintln!("No audio device");
+        }
+        let initial_event = device_changed_state(
+            None,
+            output.as_ref().and_then(|o| o.active_id.as_deref()),
+            output.is_some(),
+        );
+        Self {
+            app,
+            eq_state,
+            rg_state,
+            output,
+            preferred_device: None,
+            current_path: None,
+            duration: 0.0,
+            pos_offset: 0.0,
+            last_pos: 0.0,
+            paused: false,
+            was_playing: false,
+            volume: 1.0,
+            preloaded: None,
+            device_check_ticks: 0,
+            error_cooldown_ticks: 0,
+            last_device_event: Some(initial_event),
+        }
+    }
+
+    fn current_pos(&self) -> f64 {
+        let Some(out) = &self.output else {
+            return self.last_pos;
+        };
+        if out.player.empty() {
+            return self.last_pos;
+        }
+        let pos = self.pos_offset + out.player.get_pos().as_secs_f64();
+        if self.duration > 0.0 {
+            pos.min(self.duration)
+        } else {
+            pos
+        }
+    }
+
+    fn emit_device_changed(&mut self, force: bool) {
+        let opened_preferred = self.output.as_ref().is_some_and(|o| !o.fallback);
+        let event = device_changed_state(
+            self.preferred_device.as_deref(),
+            self.output.as_ref().and_then(|o| o.active_id.as_deref()),
+            opened_preferred,
+        );
+        if force || self.last_device_event.as_ref() != Some(&event) {
+            self.last_device_event = Some(event.clone());
+            let _ = self.app.emit("audio_device_changed", event);
+        }
+    }
+
+    /// Checks whether the player moved on to the staged track by itself and announces it.
+    fn announce_switch(&mut self) -> bool {
+        if !self.preloaded.as_ref().is_some_and(|p| p.started.load(Ordering::SeqCst)) {
+            return false;
+        }
+        let p = self.preloaded.take().unwrap();
+        self.current_path = Some(p.path.clone());
+        self.duration = p.secs;
+        self.pos_offset = 0.0;
+        self.last_pos = 0.0;
+        let _ = self.app.emit("track_changed", &p.path);
+        true
+    }
+
+    fn stage_track(&mut self, path: String) {
+        let Some(out) = &self.output else {
+            return;
+        };
+        if out.player.empty() {
+            return;
+        }
+        if let Some((inner, secs)) = decode(&path) {
+            let rg = crate::replaygain::read_from_path(Path::new(&path));
+            let inner = wrap_source(inner, rg, &self.rg_state, &self.eq_state);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let started = Arc::new(AtomicBool::new(false));
+            out.player.append(Staged {
+                inner,
+                cancel: Arc::clone(&cancel),
+                started: Arc::clone(&started),
+            });
+            self.preloaded = Some(Preloaded { path, secs, cancel, started });
+        }
+    }
+
+    /// Reopens the output sink for `preferred_device`, preserving the current track, position,
+    /// play/pause state and staged track.
+    fn reopen(&mut self, force_emit: bool) {
+        let had_loaded = self.output.as_ref().is_some_and(|o| !o.player.empty());
+        let resume_pos = if had_loaded { self.current_pos() } else { self.last_pos };
+        let was_paused = if had_loaded {
+            self.output.as_ref().unwrap().player.is_paused()
+        } else {
+            self.paused
+        };
+        let staged_path = self.preloaded.take().map(|p| p.path);
+        // close the previous stream before opening the new one (exclusive backends like ALSA/WASAPI)
+        self.output = None;
+        self.output = open_output(self.preferred_device.as_deref(), self.volume);
+
+        if let Some(out) = &self.output {
+            if had_loaded {
+                if let Some(path) = self.current_path.clone() {
+                    if let Some((src, secs)) = decode(&path) {
+                        let rg = crate::replaygain::read_from_path(Path::new(&path));
+                        let mut wrapped = wrap_source(src, rg, &self.rg_state, &self.eq_state);
+                        self.duration = secs;
+                        let mut offset = 0.0;
+                        if resume_pos > 0.0 {
+                            let max = if secs > 0.0 { secs } else { f64::INFINITY };
+                            let target = resume_pos.min(max);
+                            if rodio::Source::try_seek(&mut wrapped, Duration::from_secs_f64(target)).is_ok() {
+                                offset = target;
+                            }
+                        }
+                        self.pos_offset = offset;
+                        self.last_pos = offset;
+                        // pause before appending so a paused switch emits no samples
+                        if was_paused {
+                            out.player.pause();
+                        }
+                        out.player.append(wrapped);
+                        if !was_paused {
+                            out.player.play();
+                        }
+                        self.paused = was_paused;
+                        self.was_playing = !was_paused;
+                        if let Some(next_path) = staged_path {
+                            self.stage_track(next_path);
+                        }
+                    }
+                }
+            }
+        }
+        self.emit_device_changed(force_emit);
+    }
+
+    fn play(&mut self, path: String, start: f64) {
+        if self.output.is_none() {
+            self.output = open_output(self.preferred_device.as_deref(), self.volume);
+            self.emit_device_changed(false);
+        }
+        let Some(out) = &self.output else {
+            eprintln!("No audio device");
+            // keep the track so choosing or plugging in a device later can recover cleanly
+            self.current_path = Some(path);
+            self.last_pos = start.max(0.0);
+            self.paused = true;
+            let _ = self.app.emit("state_changed", "paused");
+            return;
+        };
+        let Some((src, secs)) = decode(&path) else {
+            // missing or unreadable: the frontend skips on, instead of stalling in silence
+            let _ = self.app.emit("play_failed", &path);
+            return;
+        };
+        let rg = crate::replaygain::read_from_path(Path::new(&path));
+        let mut src = wrap_source(src, rg, &self.rg_state, &self.eq_state);
+        self.duration = secs;
+        let mut offset = 0.0;
+        // seek the decoder before it is appended, so no sound from the start comes out first
+        if start > 0.0 {
+            let max = if secs > 0.0 { secs } else { f64::INFINITY };
+            let target = start.min(max);
+            if rodio::Source::try_seek(&mut src, Duration::from_secs_f64(target)).is_ok() {
+                offset = target;
+            }
+        }
+        // also throws away a staged track
+        out.player.clear();
+        self.preloaded = None;
+        self.current_path = Some(path.clone());
+        self.pos_offset = offset;
+        self.last_pos = offset;
+        self.paused = false;
+        out.player.append(src);
+        out.player.play();
+        let _ = self.app.emit("track_changed", &path);
+        let _ = self.app.emit("state_changed", "playing");
+    }
+
+    fn preload(&mut self, path: Option<String>) {
+        // the staged one may have begun since the tick: then it is the track on now, and the
+        // frontend needs to hear it before anything else. Its own next preload arrives once it
+        // has, so this one is stale and staging it would be wrong
+        if self.announce_switch() {
+            return;
+        }
+        if let Some(old) = self.preloaded.take() {
+            old.cancel.store(true, Ordering::SeqCst);
+        }
+        if let Some(path) = path {
+            self.stage_track(path);
+        }
+    }
+
+    fn pause(&mut self) {
+        self.paused = true;
+        if let Some(out) = &self.output {
+            out.player.pause();
+        }
+        let _ = self.app.emit("state_changed", "paused");
+    }
+
+    fn resume(&mut self) {
+        if self.output.is_none() {
+            if let Some(path) = self.current_path.clone() {
+                self.play(path, self.last_pos);
+                return;
+            }
+            self.output = open_output(self.preferred_device.as_deref(), self.volume);
+            self.emit_device_changed(false);
+        }
+        if let Some(out) = &self.output {
+            self.paused = false;
+            out.player.play();
+            let _ = self.app.emit("state_changed", "playing");
+        }
+    }
+
+    fn seek(&mut self, secs: f64) {
+        let max = if self.duration > 0.0 {
+            self.duration
+        } else {
+            f64::INFINITY
+        };
+        let target = secs.clamp(0.0, max);
+        if let Some(out) = &self.output {
+            // only the source on now moves; a staged one still starts from its beginning
+            if out.player.try_seek(Duration::from_secs_f64(target)).is_ok() {
+                // rodio's TrackPosition now reports from `target`, so drop any pre-append offset
+                self.pos_offset = 0.0;
+                self.last_pos = target;
+            }
+        } else {
+            self.last_pos = target;
+        }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.0);
+        if let Some(out) = &self.output {
+            out.player.set_volume(self.volume);
+        }
+    }
+
+    fn set_device(&mut self, id: Option<String>) {
+        let normalized = id.filter(|s| !s.is_empty());
+        let already_on_choice = self.preferred_device == normalized
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|o| !o.fallback && !o.stream_error.load(Ordering::SeqCst));
+        self.preferred_device = normalized;
+        if !already_on_choice {
+            self.reopen(true);
+        }
+    }
+
+    fn tick(&mut self, already_switched: bool) {
+        if self.error_cooldown_ticks > 0 {
+            self.error_cooldown_ticks -= 1;
+        }
+        let stream_failed = self.error_cooldown_ticks == 0
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|o| o.stream_error.load(Ordering::SeqCst));
+        let should_check = stream_failed || {
+            self.device_check_ticks += 1;
+            if self.device_check_ticks >= DEVICE_CHECK_TICKS {
+                self.device_check_ticks = 0;
+                self.preferred_device.is_some() || self.output.is_none()
+            } else {
+                false
+            }
+        };
+        if should_check {
+            let devices = list_devices();
+            let active = self.output.as_ref().and_then(|o| o.active_id.as_deref());
+            let fallback = self
+                .output
+                .as_ref()
+                .map_or(self.preferred_device.is_some(), |o| o.fallback);
+            if needs_reopen(
+                self.preferred_device.as_deref(),
+                active,
+                fallback,
+                stream_failed,
+                &devices,
+            ) {
+                if stream_failed {
+                    self.error_cooldown_ticks = ERROR_RETRY_COOLDOWN_TICKS;
+                }
+                self.reopen(false);
+            }
+        }
+
+        let switched = already_switched || self.announce_switch();
+        let (empty, is_paused) = match &self.output {
+            Some(out) => (out.player.empty(), out.player.is_paused()),
+            None => (true, true),
+        };
+        let playing = !empty && !is_paused;
+        // the position still belongs to the track that just ended, so let the next tick report it
+        if !empty && !switched {
+            let pos = self.current_pos();
+            self.last_pos = pos;
+            let _ = self.app.emit("position", (pos, self.duration));
+        }
+        if self.was_playing && empty {
+            self.current_path = None;
+            self.pos_offset = 0.0;
+            self.last_pos = 0.0;
+            self.paused = false;
+            let _ = self.app.emit("track_ended", ());
+        }
+        self.was_playing = playing;
+    }
 }
 
 /// Starts the audio thread and returns the channel for sending it [`Cmd`]s.
 ///
-/// The thread opens the default output device and then loops: it waits up to 100 ms for a
-/// command, handles it, and runs a tick that reports the position and notices a track ending or
-/// a gapless hand-over (see the [module docs](self) for the events). It exits when every
-/// [`Sender`] is dropped.
+/// The thread tries to open the default output device and then loops: it waits up to 100 ms for a
+/// command, handles it, and runs a tick that reports position, notices track endings or gapless
+/// hand-overs, and recovers from device changes (see the [module docs](self)). It exits when
+/// every [`Sender`] is dropped.
 ///
-/// With no output device the thread logs and exits at once. The app still runs and the library
-/// still works; commands sent after that are silently dropped.
-pub fn spawn(app: AppHandle) -> Sender<Cmd> {
+/// If no output device is available at launch, the thread stays alive and tries again on
+/// [`Cmd::Play`], [`Cmd::Resume`], [`Cmd::SetDevice`], or when a device appears later.
+pub fn spawn(app: AppHandle, eq_state: Arc<EqState>, rg_state: Arc<ReplayGainState>) -> Sender<Cmd> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     std::thread::spawn(move || {
-        // no output device: the library still opens, it just cannot play; a panic would abort the app
-        let Ok(stream) = rodio::DeviceSinkBuilder::open_default_sink() else {
-            eprintln!("No audio device");
-            return;
-        };
-        let player = rodio::Player::connect_new(stream.mixer());
-        let mut duration = 0.0;
-        let mut was_playing = false;
-        let mut preloaded: Option<Preloaded> = None;
+        let mut engine = Engine::new(app, eq_state, rg_state);
         loop {
             let cmd = rx.recv_timeout(Duration::from_millis(100));
             // a staged track that already began is the one playing now, so report it before the
             // command changes anything: the frontend may be about to move the queue under it
-            let switched = announce_switch(&app, &mut preloaded, &mut duration);
+            let switched = engine.announce_switch();
             match cmd {
-                Ok(Cmd::Play(path, start)) => {
-                    let Some((mut src, secs)) = decode(&path) else {
-                        // missing or unreadable: the frontend skips on, instead of stalling in silence
-                        let _ = app.emit("play_failed", &path);
-                        continue;
-                    };
-                    duration = secs;
-                    // seek the decoder before it is appended, so no sound from the start comes out first
-                    if start > 0.0 {
-                        let max = if secs > 0.0 { secs } else { f64::INFINITY };
-                        let _ = rodio::Source::try_seek(&mut src, Duration::from_secs_f64(start.min(max)));
-                    }
-                    // also throws away a staged track
-                    player.clear();
-                    preloaded = None;
-                    player.append(src);
-                    player.play();
-                    let _ = app.emit("track_changed", &path);
-                    let _ = app.emit("state_changed", "playing");
-                }
-                // decode the next track and let it run straight into this one; no path just cancels
-                Ok(Cmd::Preload(path)) => {
-                    // the staged one may have begun since the tick: then it is the track on now, and
-                    // the frontend needs to hear it before anything else. Its own next preload
-                    // arrives once it has, so this one is stale and staging it would be wrong
-                    if announce_switch(&app, &mut preloaded, &mut duration) {
-                        continue;
-                    }
-                    if let Some(old) = preloaded.take() {
-                        old.cancel.store(true, Ordering::SeqCst);
-                    }
-                    // nothing playing for it to follow, so there is nothing to stage
-                    if let Some(path) = path.filter(|_| !player.empty()) {
-                        if let Some((inner, secs)) = decode(&path) {
-                            let cancel = Arc::new(AtomicBool::new(false));
-                            let started = Arc::new(AtomicBool::new(false));
-                            player.append(Staged {
-                                inner,
-                                cancel: Arc::clone(&cancel),
-                                started: Arc::clone(&started),
-                            });
-                            preloaded = Some(Preloaded { path, secs, cancel, started });
-                        }
-                    }
-                }
-                Ok(Cmd::Pause) => {
-                    player.pause();
-                    let _ = app.emit("state_changed", "paused");
-                }
-                Ok(Cmd::Resume) => {
-                    player.play();
-                    let _ = app.emit("state_changed", "playing");
-                }
-                Ok(Cmd::Seek(s)) => {
-                    let max = if duration > 0.0 {
-                        duration
-                    } else {
-                        f64::INFINITY
-                    };
-                    // only the source on now moves; a staged one still starts from its beginning
-                    let _ = player.try_seek(Duration::from_secs_f64(s.clamp(0.0, max)));
-                }
-                Ok(Cmd::Volume(v)) => player.set_volume(v.clamp(0.0, 1.0)),
+                Ok(Cmd::Play(path, start)) => engine.play(path, start),
+                Ok(Cmd::Preload(path)) => engine.preload(path),
+                Ok(Cmd::Pause) => engine.pause(),
+                Ok(Cmd::Resume) => engine.resume(),
+                Ok(Cmd::Seek(s)) => engine.seek(s),
+                Ok(Cmd::Volume(v)) => engine.set_volume(v),
+                Ok(Cmd::SetDevice(id)) => engine.set_device(id),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            // tick
-            let switched = switched || announce_switch(&app, &mut preloaded, &mut duration);
-            let playing = !player.empty() && !player.is_paused();
-            // the position still belongs to the track that just ended, so let the next tick report it
-            if !player.empty() && !switched {
-                let _ = app.emit("position", (player.get_pos().as_secs_f64(), duration));
-            }
-            if was_playing && player.empty() {
-                let _ = app.emit("track_ended", ());
-            }
-            was_playing = playing;
+            engine.tick(switched);
         }
     });
     tx
@@ -267,6 +783,14 @@ mod tests {
             cancel_flag,
             started,
         )
+    }
+
+    fn dev(id: &str, name: &str, default: bool) -> AudioDevice {
+        AudioDevice {
+            id: id.into(),
+            name: name.into(),
+            default,
+        }
     }
 
     #[test]
@@ -303,6 +827,47 @@ mod tests {
     fn staged_source_keeps_the_track_length() {
         let (src, _, _) = staged(false);
         assert!(src.total_duration().is_some());
+    }
+
+    #[test]
+    fn device_fallback_and_reopen_logic() {
+        let both = vec![dev("alsa:default", "Built-in", true), dev("alsa:usb", "USB DAC", false)];
+        let only_default = vec![dev("alsa:default", "Built-in", true)];
+        let none: Vec<AudioDevice> = vec![];
+
+        // choosing system default follows default, or reports unavailable when empty
+        assert_eq!(resolve_device_target(None, &both), DeviceTarget::SystemDefault);
+        assert_eq!(resolve_device_target(None, &none), DeviceTarget::Unavailable);
+
+        // choosing an available device selects it; unplugging it falls back to default
+        assert_eq!(resolve_device_target(Some("alsa:usb"), &both), DeviceTarget::Preferred("alsa:usb".into()));
+        assert_eq!(resolve_device_target(Some("alsa:usb"), &only_default), DeviceTarget::FallbackToDefault);
+        assert_eq!(resolve_device_target(Some("alsa:usb"), &none), DeviceTarget::Unavailable);
+
+        // while healthy on preferred device, no reopen needed
+        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, &both));
+        // stream error always triggers reopen
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, true, &both));
+        // preferred device disappeared -> reopen to fall back to default
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:usb"), false, false, &only_default));
+        // already on fallback while preferred is still away -> stay put
+        assert!(!needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, &only_default));
+        // preferred device came back while on fallback -> reopen to return to it
+        assert!(needs_reopen(Some("alsa:usb"), Some("alsa:default"), true, false, &both));
+        // started with no device -> reopen once any device appears
+        assert!(!needs_reopen(None, None, false, false, &none));
+        assert!(needs_reopen(None, None, false, false, &only_default));
+
+        // fallback state keeps the user's preferred choice while reporting active + fallback
+        let fb = device_changed_state(Some("alsa:usb"), Some("alsa:default"), false);
+        assert_eq!(fb.preferred.as_deref(), Some("alsa:usb"));
+        assert_eq!(fb.active.as_deref(), Some("alsa:default"));
+        assert!(fb.fallback);
+
+        let recovered = device_changed_state(Some("alsa:usb"), Some("alsa:usb"), true);
+        assert_eq!(recovered.preferred.as_deref(), Some("alsa:usb"));
+        assert_eq!(recovered.active.as_deref(), Some("alsa:usb"));
+        assert!(!recovered.fallback);
     }
 
     // the point of all this: two real files, decoded, and the player runs from one into the next
@@ -349,18 +914,52 @@ mod tests {
         let (inner, secs_b) = decode(dir.join("b.wav").to_str().unwrap()).unwrap();
         assert!((secs_a - 0.05).abs() < 0.01 && (secs_b - 0.05).abs() < 0.01, "durations {secs_a} {secs_b}");
 
-        // exactly what the thread does: the first file, then the next staged behind it
+        // exactly what the thread does: the first file, then the next staged behind it, both wrapped
+        // with ReplayGain and the live equalizer active
+        let eq_state = Arc::new(EqState::new());
+        let mut gains = [0.0_f32; crate::eq::BAND_COUNT];
+        gains[4] = 3.0;
+        eq_state.update(crate::eq::EqParams::from_input(true, -3.0, &gains).unwrap());
+        let rg_state = Arc::new(ReplayGainState::new());
+        rg_state.update(
+            crate::replaygain::ReplayGainParams::from_input(crate::replaygain::ReplayGainMode::Track, 0.0).unwrap(),
+        );
+        let rg_a = ReplayGain { track_gain: Some(-3.0), track_peak: Some(1.0), ..Default::default() };
+        let rg_b = ReplayGain { track_gain: Some(-6.0), track_peak: Some(1.0), ..Default::default() };
+
         let (tx, mut out) = rodio::queue::queue(false);
-        tx.append(first);
+        tx.append(wrap_source(first, rg_a, &rg_state, &eq_state));
         let started = Arc::new(AtomicBool::new(false));
-        tx.append(Staged { inner, cancel: Arc::new(AtomicBool::new(false)), started: Arc::clone(&started) });
+        tx.append(Staged {
+            inner: wrap_source(inner, rg_b, &rg_state, &eq_state),
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Arc::clone(&started),
+        });
 
         let samples: Vec<f32> = out.by_ref().collect();
         assert!(started.load(Ordering::SeqCst), "the tick should see the hand-over");
         assert!(samples.len() > 4000, "both files should play: {} samples", samples.len());
+        assert!(samples.iter().all(|s| s.is_finite()), "wrapped gapless output must be finite");
         // a gap would show up as a run of silence where one file ends and the next begins
         let longest_silence = samples.split(|s| *s != 0.0).map(<[f32]>::len).max().unwrap_or(0);
         assert!(longest_silence < 100, "a gap of {longest_silence} silent samples at the join");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decodes_alac_and_aiff_fixtures() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for name in ["tone.m4a", "tone.aiff"] {
+            let path = fixtures.join(name);
+            let (src, secs) = decode(path.to_str().unwrap())
+                .unwrap_or_else(|| panic!("failed to decode {name}"));
+            assert!((secs - 0.05).abs() < 0.02, "{name} duration {secs}");
+            assert_eq!(src.sample_rate().get(), 44_100, "{name} sample rate");
+            let samples: Vec<f32> = src.collect();
+            assert!(samples.len() >= 2000, "{name} yielded {} samples", samples.len());
+            let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+            // ffmpeg's lavfi sine generator outputs at 0.125 (-18 dBFS) by default
+            assert!(peak > 0.1, "{name} decoded to silence (peak {peak})");
+        }
     }
 }
