@@ -451,6 +451,59 @@ pub fn should_stop_music_on_timeout(
     normalize_persistent_id(expected_pid).is_some_and(|exp| exp == cur)
 }
 
+/// Tracks muted volume while waiting to apply a `start_at > 0` seek so the opening of a restored
+/// track is never heard before jumping, and guarantees the target volume is always restored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartSeekMute {
+    pending: Option<(u64, f64, f32)>,
+}
+
+impl StartSeekMute {
+    /// Arms a muted start seek for `gen` when `start_at > 0.0`, returning `true` when Music's
+    /// volume should be set to 0 before calling `playOnce:YES`.
+    pub fn arm(&mut self, gen: u64, start_at: f64, target_volume: f32) -> bool {
+        if start_at.is_finite() && start_at > 0.0 {
+            self.pending = Some((gen, start_at, target_volume.clamp(0.0, 1.0)));
+            true
+        } else {
+            self.pending = None;
+            false
+        }
+    }
+
+    /// Updates the volume that will be restored if the user adjusts volume while muted.
+    /// Returns `true` if currently muted (caller should not unmute Music yet).
+    pub fn update_volume(&mut self, target_volume: f32) -> bool {
+        if let Some((_, _, vol)) = &mut self.pending {
+            *vol = target_volume.clamp(0.0, 1.0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes the pending seek when `gen` is confirmed playing, returning `(seek_secs, restore_vol)`.
+    pub fn take_ready(&mut self, gen: u64) -> Option<(f64, f32)> {
+        let (pgen, secs, vol) = self.pending?;
+        if pgen == gen {
+            self.pending = None;
+            Some((secs, vol))
+        } else {
+            None
+        }
+    }
+
+    /// Cancels any pending muted start (on failure, timeout, pause, stop, or user takeover),
+    /// returning the target volume to restore immediately if it was muted.
+    pub fn cancel(&mut self) -> Option<f32> {
+        self.pending.take().map(|(_, _, vol)| vol)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.pending.is_some()
+    }
+}
+
 /// Pure playback state machine for the Apple Music engine.
 #[derive(Clone, Debug, Default)]
 pub struct AppleStateMachine {
@@ -1959,7 +2012,7 @@ mod macos {
         last_poll: Instant,
         last_vol_write: Option<Instant>,
         pending_vol: Option<f32>,
-        pending_start_seek: Option<(u64, f64)>,
+        start_seek_mute: StartSeekMute,
     }
 
     impl<F: Fn(SmEvent)> Worker<F> {
@@ -1976,7 +2029,7 @@ mod macos {
                 last_poll: now,
                 last_vol_write: None,
                 pending_vol: None,
-                pending_start_seek: None,
+                start_seek_mute: StartSeekMute::default(),
             }
         }
 
@@ -2058,6 +2111,9 @@ mod macos {
 
         fn schedule_volume(&mut self, vol: f32) {
             let clamped = vol.clamp(0.0, 1.0);
+            if self.start_seek_mute.update_volume(clamped) {
+                return;
+            }
             let can_write_now = self
                 .last_vol_write
                 .is_none_or(|t| t.elapsed() >= VOLUME_MIN_INTERVAL);
@@ -2069,7 +2125,16 @@ mod macos {
             }
         }
 
+        fn restore_muted_volume(&mut self) {
+            if let Some(vol) = self.start_seek_mute.cancel() {
+                self.write_volume_now(vol);
+            }
+        }
+
         fn flush_volume_if_due(&mut self) {
+            if self.start_seek_mute.is_muted() {
+                return;
+            }
             if let Some(vol) = self.pending_vol {
                 if self
                     .last_vol_write
@@ -2081,6 +2146,7 @@ mod macos {
         }
 
         fn handle_play(&mut self, gen: u64, path: String, start_at: f64, volume: f32) {
+            self.restore_muted_volume();
             let now_ms = self.now_ms();
             let Some(pid) = parse_apple_id(&path) else {
                 self.dispatch(SmInput::CmdPlay {
@@ -2108,12 +2174,10 @@ mod macos {
                 duration: 0.0,
                 now_ms,
             });
-            self.pending_start_seek = (start_at > 0.0).then_some((gen, start_at));
 
             let app = match self.ensure_ready(true) {
                 Ok(a) => a,
                 Err(e) => {
-                    self.pending_start_seek = None;
                     self.dispatch(SmInput::PlayFailed {
                         gen,
                         path,
@@ -2127,7 +2191,6 @@ mod macos {
             let track = match find_track(&app, &pid) {
                 Ok(t) => t,
                 Err(e) => {
-                    self.pending_start_seek = None;
                     self.dispatch(SmInput::PlayFailed {
                         gen,
                         path,
@@ -2143,7 +2206,6 @@ mod macos {
                 cloud_status,
                 CLOUD_STATUS_NO_LONGER_AVAILABLE | CLOUD_STATUS_REMOVED | CLOUD_STATUS_ERROR
             ) {
-                self.pending_start_seek = None;
                 self.dispatch(SmInput::PlayFailed {
                     gen,
                     path,
@@ -2154,10 +2216,15 @@ mod macos {
             }
 
             let dur: f64 = unsafe { msg_send![&*track, duration] };
-            self.schedule_volume(volume);
+            if self.start_seek_mute.arm(gen, start_at, volume) {
+                // Mute briefly so the start of the track isn't heard before seeking to start_at.
+                self.write_volume_now(0.0);
+            } else {
+                self.schedule_volume(volume);
+            }
             let _: () = unsafe { msg_send![&*track, playOnce: Bool::YES] };
             if let Err(e) = check_last_error(&app) {
-                self.pending_start_seek = None;
+                self.restore_muted_volume();
                 self.dispatch(SmInput::PlayFailed {
                     gen,
                     path,
@@ -2172,17 +2239,22 @@ mod macos {
         }
 
         fn apply_pending_start_seek(&mut self) {
-            let Some((gen, target)) = self.pending_start_seek else {
-                return;
-            };
-            if gen != self.sm.active_gen() {
-                self.pending_start_seek = None;
+            if !self.start_seek_mute.is_muted() {
                 return;
             }
-            if self.sm.unconfirmed_started_at().is_none() && self.sm.has_active() {
-                self.pending_start_seek = None;
-                if let Some(app) = &self.sb_app {
-                    let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+            if !self.sm.has_active() {
+                self.restore_muted_volume();
+                return;
+            }
+            if self.sm.unconfirmed_started_at().is_none() {
+                let gen = self.sm.active_gen();
+                if let Some((target, restore_vol)) = self.start_seek_mute.take_ready(gen) {
+                    if let Some(app) = &self.sb_app {
+                        let _: () = unsafe { msg_send![&**app, setPlayerPosition: target] };
+                    }
+                    self.write_volume_now(restore_vol);
+                } else {
+                    self.restore_muted_volume();
                 }
             }
         }
@@ -2280,6 +2352,7 @@ mod macos {
                                 let _: () = unsafe { msg_send![&**app, pause] };
                             }
                         }
+                        self.restore_muted_volume();
                         self.dispatch(SmInput::CmdPause { gen });
                     }
                 }
@@ -2301,7 +2374,6 @@ mod macos {
                     }
                 }
                 Cmd::Stop { gen } => {
-                    self.pending_start_seek = None;
                     let had_active = self.sm.has_active();
                     self.dispatch(SmInput::CmdStop { gen });
                     if had_active && is_music_running() {
@@ -2309,6 +2381,7 @@ mod macos {
                             let _: () = unsafe { msg_send![&**app, stop] };
                         }
                     }
+                    self.restore_muted_volume();
                 }
                 Cmd::Seek { gen, secs } => {
                     if gen == self.sm.active_gen() && self.sm.has_active() {
@@ -2333,7 +2406,6 @@ mod macos {
 
                 if let Some((gen, started_at)) = self.sm.unconfirmed_started_at() {
                     if self.now_ms().saturating_sub(started_at) >= STARTUP_TIMEOUT.as_millis() as u64 {
-                        self.pending_start_seek = None;
                         if is_music_running() {
                             if let (Some(app), Some(expected_pid)) = (
                                 self.sb_app.clone(),
@@ -2349,6 +2421,7 @@ mod macos {
                                 }
                             }
                         }
+                        self.restore_muted_volume();
                         self.dispatch(SmInput::StartupTimeout { gen });
                         return;
                     }
@@ -2489,7 +2562,7 @@ mod macos {
                                 worker.sb_app = None;
                                 worker.launched_at = None;
                                 worker.hid_on_launch = false;
-                                worker.pending_start_seek = None;
+                                let _ = worker.start_seek_mute.cancel();
                                 worker.dispatch(SmInput::MusicTerminated);
                             }
                             Err(mpsc::TryRecvError::Empty) => break,
@@ -2966,6 +3039,26 @@ mod tests {
         // Never stop a different song the user started inside Music.app.
         assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Playing));
         assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Paused));
+    }
+
+    #[test]
+    fn start_seek_mute_arms_updates_and_always_restores_volume() {
+        let mut m = StartSeekMute::default();
+        assert!(!m.arm(1, 0.0, 0.8));
+        assert!(!m.is_muted());
+
+        assert!(m.arm(2, 42.5, 0.8));
+        assert!(m.is_muted());
+        // Volume change while muted updates the restore target without unmuting early.
+        assert!(m.update_volume(0.6));
+        assert_eq!(m.take_ready(1), None);
+        assert_eq!(m.take_ready(2), Some((42.5, 0.6)));
+        assert!(!m.is_muted());
+
+        // Cancel on failure / timeout / pause / stop always returns the volume to restore.
+        assert!(m.arm(3, 10.0, 0.75));
+        assert_eq!(m.cancel(), Some(0.75));
+        assert_eq!(m.cancel(), None);
     }
 
     #[test]
