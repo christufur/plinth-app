@@ -11,7 +11,6 @@
     playlist,
     tracks,
     durationText,
-    kicker,
     renaming = $bindable(false),
     onplay,
     onshuffle,
@@ -28,7 +27,6 @@
     playlist: Playlist;
     tracks: Track[];
     durationText: string;
-    kicker?: string;
     renaming?: boolean;
     onplay: () => void;
     onshuffle: () => void;
@@ -45,7 +43,7 @@
 
   let smart = $derived(!!playlist.rules);
   let isFav = $derived(playlist.id === FAVORITES);
-  let eyebrow = $derived(kicker ?? (isFav ? "Library" : smart ? "Smart playlist" : "Playlist"));
+  let eyebrow = $derived((isFav ? "Library" : smart ? "Smart playlist" : "Playlist"));
   let mosaic = $derived(mosaicPaths(tracks));
   let coverPath = $derived(mosaic[0] ?? null);
   let pin = $derived({ kind: "playlist" as const, id: playlist.id });

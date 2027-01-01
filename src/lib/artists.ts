@@ -11,7 +11,14 @@ export function letterOf(name: string): string {
 export function sortArtists<T>(list: readonly [string, T][]): [string, T][] {
   const rank = (name: string) => (letterOf(name) === "#" ? 1 : 0);
   const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
-  return [...list].sort((a, b) => rank(a[0]) - rank(b[0]) || collator.compare(sortName(a[0]), sortName(b[0])));
+  // by head first: a locale can sort a name away from its letter (Å after Z, ß inside S), and a head that
+  // comes twice is a duplicate key in the list
+  return [...list].sort(
+    (a, b) =>
+      rank(a[0]) - rank(b[0]) ||
+      letterOf(a[0]).localeCompare(letterOf(b[0]), "en") ||
+      collator.compare(sortName(a[0]), sortName(b[0])),
+  );
 }
 
 export type ListRow<T> =

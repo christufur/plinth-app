@@ -38,6 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, BufReader}, process::Command};
 
 mod apple;
+mod artist;
 mod catalog;
 mod eq;
 mod online;
@@ -1021,9 +1022,11 @@ fn best_lyrics_payload(
     own: Option<online::Lyrics>,
     looked_up: Result<Option<online::Lyrics>, String>,
     has_own_file: bool,
+    picked: bool,
 ) -> Result<Option<LyricsPayload>, String> {
     match (own, looked_up) {
-        (Some(_), Ok(Some(l))) if l.synced.is_some() => Ok(Some(LyricsPayload {
+        // timed words beat plain ones, and so does a sheet the user picked by hand
+        (Some(_), Ok(Some(l))) if l.synced.is_some() || picked => Ok(Some(LyricsPayload {
             lyrics: l,
             source: "lrclib",
             has_own_file,
@@ -1093,6 +1096,7 @@ async fn fetch_lyrics(
         own,
         online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await,
         has_own_file,
+        online::picked_lyrics(&base, &t),
     )
 }
 
@@ -1141,7 +1145,8 @@ async fn cached_lyrics(
                 has_own_file,
             }));
         }
-        best_lyrics_payload(own, Ok(online::cached_lyrics(&base, &read_track(p))), has_own_file)
+        let t = read_track(p);
+        best_lyrics_payload(own, Ok(online::cached_lyrics(&base, &t)), has_own_file, online::picked_lyrics(&base, &t))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1941,7 +1946,11 @@ pub fn run() {
             set_now_playing,
             catalog::catalog_charts,
             catalog::catalog_search,
-            catalog::catalog_album
+            catalog::catalog_album,
+            catalog::catalog_artist_albums,
+            artist::artist_photo,
+            artist::set_artist_photo,
+            artist::remove_artist_photo
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

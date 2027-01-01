@@ -254,7 +254,7 @@ async fn get(url: &str) -> Result<Option<reqwest::Response>, String> {
 ///
 /// Calls are serialized through a global lock, and each one waits until a second has passed since
 /// the previous call's turn.
-async fn slot() {
+pub(crate) async fn slot() {
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let mut last = LAST.lock().await;
     if let Some(t) = *last {
@@ -275,16 +275,20 @@ fn read_entry(base: &Path, k: &str) -> Option<Entry> {
 
 /// Caches `lyrics` under key `k`. Empty lyrics are saved as a miss, stamped with the current time.
 fn write_entry(base: &Path, k: &str, lyrics: &Lyrics) -> Result<(), String> {
-    let file = entry_file(base, k);
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
-    }
     let entry = Entry {
         lyrics: lyrics.clone(),
         missing_since: (!lyrics.found()).then(now),
         checked_at: (lyrics.synced.is_none() && lyrics.plain.is_some()).then(now),
     };
-    let bytes = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
+    store_entry(base, k, &entry)
+}
+
+fn store_entry(base: &Path, k: &str, entry: &Entry) -> Result<(), String> {
+    let file = entry_file(base, k);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    }
+    let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
     std::fs::write(&file, bytes).map_err(|e| format!("Could not cache lyrics: {e}"))
 }
 
@@ -338,6 +342,13 @@ pub fn cached_lyrics(base: &Path, t: &Track) -> Option<Lyrics> {
     read_entry(base, &k).map(|e| e.lyrics).filter(Lyrics::found)
 }
 
+/// Whether the cached lyrics of a track were picked by hand, see [`save_lyrics_choice`].
+pub fn picked_lyrics(base: &Path, t: &Track) -> bool {
+    let artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
+    let k = key(&[&artist, &t.title, t.album.as_deref().unwrap_or("")]);
+    read_entry(base, &k).is_some_and(|e| e.checked_at == Some(u64::MAX))
+}
+
 /// Saves a user-selected LRCLIB lyric sheet into the song's existing cache entry.
 pub fn save_lyrics_choice(base: &Path, t: &Track, lyrics: Lyrics) -> Result<Lyrics, String> {
     let tags_artist = t.album_artist.clone().or(t.artist.clone()).unwrap_or_default();
@@ -349,7 +360,8 @@ pub fn save_lyrics_choice(base: &Path, t: &Track, lyrics: Lyrics) -> Result<Lyri
     if !clean.found() {
         return Err("Chosen lyrics are empty.".into());
     }
-    write_entry(base, &k, &clean)?;
+    // a hand-picked sheet is final: a plain one must not be swapped out by the monthly recheck
+    store_entry(base, &k, &Entry { lyrics: clean.clone(), missing_since: None, checked_at: Some(u64::MAX) })?;
     Ok(clean)
 }
 
@@ -968,6 +980,11 @@ mod tests {
         let saved = save_lyrics_choice(&dir, &t, chosen.clone()).unwrap();
         assert_eq!(saved, chosen);
         assert_eq!(cached_lyrics(&dir, &t), Some(chosen));
+        assert!(picked_lyrics(&dir, &t));
+        // a plain pick never comes up for the recheck
+        save_lyrics_choice(&dir, &t, Lyrics { plain: Some("mine".into()), ..Default::default() }).unwrap();
+        let e = read_entry(&dir, &key(&["Band", "Song", "Record"])).unwrap();
+        assert!(plain_fresh(e.checked_at.unwrap(), now() + 10 * PLAIN_RETRY_TTL));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

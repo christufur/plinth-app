@@ -130,7 +130,7 @@
   let rowOrderByLine: number[] = [];
   let allRows: HTMLElement[] = [];
   let wordEntries: WordEntry[][] = [];
-  let extraIndices: number[] = [];
+  let extraIndices = new Set<number>();
   let gapEntries: GapEntry[] = [];
   const activeAnims = new Map<HTMLElement, Animation>();
 
@@ -232,7 +232,7 @@
     btnEls = new Array(sheet.length);
     rowOrderByLine = new Array(sheet.length);
     wordEntries = new Array(sheet.length);
-    extraIndices = overlapLines(sheet);
+    extraIndices = new Set(overlapLines(sheet));
     gapEntries = [];
 
     for (let oi = 0; oi < allRows.length; oi++) {
@@ -306,7 +306,7 @@
       const line = sheet[i];
       if (!btn || !line) return;
       const d = activeIdx < 0 ? i + 1 : i - activeIdx;
-      const isActive = i === activeIdx || (extraIndices.includes(i) && isLive(line, effPos));
+      const isActive = i === activeIdx || (extraIndices.has(i) && isLive(line, effPos));
       const op = isActive ? 1 : lineOpacity(d, isReading);
       const bl = isActive ? 0 : lineBlur(d, isStage, isReading, reduced);
       btn.style.opacity = String(op);
@@ -534,7 +534,7 @@
       rowEls = [];
       btnEls = [];
       wordEntries = [];
-      extraIndices = [];
+      extraIndices = new Set();
       gapEntries = [];
       curActive = -1;
       curGap = -1;
@@ -658,7 +658,12 @@
 
   // Up and Down move from line to line (Enter seeks); the other scroll keys scroll the sheet.
   function onSheetKeyDown(e: KeyboardEvent) {
-    if (!SCROLL_KEYS.has(e.key) || !lines.length) return;
+    if (!SCROLL_KEYS.has(e.key)) return;
+    if (!lines.length) {
+      // untimed words scroll natively; without the stop the arrows change the volume instead
+      if (plain && (e.key === "ArrowUp" || e.key === "ArrowDown")) e.stopPropagation();
+      return;
+    }
     // Space on a line button is that button's click
     if (e.key === " " && e.target !== listEl) return;
     pauseFollow();
@@ -847,6 +852,7 @@
       role="dialog"
       aria-label={popoverView === "find" ? "Find lyrics" : "Lyrics options"}
       tabindex="-1"
+      {@attach (el: HTMLElement) => el.focus({ preventScroll: true })}
     >
       {#if popoverView === "menu"}
         <div class="pop-section">

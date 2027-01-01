@@ -18,6 +18,11 @@ describe("artist list", () => {
     expect(rowAtOffset(rows, 0)).toBe(0);
     expect(rowAtOffset(rows, height + 99)).toBe(rows.length - 1);
   });
+  test("no head comes twice", () => {
+    const names = ["Sam", "ßigma", "Sz", "Aaron", "Zed"].map((n) => [n, 0] as [string, number]);
+    const heads = listRows(sortArtists(names)).rows.flatMap((r) => (r.kind === "letter" ? [r.letter] : []));
+    expect(new Set(heads).size).toBe(heads.length);
+  });
   test("typing jumps past The", () => {
     expect(jumpTo(list.map((x) => x[0]), "bea")).toBe(2);
     expect(jumpTo(list.map((x) => x[0]), "z")).toBe(-1);

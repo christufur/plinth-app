@@ -122,6 +122,11 @@ describe("parseTtml", () => {
     ]);
   });
 
+  test("a hostile sheet is capped, and a bad code point does not lose it", () => {
+    expect(parseTtml(`<tt><body>${'<p begin="1s">a</p>'.repeat(3000)}</body></tt>`).length).toBe(2000);
+    expect(parseTtml('<tt><p begin="1s">a &#1114112;</p></tt>').map((l) => l.text)).toEqual(["a &#1114112;"]);
+  });
+
   test("bad input gives no lines, not an exception", () => {
     expect(parseTtml("<not ttml")).toEqual([]);
     expect(parseTtml("")).toEqual([]);

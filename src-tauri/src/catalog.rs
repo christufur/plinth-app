@@ -444,6 +444,59 @@ pub async fn catalog_album(id: String) -> Result<Vec<Item>, String> {
     parse_itunes(&get_text(&url).await?)
 }
 
+/// The search hits that are this artist by name.
+fn named(hits: Vec<Item>, artist: &str) -> Vec<Item> {
+    let want = crate::artist::normalise(artist);
+    hits.into_iter().filter(|h| h.kind == "artist" && !want.is_empty() && crate::artist::normalise(&h.title) == want).collect()
+}
+
+fn holds(albums: &[Item], album: &str) -> bool {
+    let want = crate::artist::normalise(album);
+    albums.iter().any(|a| !want.is_empty() && crate::artist::normalise(&a.title) == want)
+}
+
+async fn artist_albums(country: &str, id: &str) -> Result<Vec<Item>, String> {
+    take_search_slot()?;
+    let url = format!(
+        "https://itunes.apple.com/lookup?id={}&country={}&entity=album&limit=50",
+        album_id(id)?,
+        encode(country)
+    );
+    let mut items = parse_itunes(&get_text(&url).await?)?;
+    items.retain(|i| i.kind == "album");
+    Ok(items)
+}
+
+/// **Command.** An artist's albums in Apple's catalogue. When several artists have the name, the
+/// one whose albums include `album` (an album the library has) is meant.
+#[tauri::command]
+pub async fn catalog_artist_albums(country: String, artist: String, album: String) -> Result<Vec<Item>, String> {
+    let country = country_code(&country)?;
+    let artist = artist.trim().to_owned();
+    if artist.is_empty() {
+        return Ok(Vec::new());
+    }
+    if artist.len() > 200 || album.len() > 300 {
+        return Err("Search is too long".into());
+    }
+    let key = format!("artist\0{country}\0{}\0{}", artist.to_lowercase(), album.to_lowercase());
+    if let Some(items) = cached_search(&key) {
+        return Ok(items);
+    }
+    let found = named(fetch_search(&country, &artist, "musicArtist").await?, &artist);
+    let mut items = Vec::new();
+    // shortcut: only the first four with the name are looked into, to stay under Apple's request cap
+    for candidate in found.iter().take(4) {
+        let albums = artist_albums(&country, &candidate.id).await?;
+        if found.len() == 1 || holds(&albums, &album) {
+            items = albums;
+            break;
+        }
+    }
+    store_search(key, items.clone());
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,6 +509,26 @@ mod tests {
         assert!(country_code("u").is_err());
         assert!(country_code("u1").is_err());
         assert!(country_code("").is_err());
+    }
+
+    #[test]
+    fn artist_needs_the_exact_name_and_then_our_album() {
+        let hit = |kind: &str, title: &str| Item {
+            kind: kind.into(),
+            id: "1".into(),
+            title: title.into(),
+            artist: title.into(),
+            album: String::new(),
+            cover: None,
+            released: None,
+            secs: None,
+            explicit: false,
+            url: String::new(),
+        };
+        let found = named(vec![hit("artist", "The North Hall"), hit("artist", "North Hall Band")], "north hall");
+        assert_eq!(found.len(), 1);
+        assert!(holds(&[hit("album", "Glass Field")], "glass  field"));
+        assert!(!holds(&[hit("album", "Glass Field")], ""));
     }
 
     #[test]

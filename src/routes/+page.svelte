@@ -1,5 +1,11 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { appleMusicUrl, indexLibrary, moreAlbums, type CatalogItem } from "$lib/catalog";
+  import { discover } from "$lib/catalog.svelte";
+  import { online } from "$lib/online.svelte";
+  import { topAlbum } from "$lib/artistPhoto.svelte";
   import { Menu } from "@tauri-apps/api/menu";
   import { ask } from "@tauri-apps/plugin-dialog";
   import ListFilter from "@lucide/svelte/icons/list-filter";
@@ -158,6 +164,35 @@
 
   // the artists view has its own panes, so the page itself does not pad or scroll it
   let artistsShown = $derived(view === "artists" && !query && hasLibrary);
+
+  // "More on Apple Music": only for an artist who stays open a moment
+  let openArtist = $state<string | null>(null);
+  let moreShelf = $state.raw<{ name: string; items: CatalogItem[] } | null>(null);
+  $effect(() => {
+    const artist = artistsShown && sourceNow() !== "files" ? openArtist : null;
+    const country = discover.country;
+    if (!artist || !online.enabled || moreShelf?.name === artist) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      try {
+        const items = await invoke<CatalogItem[]>("catalog_artist_albums", { country, artist, album: topAlbum(artist) });
+        if (!stale) moreShelf = { name: artist, items: moreAlbums(items, indexLibrary(library.tracks), artist) };
+      } catch {
+        // offline, or Apple's request cap: no shelf this time
+      }
+    }, 400);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  });
+  $effect(() => {
+    if (!online.enabled) moreShelf = null;
+  });
+  function openAppleAlbum(item: CatalogItem) {
+    const url = appleMusicUrl(item.url);
+    if (url) void openUrl(url);
+  }
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
@@ -363,6 +398,8 @@
     }
     // leave ⌘M, ⌘R and the like to the system
     if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).tagName === "INPUT") return;
+    // Space on a lyric line goes to that line
+    if (e.key === " " && (e.target as HTMLElement).matches(".sheet .line")) return;
     const fn = playerKey(e);
     if (fn) {
       e.preventDefault();
@@ -469,6 +506,9 @@
           onplay={playAll}
           onshuffle={shuffleAll}
           onmenu={menuFor}
+          more={moreShelf?.name === openArtist && sourceNow() !== "files" ? moreShelf.items : undefined}
+          onmore={openAppleAlbum}
+          onshown={(name) => (openArtist = name)}
           mixedSources={mixed}
         />
       {:else if sel?.kind === "genres" && !query}
