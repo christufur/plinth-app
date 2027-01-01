@@ -1,16 +1,16 @@
 <script lang="ts">
-  import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import Pin from "@lucide/svelte/icons/pin";
   import Play from "@lucide/svelte/icons/play";
   import Shuffle from "@lucide/svelte/icons/shuffle";
   import { coverOf, fetchedArt, type Track } from "$lib/library.svelte";
-  import type { Playlist } from "$lib/playlists.svelte";
+  import { FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { isPinned, togglePin } from "$lib/pins.svelte";
   import { theme } from "$lib/theme.svelte";
   import { computeCoverWash } from "$lib/coverWash";
   import { heroTitleSize } from "$lib/wash";
-  import Cover from "$lib/Cover.svelte";
+  import { mosaicPaths } from "$lib/mosaic";
+  import MosaicCover from "$lib/MosaicCover.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
   import { collectionMenu } from "$lib/menu";
 
@@ -18,8 +18,8 @@
     playlist,
     tracks,
     durationText,
+    kicker,
     renaming = $bindable(false),
-    onback,
     onplay,
     onshuffle,
     onrename,
@@ -27,14 +27,16 @@
     ondelete,
     onmenu,
     onmove,
-    empty,
+    emptyTitle,
+    emptyHint,
+    emptyAction,
     mixedSources,
   }: {
     playlist: Playlist;
     tracks: Track[];
     durationText: string;
+    kicker?: string;
     renaming?: boolean;
-    onback?: () => void;
     onplay: () => void;
     onshuffle: () => void;
     onrename?: (name: string) => void;
@@ -42,7 +44,9 @@
     ondelete?: () => void;
     onmenu?: (t: Track, index: number) => void;
     onmove?: (from: number, to: number) => void;
-    empty?: string;
+    emptyTitle?: string;
+    emptyHint?: string;
+    emptyAction?: { label: string; onclick: () => void };
     mixedSources?: boolean;
   } = $props();
 
@@ -51,17 +55,42 @@
   let washOf: string | null = null;
 
   let smart = $derived(!!playlist.rules);
-  let coverPath = $derived(tracks[0]?.path ?? null);
+  let isFav = $derived(playlist.id === FAVORITES);
+  let eyebrow = $derived(kicker ?? (isFav ? "Library" : smart ? "Smart playlist" : "Playlist"));
+  let mosaic = $derived(mosaicPaths(tracks));
+  let coverPath = $derived(mosaic[0] ?? null);
   let fetched = $derived(coverPath ? (fetchedArt.byPath[coverPath] ?? null) : null);
   let titleScale = $derived(heroTitleSize(playlist.name));
   let pin = $derived({ kind: "playlist" as const, id: playlist.id });
   let pinned = $derived(isPinned(pin));
-  let emptyText = $derived(
-    empty ??
-      (smart
-        ? "No songs match these rules yet."
-        : "This playlist is empty. Right-click a song and choose Add to playlist."),
+
+  let resolvedEmptyTitle = $derived(
+    emptyTitle ?? (isFav ? "No favorites yet" : smart ? "No matching songs" : "This playlist is empty"),
   );
+  let resolvedEmptyHint = $derived(
+    emptyHint ??
+      (isFav
+        ? "Click the heart on any song to keep it here."
+        : smart
+          ? "Adjust the rules to include more of your library."
+          : "Right-click any song and choose Add to playlist."),
+  );
+  let resolvedEmptyAction = $derived(
+    emptyAction ?? (smart && oneditrules ? { label: "Edit rules", onclick: oneditrules } : undefined),
+  );
+
+  function openMoreMenu() {
+    collectionMenu(
+      pin,
+      tracks.map((t) => t.path),
+      undefined,
+      {
+        oneditrules: smart ? oneditrules : undefined,
+        onrename: !smart && onrename ? () => (renaming = true) : undefined,
+        ondelete,
+      },
+    );
+  }
 
   $effect(() => {
     const path = coverPath;
@@ -110,12 +139,6 @@
   {/if}
 
   <div class="body">
-    {#if onback}
-      <button type="button" class="back" onclick={onback}>
-        <ArrowLeft size={14} aria-hidden="true" /> Playlists
-      </button>
-    {/if}
-
     <section
       class="hero"
       aria-label={playlist.name}
@@ -123,14 +146,14 @@
         // the rename field keeps its own cut and paste menu
         if (e.target instanceof HTMLInputElement) return;
         e.preventDefault();
-        collectionMenu(pin, tracks.map((t) => t.path));
+        openMoreMenu();
       }}
     >
       <div class="hero-art">
-        <Cover path={coverPath} eager iconSize={48} />
+        <MosaicCover paths={mosaic} eager iconSize={48} />
       </div>
       <div class="hero-info">
-        <p class="eyebrow">{smart ? "Smart playlist" : "Playlist"}</p>
+        <p class="eyebrow">{eyebrow}</p>
         {#if renaming && onrename}
           <input
             class="rename"
@@ -150,10 +173,10 @@
           <h1 class="hero-title" data-scale={titleScale}>{playlist.name}</h1>
         {/if}
         <p class="hero-meta">
-          <span><span class="num">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
+          <span><span class="stat">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
           {#if tracks.length}
             <span aria-hidden="true">·</span>
-            <span class="num">{durationText}</span>
+            <span class="stat">{durationText}</span>
           {/if}
         </p>
         <div class="actions">
@@ -165,39 +188,33 @@
           </button>
           <button
             type="button"
-            class="icon"
+            class="icon action-icon"
             class:on={pinned}
             aria-pressed={pinned}
             aria-label={pinned ? "Unpin playlist" : "Pin playlist to sidebar"}
             data-tip={pinned ? "Unpin" : "Pin to sidebar"}
             onclick={() => togglePin(pin)}
           >
-            <Pin size={17} aria-hidden="true" />
+            <Pin size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
-            class="icon"
+            class="icon action-icon"
             aria-label="More playlist actions"
             data-tip="More"
-            onclick={() => collectionMenu(pin, tracks.map((t) => t.path))}
+            onclick={openMoreMenu}
           >
-            <Ellipsis size={18} aria-hidden="true" />
+            <Ellipsis size={17} aria-hidden="true" />
           </button>
-          {#if smart && oneditrules}
-            <button type="button" class="btn ghost" onclick={oneditrules}>Edit rules</button>
-          {:else if !smart && onrename}
-            <button type="button" class="btn ghost" onclick={() => (renaming = true)}>Rename</button>
-          {/if}
-          {#if ondelete}
-            <button type="button" class="btn ghost danger" onclick={ondelete}>Delete</button>
-          {/if}
         </div>
       </div>
     </section>
 
     <TrackTable
       {tracks}
-      empty={emptyText}
+      emptyTitle={resolvedEmptyTitle}
+      emptyHint={resolvedEmptyHint}
+      emptyAction={resolvedEmptyAction}
       {onmenu}
       {onmove}
       {mixedSources}
@@ -211,7 +228,7 @@
     position: relative;
     container-type: inline-size;
     margin: -14px calc(-1 * var(--pad)) 0;
-    padding: 14px var(--pad) 0;
+    padding: 24px var(--pad) 0;
     min-width: 0;
     overflow-x: clip;
   }
@@ -233,29 +250,10 @@
     z-index: 1;
     min-width: 0;
   }
-  .back {
-    all: unset;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 14px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--muted);
-    cursor: pointer;
-    border-radius: var(--radius-small);
-  }
-  .back:hover {
-    color: var(--text);
-  }
-  .back:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .hero {
     display: grid;
     grid-template-columns: 232px minmax(0, 1fr);
-    gap: 28px;
+    gap: 24px;
     align-items: end;
     margin-bottom: 24px;
     min-width: 0;
@@ -277,7 +275,7 @@
     color: var(--muted);
   }
   .hero-title {
-    margin: 6px 0 8px;
+    margin: 8px 0;
     font-size: clamp(26px, 3.8vw, 40px);
     font-weight: 700;
     letter-spacing: -0.025em;
@@ -297,7 +295,7 @@
     width: 100%;
     max-width: 24rem;
     box-sizing: border-box;
-    margin: 6px 0 8px;
+    margin: 8px 0;
     padding: 4px 10px;
     border: 1px solid var(--control);
     border-radius: var(--radius-control);
@@ -311,20 +309,31 @@
     align-items: center;
     gap: 4px 8px;
     margin: 0;
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--muted);
+  }
+  .stat {
+    font-family: var(--font);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin-top: 18px;
+    gap: 8px;
+    margin-top: 16px;
   }
   .play-btn,
   .ghost {
-    height: 38px;
-    padding: 0 20px;
+    height: 36px;
+    padding: 0 16px;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+  .play-btn:active:not(:disabled),
+  .ghost:active:not(:disabled),
+  .action-icon:active:not(:disabled) {
+    transform: scale(0.97);
   }
   .ghost {
     border-color: transparent;
@@ -335,13 +344,27 @@
   .ghost:hover:not(:disabled) {
     background: color-mix(in srgb, var(--text) 18%, transparent);
   }
-  .ghost.danger {
-    color: var(--negative);
+  .action-icon {
+    width: 32px;
+    height: 32px;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .play-btn,
+    .ghost,
+    .action-icon {
+      transition: none;
+    }
+    .play-btn:active:not(:disabled),
+    .ghost:active:not(:disabled),
+    .action-icon:active:not(:disabled) {
+      transform: none;
+    }
   }
   @container (max-width: 680px) {
     .hero {
       grid-template-columns: 168px minmax(0, 1fr);
-      gap: 20px;
+      gap: 16px;
       align-items: start;
     }
     .hero-art {
@@ -352,7 +375,7 @@
   @container (max-width: 480px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
-      gap: 14px;
+      gap: 16px;
     }
     .hero-art {
       width: 168px;

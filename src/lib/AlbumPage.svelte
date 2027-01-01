@@ -1,5 +1,4 @@
 <script lang="ts">
-  import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import FileMusic from "@lucide/svelte/icons/file-music";
   import Pin from "@lucide/svelte/icons/pin";
@@ -21,7 +20,6 @@
     title,
     tracks,
     durationText,
-    onback,
     onartist,
     onplay,
     onshuffle,
@@ -33,7 +31,6 @@
     title: string;
     tracks: Track[];
     durationText: string;
-    onback: () => void;
     onartist: (artist: string) => void;
     onplay: () => void;
     onshuffle: () => void;
@@ -94,10 +91,6 @@
   {/if}
 
   <div class="body">
-    <button type="button" class="back" onclick={onback}>
-      <ArrowLeft size={14} aria-hidden="true" /> Albums
-    </button>
-
     <section
       class="hero"
       aria-label={title}
@@ -123,12 +116,12 @@
           </span>
           {#if year}
             <span aria-hidden="true">·</span>
-            <span class="num">{year}</span>
+            <span class="stat">{year}</span>
           {/if}
           <span aria-hidden="true">·</span>
-          <span><span class="num">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
+          <span><span class="stat">{tracks.length}</span> {tracks.length === 1 ? "song" : "songs"}</span>
           <span aria-hidden="true">·</span>
-          <span class="num">{durationText}</span>
+          <span class="stat">{durationText}</span>
         </p>
         <div class="actions">
           <button type="button" class="btn primary play-btn" onclick={onplay} disabled={!tracks.length}>
@@ -139,23 +132,23 @@
           </button>
           <button
             type="button"
-            class="icon"
+            class="icon action-icon"
             class:on={pinned}
             aria-pressed={pinned}
             aria-label={pinned ? "Unpin album" : "Pin album to sidebar"}
             data-tip={pinned ? "Unpin" : "Pin to sidebar"}
             onclick={() => togglePin(pin)}
           >
-            <Pin size={17} aria-hidden="true" />
+            <Pin size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
-            class="icon"
+            class="icon action-icon"
             aria-label="More album actions"
             data-tip="More"
             onclick={() => collectionMenu(pin, tracks.map((t) => t.path))}
           >
-            <Ellipsis size={18} aria-hidden="true" />
+            <Ellipsis size={17} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -170,7 +163,7 @@
     position: relative;
     container-type: inline-size;
     margin: -14px calc(-1 * var(--pad)) 0;
-    padding: 14px var(--pad) 0;
+    padding: 24px var(--pad) 0;
     min-width: 0;
     overflow-x: clip;
   }
@@ -192,29 +185,10 @@
     z-index: 1;
     min-width: 0;
   }
-  .back {
-    all: unset;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 14px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--muted);
-    cursor: pointer;
-    border-radius: var(--radius-small);
-  }
-  .back:hover {
-    color: var(--text);
-  }
-  .back:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   .hero {
     display: grid;
     grid-template-columns: 232px minmax(0, 1fr);
-    gap: 28px;
+    gap: 24px;
     align-items: end;
     margin-bottom: 24px;
     min-width: 0;
@@ -236,7 +210,7 @@
     color: var(--muted);
   }
   .hero-title {
-    margin: 6px 0 8px;
+    margin: 8px 0;
     font-size: clamp(26px, 3.8vw, 40px);
     font-weight: 700;
     letter-spacing: -0.025em;
@@ -258,13 +232,18 @@
     align-items: center;
     gap: 4px 8px;
     margin: 0;
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--muted);
+  }
+  .stat {
+    font-family: var(--font);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
   }
   .artist-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
   .file-mark {
@@ -292,13 +271,19 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin-top: 18px;
+    gap: 8px;
+    margin-top: 16px;
   }
   .play-btn,
   .ghost {
-    height: 38px;
-    padding: 0 20px;
+    height: 36px;
+    padding: 0 16px;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+  .play-btn:active:not(:disabled),
+  .ghost:active:not(:disabled),
+  .action-icon:active:not(:disabled) {
+    transform: scale(0.97);
   }
   .ghost {
     border-color: transparent;
@@ -309,10 +294,27 @@
   .ghost:hover:not(:disabled) {
     background: color-mix(in srgb, var(--text) 18%, transparent);
   }
+  .action-icon {
+    width: 32px;
+    height: 32px;
+    transition: opacity 150ms ease-out, transform 150ms ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .play-btn,
+    .ghost,
+    .action-icon {
+      transition: none;
+    }
+    .play-btn:active:not(:disabled),
+    .ghost:active:not(:disabled),
+    .action-icon:active:not(:disabled) {
+      transform: none;
+    }
+  }
   @container (max-width: 680px) {
     .hero {
       grid-template-columns: 168px minmax(0, 1fr);
-      gap: 20px;
+      gap: 16px;
       align-items: start;
     }
     .hero-art {
@@ -323,7 +325,7 @@
   @container (max-width: 480px) {
     .hero {
       grid-template-columns: minmax(0, 1fr);
-      gap: 14px;
+      gap: 16px;
     }
     .hero-art {
       width: 168px;
