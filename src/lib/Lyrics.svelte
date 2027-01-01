@@ -179,16 +179,19 @@
     untrack(() => lyricsOf(path))
       .then(
         (l) => {
-          if (!stale) lyrics = l;
+          if (stale) return;
+          clearTimeout(wait);
+          // in one step: the sheet must be in the DOM when the row cache is built
+          lyrics = l;
+          pending = false;
         },
         () => {
-          if (!stale) failed = true;
+          if (stale) return;
+          clearTimeout(wait);
+          failed = true;
+          pending = false;
         },
-      )
-      .finally(() => {
-        clearTimeout(wait);
-        if (!stale) pending = false;
-      });
+      );
 
     return () => {
       stale = true;
@@ -224,7 +227,7 @@
 
   function rebuildDomCache(box: HTMLElement, sheet: Line[]) {
     cancelFlip();
-    allRows = [...box.querySelectorAll<HTMLElement>(":scope > .row")];
+    allRows = [...box.querySelectorAll<HTMLElement>(":scope > .lrow")];
     rowEls = new Array(sheet.length);
     btnEls = new Array(sheet.length);
     rowOrderByLine = new Array(sheet.length);
@@ -1032,7 +1035,7 @@
     {:else if lines.length}
       <div class="spacer-top" aria-hidden="true"></div>
       {#if introGap}
-        <div class="row gap-row" data-gap="intro" data-start={introGap.start} data-end={introGap.end} hidden>
+        <div class="lrow gap-row" data-gap="intro" data-start={introGap.start} data-end={introGap.end} hidden>
           <div class="gap" aria-hidden="true">
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
           </div>
@@ -1041,7 +1044,7 @@
       {#each lines as line, i (i)}
         {@const rtl = rtlFlags[i]}
         {@const rightAligned = line.agent === "second" || rtl}
-        <div class="row" class:bg-row={line.background} data-line={i}>
+        <div class="lrow" class:bg-row={line.background} data-line={i}>
           <button
             type="button"
             class="line"
@@ -1066,7 +1069,7 @@
         </div>
         {@const gap = lineGaps[i]}
         {#if gap}
-          <div class="row gap-row" data-gap={i} data-start={gap.start} data-end={gap.end} hidden>
+          <div class="lrow gap-row" data-gap={i} data-start={gap.start} data-end={gap.end} hidden>
             <div class="gap" class:right={line.agent === "second"} aria-hidden="true">
               <span class="dot"></span><span class="dot"></span><span class="dot"></span>
             </div>
@@ -1161,18 +1164,19 @@
     border-radius: var(--radius-small);
   }
 
-  .row {
+  /* not "row": app.css sizes that for the track lists */
+  .lrow {
     flex: none;
     display: flex;
     flex-direction: column;
     min-width: 0;
   }
-  .row[hidden] {
+  .lrow[hidden] {
     display: none;
   }
-  .row.bg-row {
+  .lrow.bg-row {
     /* Keep background vocals tucked closely beneath their parent line. */
-    margin-top: calc(var(--line-gap) * -0.55);
+    margin-top: calc(var(--line-gap) * -0.75);
   }
 
   .line {
@@ -1238,7 +1242,7 @@
   }
   .line.worded:global(.active) .word {
     --w-ink: var(--text);
-    --w-dim: color-mix(in srgb, var(--text) 38%, transparent);
+    --w-dim: color-mix(in srgb, var(--text) 64%, transparent);
     background-image: linear-gradient(
       to right,
       var(--w-ink) calc(var(--fill, 0) * 100% + var(--fill, 0) * 0.6em - 0.6em),
@@ -1285,7 +1289,7 @@
     white-space: pre-wrap;
     max-width: 48ch;
     font-family: var(--font-display, var(--font));
-    font-size: calc(clamp(17px, 1.8cqw, 21px) * var(--lyric-scale, 1));
+    font-size: calc(clamp(18px, 2.2cqw, 28px) * var(--lyric-scale, 1));
     font-weight: 450;
     line-height: 1.5;
     color: var(--text);
@@ -1319,9 +1323,12 @@
   .status {
     margin: 0;
     font-family: var(--font-display, var(--font));
-    font-size: 16px;
-    font-weight: 500;
+    font-size: 24px;
+    font-weight: 700;
     color: var(--muted);
+  }
+  .lyrics-wrap.panel .status {
+    font-size: 17px;
   }
   .empty-find {
     height: 32px;
