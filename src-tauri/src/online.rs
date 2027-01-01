@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::Track;
 
 /// The User-Agent sent with every request; MusicBrainz rejects clients without a meaningful one.
-const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
+const UA: &str = concat!("Plinth/", env!("CARGO_PKG_VERSION"), " ( https://github.com/christufur/plinth-app )");
 /// How long a request may take before it is given up.
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// A "not found" is remembered for a week: no point asking on every play, but a lyric sheet or a

@@ -37,7 +37,7 @@ use crate::Track;
 /// Production ListenBrainz API origin.
 pub const BASE_URL: &str = "https://api.listenbrainz.org";
 
-const UA: &str = concat!("Plinth/", env!("CARGO_PKG_VERSION"), " ( https://github.com/christufur/plinth )");
+const UA: &str = concat!("Plinth/", env!("CARGO_PKG_VERSION"), " ( https://github.com/christufur/plinth-app )");
 const MEDIA_PLAYER: &str = "Plinth";
 const SUBMISSION_CLIENT: &str = "Plinth";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");

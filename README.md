@@ -2,8 +2,7 @@
 
 **One desktop music player for your Apple Music subscription and your own files: one library, one search, one queue.**
 
-<!-- OWNER/REPO is a placeholder for the new repository. Search for it before publishing. -->
-[![Check code quality](https://github.com/OWNER/REPO/actions/workflows/quality-check.yaml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/quality-check.yaml)
+[![Check code quality](https://github.com/christufur/plinth-app/actions/workflows/quality-check.yaml/badge.svg)](https://github.com/christufur/plinth-app/actions/workflows/quality-check.yaml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 ![Plinth home view](docs/media/home.png)
@@ -21,8 +20,8 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librs
 ```
 
 ```sh
-git clone https://github.com/OWNER/REPO.git
-cd REPO                # OWNER/REPO: the folder has the repository's name
+git clone https://github.com/christufur/plinth-app.git
+cd plinth-app
 bun install
 bun run tauri build    # app and installer in src-tauri/target/release/bundle
 ```
@@ -77,7 +76,7 @@ For all songs: sleep timer, media keys and keyboard control (the list is in Sett
 **Add from a link** saves the audio of a YouTube video to your music folder as `.m4a`. Plinth downloads yt-dlp and ffmpeg the first time you use it.
 
 ### Themes
-Eight built-in themes with light and dark modes. You can import and export a theme as a JSON file. See [themes/README.md](themes/README.md).
+Eight built-in themes with light and dark modes, and an online gallery for themes that other people add. You can import and export a theme as a JSON file. See [themes/README.md](themes/README.md).
 
 ![Themes in Settings](docs/media/themes.png)
 
@@ -86,7 +85,6 @@ Eight built-in themes with light and dark modes. You can import and export a the
 - Apple Music songs play in the Music app. The equalizer, ReplayGain, gapless playback, output choice and tag editor do not apply to them.
 - Spotify is playlist import only. Plinth does not play Spotify songs.
 - The visualizer for Apple Music songs needs macOS 14.2 or later and a permission to read the Music app's sound. Only sound levels are used, in memory. Nothing is recorded.
-- The online theme gallery works only when the theme index is on GitHub.
 - The Windows build has not been tried on a real machine.
 - Covers, lyrics, artist photos, Discover and the theme gallery use the network. One switch, **Online lookups**, turns them off.
 - Optional: send the songs you play to your [ListenBrainz](https://listenbrainz.org) profile. It is off until you enter your token in Settings. Only title, artist, album, length and time are sent.
@@ -150,7 +148,7 @@ CI runs the checks on macOS, Linux and Windows for each pull request.
 
 ## Where it comes from
 
-We built it as a team over one semester. The design started in Figma, and we changed it after **three rounds of user studies** (the last one had 7 participants in 5 sessions). Each round gave us a list of fixes, and each fix went in as its own pull request.
+Plinth began as a course project: [christufur/plinth](https://github.com/christufur/plinth). We built that version as a team over one semester. The design started in Figma, and we changed it after **three rounds of user studies** (the last one had 7 participants in 5 sessions). Each round gave us a list of fixes, and each fix went in as its own pull request.
 
 ### Team and distribution of labor
 
@@ -160,8 +158,8 @@ We built it as a team over one semester. The design started in Figma, and we cha
 | **Jason Pena** ([@awkless](https://github.com/awkless)) | YouTube audio stripping back end (yt-dlp), CI workflow for macOS, Linux and Windows, installation docs |
 | **Josh** ([@joshmordi](https://github.com/joshmordi)) | Front page wireframe layout (sidebar, list header, player bar), light/dark theme switch, survey 3 UI changes (YouTube styling, tooltips, library labels) |
 
-All work went through pull requests, with review and CI on each one. See the [closed PRs](https://github.com/christufur/plinth/pulls?q=is%3Apr+is%3Aclosed) for the history.
+In the course project, all work went through pull requests, with review and CI on each one. See its [closed PRs](https://github.com/christufur/plinth/pulls?q=is%3Apr+is%3Aclosed) for the history.
 
 ## License
 
-MIT, as set in `package.json`.
+[MIT](LICENSE)

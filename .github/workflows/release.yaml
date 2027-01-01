@@ -63,7 +63,7 @@ jobs:
         with:
           tauriScript: bun tauri
           tagName: ${{ github.ref_name }}
-          releaseName: plinth ${{ github.ref_name }}
-          releaseBody: See the assets below to download plinth for your platform.
+          releaseName: Plinth ${{ github.ref_name }}
+          releaseBody: See the assets below to download Plinth for your platform.
           releaseDraft: false
           prerelease: false

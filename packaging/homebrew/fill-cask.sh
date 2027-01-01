@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Write version and sha256 into the cask from the two downloaded release DMGs.
-# The cask's download URL still holds the OWNER/REPO placeholder until the repository has a name.
-#   fill-cask.sh plinth_X.Y.Z_aarch64.dmg plinth_X.Y.Z_x64.dmg
+#   fill-cask.sh Plinth_X.Y.Z_aarch64.dmg Plinth_X.Y.Z_x64.dmg
 #   fill-cask.sh --self-check
 set -euo pipefail
 
@@ -14,9 +13,9 @@ sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
 fill() { # cask arm.dmg intel.dmg
   local file="$1" arm="$2" intel="$3" version a i
   [ -s "$arm" ] && [ -s "$intel" ] || die "a DMG is missing or empty"
-  version="$(basename "$arm" | sed -nE 's/^plinth_([0-9]+\.[0-9]+\.[0-9]+)_aarch64\.dmg$/\1/p')"
-  [ -n "$version" ] || die "first file must be plinth_X.Y.Z_aarch64.dmg"
-  [ "$(basename "$intel")" = "plinth_${version}_x64.dmg" ] || die "second file must be plinth_${version}_x64.dmg"
+  version="$(basename "$arm" | sed -nE 's/^Plinth_([0-9]+\.[0-9]+\.[0-9]+)_aarch64\.dmg$/\1/p')"
+  [ -n "$version" ] || die "first file must be Plinth_X.Y.Z_aarch64.dmg"
+  [ "$(basename "$intel")" = "Plinth_${version}_x64.dmg" ] || die "second file must be Plinth_${version}_x64.dmg"
   a="$(sum "$arm")"
   i="$(sum "$intel")"
   sed -E \
@@ -36,14 +35,14 @@ self_check() {
   d="$(mktemp -d)"
   trap "rm -rf '$d'" EXIT
   cp "$cask" "$d/plinth.rb"
-  echo arm > "$d/plinth_9.8.7_aarch64.dmg"
-  echo intel > "$d/plinth_9.8.7_x64.dmg"
-  fill "$d/plinth.rb" "$d/plinth_9.8.7_aarch64.dmg" "$d/plinth_9.8.7_x64.dmg" >/dev/null
+  echo arm > "$d/Plinth_9.8.7_aarch64.dmg"
+  echo intel > "$d/Plinth_9.8.7_x64.dmg"
+  fill "$d/plinth.rb" "$d/Plinth_9.8.7_aarch64.dmg" "$d/Plinth_9.8.7_x64.dmg" >/dev/null
   grep -q 'version "9.8.7"' "$d/plinth.rb"
-  grep -q "arm:   \"$(sum "$d/plinth_9.8.7_aarch64.dmg")\"" "$d/plinth.rb"
-  grep -q "intel: \"$(sum "$d/plinth_9.8.7_x64.dmg")\"" "$d/plinth.rb"
-  cp "$d/plinth_9.8.7_x64.dmg" "$d/plinth_1.0.0_x64.dmg"
-  if (fill "$d/plinth.rb" "$d/plinth_9.8.7_aarch64.dmg" "$d/plinth_1.0.0_x64.dmg") >/dev/null 2>&1; then
+  grep -q "arm:   \"$(sum "$d/Plinth_9.8.7_aarch64.dmg")\"" "$d/plinth.rb"
+  grep -q "intel: \"$(sum "$d/Plinth_9.8.7_x64.dmg")\"" "$d/plinth.rb"
+  cp "$d/Plinth_9.8.7_x64.dmg" "$d/Plinth_1.0.0_x64.dmg"
+  if (fill "$d/plinth.rb" "$d/Plinth_9.8.7_aarch64.dmg" "$d/Plinth_1.0.0_x64.dmg") >/dev/null 2>&1; then
     die "self-check: mixed versions passed"
   fi
   echo "self-check ok"

@@ -43,6 +43,7 @@ mod catalog;
 mod eq;
 mod listenbrainz;
 mod m3u;
+mod moved;
 mod online;
 mod player;
 mod replaygain;
@@ -1888,6 +1889,8 @@ fn set_now_playing(
 /// When Tauri fails to start.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    moved::bring_old_data(&context.config().identifier);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1981,7 +1984,7 @@ pub fn run() {
             artist::set_artist_photo,
             artist::remove_artist_photo
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(

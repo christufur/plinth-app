@@ -9,7 +9,7 @@ export const SETTINGS_SECTIONS: readonly { id: SettingsSection; label: string }[
   { id: "about", label: "About" },
 ];
 
-export const SUBMIT_THEME_URL = "https://github.com/christufur/plinth/blob/main/themes/README.md";
+export const SUBMIT_THEME_URL = "https://github.com/christufur/plinth-app/blob/main/themes/README.md";
 
 export type AudioDevice = {
   id: string;

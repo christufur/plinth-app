@@ -6,7 +6,7 @@ export type ThemeMode = "system" | "light" | "dark";
 const STORAGE_KEY = "plinth.theme";
 const LEGACY_KEY = "theme";
 const DEFAULT_ID = "plinth";
-const GALLERY_URL = "https://raw.githubusercontent.com/christufur/plinth/main/themes/index.json";
+const GALLERY_URL = "https://raw.githubusercontent.com/christufur/plinth-app/main/themes/index.json";
 const MAX_GALLERY_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 

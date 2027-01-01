@@ -3356,6 +3356,7 @@ version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "block2",
+ "dirs",
  "lofty 0.25.4",
  "notify-debouncer-mini",
  "objc2",

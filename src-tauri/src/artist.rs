@@ -24,7 +24,7 @@ use tauri::{AppHandle, Manager};
 use crate::{catalog::encode, online};
 
 /// The same as online.rs sends.
-const UA: &str = "Plinth/0.1.0 ( https://github.com/christufur/plinth )";
+const UA: &str = concat!("Plinth/", env!("CARGO_PKG_VERSION"), " ( https://github.com/christufur/plinth-app )");
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MISS_TTL: u64 = 7 * 24 * 60 * 60;
 const EMPTY_SEARCH_TTL: u64 = 24 * 60 * 60;
