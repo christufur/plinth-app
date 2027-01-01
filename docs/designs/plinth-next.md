@@ -26,7 +26,10 @@ We keep the present technology. A full rewrite would take the time that these fe
 4. **Spotify is import only.** Its policy bars mixing its streams with another service.
 5. **A theme is data, not CSS.** It cannot run code, load a URL or break on an update. Cost: a theme cannot move parts of the app.
 6. **Homebrew through our own tap [owner].** Free. Without notarization the user must approve the first start by hand.
-7. Bigger outcome (recommended off): iPhone remote for the queue. Needs a server and pairing.
+7. **Design A (Gallery), with the Now Playing page of B (Liner Notes) [owner].** The other looks ship as themes.
+8. **Mac engine: the installed Music app**, driven through its scripting interface. Keeps lossless, needs no key. Search of songs outside the library uses Apple's public search; the user adds them in the Music app with one click.
+9. **Windows engine: later, only with an official key (99 USD per year).** The Windows app cannot be told to play a given song. Hiding Apple's web page breaks Apple's terms, so it is not built.
+10. Bigger outcome (recommended off): iPhone remote for the queue. Needs a server and pairing.
 
 ## Implementation plan
 A song is a string id everywhere today: the file path. Keep that. An Apple song is `apple:<persistent id>`. Queue, shuffle, history, playlists and session code then need no change. One router sends play, pause, seek and volume to the local engine or the Apple engine, and both report through the same events.
@@ -91,6 +94,6 @@ The app stays a web view, so memory will be higher than a native one. Apple play
 Nothing in waves 1 and 2: local branch, and the tag cache is rebuilt from the files. Later: a published release and a public theme format.
 
 ### What's still uncertain
-The Windows route, how well an unsigned Mac app keeps its permission to control Music, and real export files from the owner.
+How well an unsigned Mac app keeps its permission to control Music, and real export files from the owner.
 
 ## Review record
