@@ -162,7 +162,6 @@
   --pad: 30px;
   --fs-title: 30px;
   --fs-small: 12px;
-  --ambient-blur: 70px;
 }
 /* a short or narrow window keeps the compact bar */
 @media (max-width: 900px), (max-height: 599px) {
