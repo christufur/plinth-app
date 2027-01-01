@@ -416,6 +416,7 @@
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
+          mixedSources={sources}
         />
       {:else if sel?.kind === "artists" && !query}
         <ArtistPage
@@ -429,6 +430,7 @@
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
+          mixedSources={sources}
         />
       {:else if pl}
         {@const id = pl.id}
@@ -446,6 +448,7 @@
           ondelete={deletePlaylist}
           onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
           onmove={smart ? undefined : (from, to) => moveTrack(id, from, to)}
+          mixedSources={sources}
         />
       {:else if view === "home"}
         <Home
@@ -455,52 +458,23 @@
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
+          onopenrecents={() => go("recents")}
+          mixedSources={sources}
         />
       {:else if view === "favorites"}
-        <!-- its own page: a playlist page offers rename and delete, and this list has neither -->
-        <div
-          class="page-head"
-          role="group"
-          aria-label="Favorites"
-          oncontextmenu={(e) => {
-            if (!fav) return;
-            e.preventDefault();
-            collectionMenu({ kind: "playlist", id: FAVORITES }, fav.tracks);
-          }}
-        >
-          <div>
-            <h1 class="page-title">Favorites</h1>
-            {#if favTracks.length}
-              <p class="page-sub">
-                <span class="num">{favTracks.length}</span> {favTracks.length === 1 ? "song" : "songs"} ·
-                <span class="num">{long(totalSecs(favTracks))}</span>
-              </p>
-            {/if}
-          </div>
-          {#if favTracks.length}
-            <div class="actions">
-              <button type="button" class="btn primary" onclick={() => playAll(favTracks)}>
-                <Play size={14} fill="currentColor" aria-hidden="true" /> Play
-              </button>
-              <button type="button" class="btn" onclick={() => shuffleAll(favTracks)}>
-                <Shuffle size={14} aria-hidden="true" /> Shuffle
-              </button>
-            </div>
-          {/if}
-        </div>
-        {#if favTracks.length}
-          <TrackTable
-            tracks={favTracks}
-            onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
-            onmove={(from, to) => moveTrack(FAVORITES, from, to)}
-            empty=""
-            listKey="playlist:{FAVORITES}"
-          />
-        {:else}
-          <p class="empty">Songs you mark with the heart appear here.</p>
-        {/if}
+        <PlaylistPage
+          playlist={fav ?? { id: FAVORITES, name: "Favorites", tracks: [] }}
+          tracks={favTracks}
+          durationText={long(totalSecs(favTracks))}
+          empty="Songs you mark with the heart appear here."
+          onplay={() => playAll(favTracks)}
+          onshuffle={() => shuffleAll(favTracks)}
+          onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
+          onmove={(from, to) => moveTrack(FAVORITES, from, to)}
+          mixedSources={sources}
+        />
       {:else if view === "recents"}
-        <Recents {byPath} onmenu={menuFor} />
+        <Recents {byPath} onmenu={menuFor} mixedSources={sources} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
@@ -529,6 +503,7 @@
           tracks={visible}
           empty={query ? "No songs match. Esc clears the search." : "No audio files found in this folder."}
           onmenu={menuFor}
+          mixedSources={sources}
           listKey="tracks"
         />
       {:else if view === "added"}
@@ -544,6 +519,7 @@
           albums={sortAlbums(libraryAlbums, "added")}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
+          mixedSources={sources}
         />
       {:else if view === "albums"}
         <div class="page-head">
@@ -573,6 +549,7 @@
           albums={allAlbums}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
+          mixedSources={sources}
         />
       {:else if view === "artists"}
         <div class="page-head">
