@@ -2486,6 +2486,14 @@ mod macos {
             let at = (0..ids.count())
                 .filter_map(|i| Some((normalize_persistent_id(&obj_to_string(&ids.objectAtIndex(i))?)?, i)))
                 .collect();
+            // the library's "track N" is not the Nth of the bulk ids; its `get` list is, in one request
+            let tracks = if pid == Self::LIBRARY {
+                let list: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*tracks, get] };
+                // a real array, which throws past its end: the library may have changed in between
+                list.filter(|l| l.count() == ids.count())?
+            } else {
+                tracks
+            };
             Some(Self { tracks, at })
         }
 
@@ -2534,11 +2542,8 @@ mod macos {
             None => find_track(sb_app, persistent_id, index, on_yield).ok()?,
         };
         let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
-        let artworks = artworks?;
-        if artworks.count() == 0 {
-            return None;
-        }
-        let art = artworks.objectAtIndex(0);
+        // no `count` first, which is one more request: with no artwork, the reads below give nothing
+        let art = artworks?.objectAtIndex(0);
 
         // Try rawData first (NSData or NSAppleEventDescriptor containing JPEG/PNG directly). Other
         // formats go through the fallback, which makes a JPEG.
