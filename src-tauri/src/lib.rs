@@ -45,6 +45,7 @@ mod m3u;
 mod online;
 mod player;
 mod replaygain;
+mod spectrum;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -1868,6 +1869,7 @@ pub fn run() {
                 eq,
                 rg,
             });
+            spectrum::init(app.handle());
             app.manage(Watch(Mutex::new(None)));
             app.manage(NowPlaying(Mutex::new(init_now_playing(app.handle()))));
             Ok(())
@@ -1922,6 +1924,7 @@ pub fn run() {
             clear_plays,
             open_popout,
             set_now_playing,
+            spectrum::set_visualizer,
             catalog::catalog_charts,
             catalog::catalog_search,
             catalog::catalog_album,
@@ -1937,6 +1940,7 @@ pub fn run() {
                 event,
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
+                spectrum::shutdown();
                 app.state::<Audio>()
                     .apple
                     .shutdown(Duration::from_millis(500));

@@ -53,6 +53,15 @@ objc2-foundation = { version = "0.3", features = [
     "NSValue",
     "block2",
 ] }
+# the process tap for the visualizer; both are already in the lock through cpal
+objc2-core-audio = { version = "0.3", default-features = false, features = [
+    "std",
+    "AudioHardware",
+    "objc2",
+    "objc2-core-audio-types",
+    "objc2-foundation",
+] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-app-kit = { version = "0.3", features = [
     "NSBitmapImageRep",
     "NSImage",

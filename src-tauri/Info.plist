@@ -4,5 +4,7 @@
 <dict>
   <key>NSAppleEventsUsageDescription</key>
   <string>Plinth controls the Apple Music app to show and play songs from your Apple Music library.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Plinth reads the sound level of the Music app to draw the visualizer. It does not record or save sound.</string>
 </dict>
 </plist>

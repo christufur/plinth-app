@@ -3360,6 +3360,8 @@ dependencies = [
  "notify-debouncer-mini",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
  "objc2-foundation",
  "reqwest",
  "rodio",

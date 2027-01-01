@@ -3,6 +3,7 @@
 //! Settings live in a shared [`EqState`] that the frontend updates through `set_eq`. The audio
 //! callback reads it without locking or allocating, and smoothly ramps biquad coefficients over
 //! ~10 ms so live adjustments never click. When disabled, samples pass through bit-identical.
+use crate::spectrum;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -315,6 +316,8 @@ pub struct EqSource<S> {
     step_preamp: f64,
     ramp_frames: u32,
     states: [[BandState; BAND_COUNT]; MAX_CHANNELS],
+    /// The frame being summed to mono for the visualizer.
+    mix: f32,
 }
 
 impl<S: rodio::Source> EqSource<S> {
@@ -344,6 +347,7 @@ impl<S: rodio::Source> EqSource<S> {
             step_preamp: 0.0,
             ramp_frames: 0,
             states: [[BandState::default(); BAND_COUNT]; MAX_CHANNELS],
+            mix: 0.0,
         }
     }
 
@@ -416,11 +420,9 @@ impl<S: rodio::Source> EqSource<S> {
     }
 }
 
-impl<S: rodio::Source> Iterator for EqSource<S> {
-    type Item = rodio::Sample;
-
+impl<S: rodio::Source> EqSource<S> {
     #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
+    fn filtered(&mut self) -> Option<rodio::Sample> {
         let last_in_span = self.input.current_span_len() == Some(1);
         let sample = self.input.next()?;
 
@@ -469,6 +471,24 @@ impl<S: rodio::Source> Iterator for EqSource<S> {
             x = st.process(x, c);
         }
         Some(x as f32)
+    }
+}
+
+impl<S: rodio::Source> Iterator for EqSource<S> {
+    type Item = rodio::Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.filtered()?;
+        if spectrum::ON.load(Ordering::Relaxed) {
+            self.mix += sample;
+            // the frame is complete
+            if self.chan_idx == 0 {
+                spectrum::LOCAL.push(self.mix / self.channels as f32, self.sample_rate);
+                self.mix = 0.0;
+            }
+        }
+        Some(sample)
     }
 
     #[inline]
