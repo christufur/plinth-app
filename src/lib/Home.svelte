@@ -41,14 +41,8 @@
   let noPlays = $derived(history.plays.length === 0);
 
   function scrollShelf(el: HTMLElement, dir: number) {
-    el.scrollBy({ left: dir * Math.max(240, el.clientWidth * 0.8), behavior: "smooth" });
-  }
-  function onShelfWheel(e: WheelEvent) {
-    const el = e.currentTarget as HTMLElement;
-    if (el.scrollWidth <= el.clientWidth) return;
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    el.scrollLeft += e.deltaY;
-    e.preventDefault();
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollBy({ left: dir * Math.max(240, el.clientWidth * 0.8), behavior: calm ? "auto" : "smooth" });
   }
   function onShelfKey(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -80,12 +74,12 @@
         </button>
       </div>
     </div>
-    <div class="rail albums" role="list" aria-label={title} onwheel={onShelfWheel}>
+    <div class="rail albums" role="list" aria-label={title}>
       {#each items as album (album.key)}
         <div class="tile" role="listitem">
           <div class="cover-frame">
             <Cover path={album.coverPath} />
-            <button type="button" class="tile-play" aria-label={`Play ${album.title}`} onclick={() => onplayalbum(album)} onkeydown={onShelfKey}>
+            <button type="button" class="tile-play" aria-label={`Play ${album.title}`} onclick={() => onplayalbum(album)}>
               <Play size={15} fill="currentColor" aria-hidden="true" />
             </button>
           </div>
@@ -112,12 +106,12 @@
         </button>
       </div>
     </div>
-    <div class="rail songs" class:picks={grid3} role="list" aria-label={title} onwheel={onShelfWheel}>
+    <div class="rail songs" class:picks={grid3} role="list" aria-label={title}>
       {#each items as track (track.path)}
         <div class="song" role="listitem">
           <div class="song-cover">
             <Cover path={track.path} iconSize={20} />
-            <button type="button" class="tile-play" aria-label={`Play ${track.title}`} onclick={() => onplaytrack(track, items)} onkeydown={onShelfKey}>
+            <button type="button" class="tile-play" aria-label={`Play ${track.title}`} onclick={() => onplaytrack(track, items)}>
               <Play size={14} fill="currentColor" aria-hidden="true" />
             </button>
           </div>

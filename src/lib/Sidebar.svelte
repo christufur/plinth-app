@@ -151,6 +151,7 @@
     flex-direction: column;
     min-height: 0;
     padding: 14px 12px 12px;
+    overflow-y: auto;
     background: var(--ground);
     border-right: 1px solid var(--rule);
     box-sizing: border-box;
@@ -259,6 +260,15 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  /* a short window: tighter rows keep Settings on screen, and the whole bar scrolls if even that is not enough */
+  @media (max-height: 560px) {
+    .nav {
+      min-height: 28px;
+    }
+    .playlist-list {
+      min-height: 30px;
+    }
   }
   /* before a folder is chosen this is the one thing to do, so it carries the accent */
   .switcher.choose {

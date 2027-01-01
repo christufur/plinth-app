@@ -39,6 +39,10 @@
   </div>
 </div>
 
+{#if history.error}
+  <p class="error" role="alert">Play history has a problem: {history.error}</p>
+{/if}
+
 <TrackTable {tracks} empty="No songs played yet." {onmenu} showPlayed listKey="recents" />
 
 <style>
@@ -61,6 +65,11 @@
     margin: 4px 0 0;
     font-size: 12.5px;
     color: var(--muted);
+  }
+  .error {
+    margin: 0 0 12px;
+    font-size: var(--fs-small);
+    color: var(--negative);
   }
   .actions {
     display: flex;
