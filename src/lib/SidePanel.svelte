@@ -98,13 +98,4 @@
     flex: 1;
     min-height: 0;
   }
-  /* the tab already says "Up next", so the list's own heading goes; its two actions stay */
-  .side-panel :global(.queue-list .q-head) {
-    justify-content: flex-end;
-    padding-bottom: 0;
-    border: none;
-  }
-  .side-panel :global(.queue-list .kicker) {
-    display: none;
-  }
 </style>
