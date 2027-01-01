@@ -4,6 +4,7 @@
   import Shuffle from "@lucide/svelte/icons/shuffle";
   import type { Track } from "$lib/library.svelte";
   import Cover from "$lib/Cover.svelte";
+  import { collectionMenu } from "$lib/menu";
   import TrackTable from "$lib/TrackTable.svelte";
 
   let {
@@ -37,7 +38,14 @@
   <ArrowLeft size={14} aria-hidden="true" /> Albums
 </button>
 
-<section class="hero">
+<section
+  class="hero"
+  aria-label={title}
+  oncontextmenu={(e) => {
+    e.preventDefault();
+    collectionMenu({ kind: "album", id: albumKey }, tracks.map((t) => t.path));
+  }}
+>
   <div class="hero-art">
     <Cover path={tracks[0]?.path} eager iconSize={44} />
   </div>
