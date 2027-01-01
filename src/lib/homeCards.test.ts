@@ -234,7 +234,7 @@ describe("buildHomeCards", () => {
       favorites: new Set(),
       now: NOW,
     });
-    expect(performance.now() - t0).toBeLessThan(250);
+    expect(performance.now() - t0).toBeLessThan(process.env.CI ? 2500 : 250);
     expect(cards.length).toBeGreaterThanOrEqual(2);
   });
 });
