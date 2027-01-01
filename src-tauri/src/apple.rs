@@ -2468,17 +2468,32 @@ mod macos {
     }
 
     impl CoverPlaylist {
+        /// Stands for the library itself, in place of a playlist's id.
+        const LIBRARY: &str = "";
+
         fn read(sb_app: &AnyObject, pid: &str) -> Option<Self> {
-            let src = library_source(sb_app).ok()?;
-            let user: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*src, userPlaylists] };
-            let user = user?;
-            let pl = find_by_persistent_id(sb_app, user.as_ref(), pid).ok()??;
+            let pl = if pid == Self::LIBRARY {
+                library_playlist(sb_app).ok()?
+            } else {
+                let src = library_source(sb_app).ok()?;
+                let user: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*src, userPlaylists] };
+                let user = user?;
+                find_by_persistent_id(sb_app, user.as_ref(), pid).ok()??
+            };
             let tracks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*pl, tracks] };
             let tracks = tracks?;
             let ids = bulk_column(&tracks, sel!(persistentID))?;
             let at = (0..ids.count())
                 .filter_map(|i| Some((normalize_persistent_id(&obj_to_string(&ids.objectAtIndex(i))?)?, i)))
                 .collect();
+            // the library's "track N" is not the Nth of the bulk ids; its `get` list is, in one request
+            let tracks = if pid == Self::LIBRARY {
+                let list: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*tracks, get] };
+                // a real array, which throws past its end: the library may have changed in between
+                list.filter(|l| l.count() == ids.count())?
+            } else {
+                tracks
+            };
             Some(Self { tracks, at })
         }
 
@@ -2492,16 +2507,21 @@ mod macos {
         }
     }
 
-    /// The song by its place in the playlist that the index names.
+    /// The song by its place in the library, or in the playlist that the index names.
     fn cover_track(
         sb_app: &AnyObject,
         song: &str,
         index: Option<&LibraryIndex>,
         playlists: &mut HashMap<String, CoverPlaylist>,
     ) -> Option<Retained<AnyObject>> {
-        let pid = index?.playlist_by_song_pid.get(song)?;
+        let index = index?;
+        let pid = match index.playlist_by_song_pid.get(song) {
+            Some(pid) => pid.as_str(),
+            None if index.apple_song_ids.contains(song) => CoverPlaylist::LIBRARY,
+            None => return None,
+        };
         if !playlists.contains_key(pid) {
-            playlists.insert(pid.clone(), CoverPlaylist::read(sb_app, pid)?);
+            playlists.insert(pid.to_owned(), CoverPlaylist::read(sb_app, pid)?);
         }
         let track = playlists[pid].track(song);
         if track.is_none() {
@@ -2522,11 +2542,8 @@ mod macos {
             None => find_track(sb_app, persistent_id, index, on_yield).ok()?,
         };
         let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
-        let artworks = artworks?;
-        if artworks.count() == 0 {
-            return None;
-        }
-        let art = artworks.objectAtIndex(0);
+        // no `count` first, which is one more request: with no artwork, the reads below give nothing
+        let art = artworks?.objectAtIndex(0);
 
         // Try rawData first (NSData or NSAppleEventDescriptor containing JPEG/PNG directly). Other
         // formats go through the fallback, which makes a JPEG.
