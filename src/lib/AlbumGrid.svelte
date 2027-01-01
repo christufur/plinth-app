@@ -110,7 +110,7 @@
   }
 
   onMount(() => {
-    scroller = container?.closest("main") ?? null;
+    scroller = container?.closest<HTMLElement>("[data-scroller], main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
     const ro = new ResizeObserver(measure);
@@ -289,6 +289,11 @@
     flex-direction: column;
     min-width: 0;
     border-radius: calc(var(--radius-row) * 1.125);
+    transition: transform 160ms ease-out;
+  }
+  /* genre tiles have their own hover; cover tiles lift */
+  .tile:has(.cover-frame):hover {
+    transform: translateY(-3px);
   }
   .cover-frame {
     position: relative;
@@ -443,6 +448,8 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .tile,
+    .tile:has(.cover-frame):hover,
     .tile-play,
     .empty-cta {
       transition: none;

@@ -213,7 +213,7 @@
     if (focus) row?.querySelector<HTMLElement>("button.row")?.focus({ preventScroll: true });
   }
   onMount(() => {
-    scroller = rows?.closest("main") ?? null;
+    scroller = rows?.closest<HTMLElement>("[data-scroller], main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
     // observe the row-height probe alongside the scroller so live theme/density/panel changes re-measure immediately
@@ -247,7 +247,7 @@
   function onkey(e: KeyboardEvent) {
     const el = e.target as HTMLElement;
     // ⌘F, Shift+↑/↓ volume, Alt+↑/↓ reorder
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     // typing a search or a playlist name
     if (el.tagName === "INPUT" || el.isContentEditable) return;
     // an open dialog owns the keyboard
@@ -273,37 +273,39 @@
 <div class="table-wrap" class:album={albumView} bind:this={wrap}>
   <!-- invisible probe sized to --table-row-h so theme/density/albumView changes fire ResizeObserver -->
   <div class="row-probe" aria-hidden="true" bind:this={probe}></div>
-  <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
-    <span class="num index-col">#</span>
-    {#each textCols as col (col.label)}
-      {#if onmove}
-        <span class:album={col.hide === "album"}>{col.label}</span>
-      {:else}
-        <span class:album={col.hide === "album"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-          <button type="button" class="sort" onclick={() => sortOn(col.label)}>
-            {col.label}
-            {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
-          </button>
-        </span>
+  {#if tracks.length}
+    <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
+      <span class="num index-col">#</span>
+      {#each textCols as col (col.label)}
+        {#if onmove}
+          <span class:album={col.hide === "album"}>{col.label}</span>
+        {:else}
+          <span class:album={col.hide === "album"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+            <button type="button" class="sort" onclick={() => sortOn(col.label)}>
+              {col.label}
+              {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
+            </button>
+          </span>
+        {/if}
+      {/each}
+      <span class="fav-slot" aria-hidden="true"></span>
+      {#each numCols as col (col.label)}
+        {#if onmove}
+          <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.label}</span>
+        {:else}
+          <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+            <button type="button" class="sort num" onclick={() => sortOn(col.label)}>
+              {col.label}
+              {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
+            </button>
+          </span>
+        {/if}
+      {/each}
+      {#if onmenu}
+        <span class="menu-slot" aria-hidden="true"></span>
       {/if}
-    {/each}
-    <span class="fav-slot" aria-hidden="true"></span>
-    {#each numCols as col (col.label)}
-      {#if onmove}
-        <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.label}</span>
-      {:else}
-        <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-          <button type="button" class="sort num" onclick={() => sortOn(col.label)}>
-            {col.label}
-            {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
-          </button>
-        </span>
-      {/if}
-    {/each}
-    {#if onmenu}
-      <span class="menu-slot" aria-hidden="true"></span>
-    {/if}
-  </div>
+    </div>
+  {/if}
   <!-- keyed by index on playlists: a playlist can hold the same path twice -->
   <div
     class="items"
@@ -460,8 +462,8 @@
     --row-cover: min(36px, calc(var(--table-row-h) - 8px));
   }
   .table-wrap.album {
-    /* 36 px without cover in default density */
-    --table-row-h: var(--row-h);
+    /* without a cover, but with air between the hairlines; compact themes scale with --row-h */
+    --table-row-h: calc(var(--row-h) + 4px);
   }
   .row-probe {
     position: absolute;
@@ -526,6 +528,24 @@
   .items .row.active,
   .item:hover > .row.active {
     background: var(--accent-tint);
+  }
+  /* album pages read like a sleeve: hairlines between songs, quiet numbers and times */
+  .album .items .row {
+    border-radius: 0;
+  }
+  .album .item + .item {
+    border-top: 1px solid var(--rule);
+  }
+  .album .items .row .num {
+    color: var(--muted);
+  }
+  .album .items .row .id {
+    font-weight: 500;
+  }
+  .album .items .row.active .num:first-child,
+  .album .items .row.active .id {
+    color: var(--accent);
+    font-weight: 600;
   }
   .title-cell {
     display: inline-flex;
