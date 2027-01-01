@@ -9,6 +9,8 @@ import {
   NOT_HEARD_CARD_AGE_SECS,
 } from "./homeCards";
 
+declare const process: { env: Record<string, string> };
+
 function makeTrack(id: number, extra: Partial<AlbumTrackLike> = {}): AlbumTrackLike {
   const albumIdx = Math.floor(id / 4);
   return {
