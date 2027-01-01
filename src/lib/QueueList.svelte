@@ -58,7 +58,7 @@
 
 <!-- a second click of a double click must not play the row that moved up under the pointer -->
 {#snippet row(path: string, k: number, count: number, where: string, onplay: () => void, onmove: (f: number, t: number) => void, onremove: () => void)}
-  <li class="row-item" data-item={k}>
+  <li class="row-item" data-item={k} data-at="{where === 'queue' ? 'q' : 'c'}:{where === 'queue' ? k : abs(k)}">
     <button
       type="button"
       class="handle"
@@ -109,7 +109,7 @@
 
 <div class="queue-list">
   <!-- opens scrolled to the current track: scroll up for history, down for what's next -->
-  <div class="lists">
+  <div class="lists" data-drop="queue">
     {#if player.history.length}
       <div class="head-row">
         <h3>Recently played</h3>
@@ -117,7 +117,7 @@
       </div>
       <ol>
         {#each player.history as path, k (k)}
-          <li class="row-item past">
+          <li class="row-item past" data-at="past">
             <button type="button" class="track" onclick={(e) => e.detail < 2 && replay(path)}>
               {@render song(path)}
             </button>
@@ -137,7 +137,7 @@
       >
         <h3>Now playing</h3>
       </div>
-      <p class="row-item current" aria-current="true">
+      <p class="row-item current" aria-current="true" data-at="now">
         <span class="track">{@render song(player.track)}</span>
       </p>
     {/if}

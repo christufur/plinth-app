@@ -1,6 +1,6 @@
 <script lang="ts">
   import Dialog from "$lib/Dialog.svelte";
-  import { matchTracks, parseExport, type ImportedTrack, type MatchResult } from "$lib/import";
+  import { M3U_MAX_BYTES, matchTracks, parseExport, type ImportedTrack, type MatchResult } from "$lib/import";
   import { library, type Track } from "$lib/library.svelte";
   import { importPlaylists, playlists } from "$lib/playlists.svelte";
 
@@ -19,6 +19,7 @@
     // indexes in results that the user checked to confirm
     confirmed: Set<number>;
     copied: boolean;
+    streams: number;
   };
 
   type FileError = {
@@ -81,7 +82,9 @@
 
     for (const file of files) {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
+        // do not even read a huge "playlist"; parseExport says why
+        const huge = /\.m3u8?$/i.test(file.name) && file.size > M3U_MAX_BYTES;
+        const bytes = new Uint8Array(await (huge ? file.slice(0, M3U_MAX_BYTES + 1) : file).arrayBuffer());
         const playlists = parseExport(file.name, bytes);
         if (playlists.length === 0) {
           nextErrors.push({ file: file.name, message: "No playlists were found in this file." });
@@ -94,6 +97,7 @@
             results: matchTracks(pl.tracks, library.tracks),
             confirmed: new Set(),
             copied: false,
+            streams: pl.streams ?? 0,
           });
         }
       } catch (err) {
@@ -210,6 +214,9 @@
                 <span>{matched} matched</span>
                 <span>{near.length} to confirm</span>
                 <span>{missing.length} not found</span>
+                {#if rep.streams}
+                  <span>{plural(rep.streams, "web stream")} ignored</span>
+                {/if}
               </p>
             </div>
 

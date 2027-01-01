@@ -39,8 +39,15 @@ export function parseAlbumSort(raw: string | null | undefined): AlbumSort {
   return "artist";
 }
 
+// the record's order: disc, then track number. No disc tag counts as disc 1, and a song without a
+// number comes after the numbered ones of its disc, keeping the library's order among themselves
+export function albumOrder<T extends { disc: number | null; track_no: number | null }>(tracks: T[]): T[] {
+  return [...tracks].sort((a, b) => (a.disc || 1) - (b.disc || 1) || cmpNullableAsc(a.track_no, b.track_no));
+}
+
 export function buildAlbums<T extends AlbumTrackLike>(grouped: [string, T[]][]): AlbumItem<T>[] {
-  return grouped.map(([key, tracks]) => {
+  return grouped.map(([key, unordered]) => {
+    const tracks = albumOrder(unordered);
     const sep = key.indexOf("\0");
     const artist = sep >= 0 ? key.slice(0, sep) : "";
     const title = sep >= 0 ? key.slice(sep + 1) : key;

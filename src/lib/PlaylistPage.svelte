@@ -33,7 +33,7 @@
     onrename?: (name: string) => void;
     oneditrules?: () => void;
     ondelete?: () => void;
-    onmenu?: (t: Track, index: number) => void;
+    onmenu?: (t: Track, index: number, selected?: Track[], rows?: number[]) => void;
     onmove?: (from: number, to: number) => void;
     emptyTitle?: string;
     emptyHint?: string;

@@ -41,6 +41,7 @@ mod apple;
 mod artist;
 mod catalog;
 mod eq;
+mod m3u;
 mod online;
 mod player;
 mod replaygain;
@@ -1898,6 +1899,7 @@ pub fn run() {
             search_lyrics,
             save_lyrics_choice,
             save_theme_file,
+            m3u::save_m3u,
             fetch_cover,
             cached_online,
             save_online_tags,

@@ -118,6 +118,24 @@ export function toggleFavorite(path: string) {
   });
 }
 
+// many hearts at once. Files are one save; Music takes Apple songs one at a time
+export function setFavorites(paths: string[], on: boolean) {
+  if (!loaded) return;
+  const had = favorites();
+  const change = new Set(paths.filter((p) => had.has(p) !== on));
+  const files = [...change].filter((p) => !isApplePath(p));
+  if (files.length) {
+    const own = plinthFavoriteTracks();
+    const tracks = on ? [...own, ...files] : own.filter((p) => !change.has(p));
+    if (playlists.playlists.some((p) => p.id === FAVORITES)) edit(FAVORITES, (p) => ({ ...p, tracks }));
+    else {
+      playlists.playlists.push({ id: FAVORITES, name: "Favorites", tracks });
+      save();
+    }
+  }
+  for (const p of change) if (isApplePath(p)) toggleFavorite(p);
+}
+
 // the tracks the heart has on (Plinth's hearts first, then Apple favourites not in it yet);
 // a smart "favorite" rule reads this without copying Apple favourites into playlists.json
 export const favorites = () => new Set(mergeFavoriteTracks(plinthFavoriteTracks(), apple.favorites));
@@ -169,9 +187,10 @@ export function addTracks(id: string, paths: string[]) {
 }
 
 // by row index, not path: the same song can be in a playlist twice
-export function removeTrack(id: string, index: number) {
+export function removeTracks(id: string, indexes: number[]) {
   if (isApplePlaylistId(id)) return;
-  edit(id, (p) => ({ ...p, tracks: p.tracks.filter((_, i) => i !== index) }));
+  const gone = new Set(indexes);
+  edit(id, (p) => ({ ...p, tracks: p.tracks.filter((_, i) => !gone.has(i)) }));
 }
 
 export function moveTrack(id: string, from: number, to: number) {
