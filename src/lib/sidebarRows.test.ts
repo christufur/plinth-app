@@ -11,8 +11,8 @@ describe("sidebar rows", () => {
     }
   });
   test("keeps the saved order, drops unknown names and doubles", () => {
-    const r = mergeRows({ order: ["tracks", "gone", "tracks", "albums", "added", "favorites", "artists", "playlists"], hidden: ["gone", "albums"] });
-    expect(r.order).toEqual(["tracks", "albums", "added", "favorites", "artists", "playlists"]);
+    const r = mergeRows({ order: ["tracks", "gone", "tracks", "albums", "added", "favorites", "artists", "genres", "playlists"], hidden: ["gone", "albums"] });
+    expect(r.order).toEqual(["tracks", "albums", "added", "favorites", "artists", "genres", "playlists"]);
     expect(r.hidden).toEqual(["albums"]);
   });
   test("a row new in a later version appears at its default place", () => {
@@ -25,8 +25,8 @@ describe("sidebar rows", () => {
   });
   test("moving counts the visible rows only", () => {
     const r = mergeRows({ hidden: ["favorites"] });
-    expect(shownRows(moveRow(r, 0, 1))).toEqual(["albums", "added", "artists", "tracks", "playlists"]);
-    expect(shownRows(moveRow(r, 4, 0))[0]).toBe("playlists");
+    expect(shownRows(moveRow(r, 0, 1))).toEqual(["albums", "added", "artists", "genres", "tracks", "playlists"]);
+    expect(shownRows(moveRow(r, 5, 0))[0]).toBe("playlists");
     expect(moveRow(r, 0, -1)).toBe(r);
   });
 });

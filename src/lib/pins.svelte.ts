@@ -1,6 +1,6 @@
 // what is pinned to the sidebar, in order. A pin whose target is not in the library right now stays:
 // a rescan or a replugged disk brings it back
-export type Pin = { kind: "album" | "artist" | "playlist"; id: string };
+export type Pin = { kind: "album" | "artist" | "genre" | "playlist"; id: string };
 
 const KEY = "pins";
 

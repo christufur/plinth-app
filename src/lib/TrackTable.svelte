@@ -7,25 +7,31 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { player, play, fmt } from "$lib/player.svelte";
-  import { artistOf, sortBy, type Track } from "$lib/library.svelte";
+  import { artistOf, library, sortBy, type Track } from "$lib/library.svelte";
   import { buildTrackEntries } from "$lib/albums";
   import { formatRelativeTime } from "$lib/history";
   import { history, lastPlayedOf, playCountOf } from "$lib/history.svelte";
+  import { favorites } from "$lib/playlists.svelte";
+  import { isApple } from "$lib/source";
+  import { hasBothSources } from "$lib/sourceMark";
   import { reorder } from "$lib/reorder";
   import { stepSel, type StepKey } from "$lib/selection";
   import AudioLines from "@lucide/svelte/icons/audio-lines";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
+  import FileMusic from "@lucide/svelte/icons/file-music";
+  import Heart from "@lucide/svelte/icons/heart";
 
   let {
     tracks,
-    empty = "No tracks.",
+    empty = "No songs.",
     onmenu,
     onmove,
     albumView = false,
     showPlayed = false,
     listKey,
+    mixedSources,
   }: {
     tracks: Track[];
     // which list this is, so each keeps its own selected row
@@ -38,7 +44,11 @@
     albumView?: boolean;
     // Recents: when the song was last played
     showPlayed?: boolean;
+    mixedSources?: boolean;
   } = $props();
+
+  let showFileMark = $derived(mixedSources ?? hasBothSources(library.tracks));
+  let favs = $derived(favorites());
 
   // each column carries its own label, sort key and cell text, so dropping one leaves the header and
   // the rows in step: they both walk this same array
@@ -49,6 +59,8 @@
     num?: boolean;
     // the title column keeps the full ink
     id?: boolean;
+    // artist column carries the local-file mark when both sources exist
+    isArtist?: boolean;
     // kept in the single-album view, where artist and album would only repeat the title
     inAlbum?: boolean;
     hide?: "plays" | "album" | "played";
@@ -59,9 +71,16 @@
     void playTick;
     const cols: Column[] = [
       { label: "Title", sort: (t) => t.title, text: (t) => t.title, id: true, inAlbum: true },
-      { label: "Artist", sort: (t) => t.artist ?? artistOf(t), text: (t) => t.artist ?? artistOf(t) },
+      { label: "Artist", sort: (t) => t.artist ?? artistOf(t), text: (t) => t.artist ?? artistOf(t), isArtist: true },
       { label: "Album", sort: (t) => t.album, text: (t) => t.album ?? "—", hide: "album" },
-      { label: "Plays", sort: (t) => playCountOf(t.path), text: (t) => playCountOf(t.path), num: true, inAlbum: true, hide: "plays" },
+      {
+        label: "Plays",
+        sort: (t) => playCountOf(t.path),
+        text: (t) => playCountOf(t.path) || "",
+        num: true,
+        inAlbum: true,
+        hide: "plays",
+      },
     ];
     if (showPlayed) {
       cols.push({
@@ -88,11 +107,12 @@
     return cols;
   });
   const tableCols = $derived.by(() => {
-    if (albumView) return hidePlays ? "2.5rem 1fr 4.5rem 4.5rem" : "2.5rem 1fr 3.75rem 4.5rem 4.5rem";
+    // narrow slot between metadata and numbers holds the favourite heart when set
+    if (albumView) return hidePlays ? "2.25rem 1fr 1.5rem 4rem 4rem" : "2.25rem 1fr 1.5rem 3.5rem 4rem 4rem";
     const album = hideAlbum ? "" : " 1.4fr";
-    const plays = hidePlays ? "" : " 3.75rem";
-    const played = showPlayed ? " 6.5rem" : "";
-    return `2.5rem 3fr 2fr${album}${plays}${played} 4.5rem 4.5rem`;
+    const plays = hidePlays ? "" : " 3.5rem";
+    const played = showPlayed ? " 6.25rem" : "";
+    return `2.25rem 3fr 2fr${album} 1.5rem${plays}${played} 4rem 4rem`;
   });
   let sort = $state<{ col: string; dir: "asc" | "desc" } | null>(null);
   // first click ascending, second descending, third back to the list's own order.
@@ -124,22 +144,28 @@
   let saved = $derived(picked.get(listKey));
   let selIdx = $derived(!saved ? -1 : shown[saved.i]?.path === saved.path ? saved.i : shown.findIndex((t) => t.path === saved.path));
   const pick = (i: number) => picked.set(listKey, { i, path: shown[i].path });
+  let wrap = $state<HTMLElement>();
   let rows = $state<HTMLElement>();
   let probe = $state<HTMLElement>();
 
   // only the rows near the screen are in the page: 50k rows of buttons would freeze every keystroke.
-  // Rows are one fixed height (--row-h), so the scroll offset of the page's scroller says which ones those are.
+  // Rows are one fixed height (--table-row-h, derived from --row-h), so the scroll offset says which ones those are.
   // shorter lists render whole, so drag and focus stay plain
   const WINDOW = 200;
   // rows kept above and below the screen, so a fast scroll never shows a gap
   const EXTRA = 30;
   let scroller: HTMLElement | null = null;
-  let view = $state({ top: 0, height: 1000, offset: 0, row: 36 });
+  let view = $state({ top: 0, height: 1000, offset: 0, row: 44 });
   function measure() {
     if (!rows || !scroller) return;
+    const wrapW = wrap?.clientWidth ?? scroller.clientWidth;
+    if (wrapW > 0) {
+      hidePlays = wrapW < 660;
+      hideAlbum = wrapW < 540;
+    }
     const box = scroller.getBoundingClientRect();
     const probeH = probe?.getBoundingClientRect().height ?? 0;
-    const rowH = probeH > 0 ? probeH : rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || 36;
+    const rowH = probeH > 0 ? probeH : rows.querySelector<HTMLElement>("[data-item]")?.offsetHeight || 44;
     view = {
       top: scroller.scrollTop,
       height: scroller.clientHeight,
@@ -167,20 +193,12 @@
     if (focus) row?.querySelector<HTMLElement>("button.row")?.focus({ preventScroll: true });
   }
   onMount(() => {
-    const mqPlays = window.matchMedia("(max-width: 900px)");
-    const mqAlbum = window.matchMedia("(max-width: 720px)");
-    const syncWidth = () => {
-      hidePlays = mqPlays.matches;
-      hideAlbum = mqAlbum.matches;
-    };
-    syncWidth();
-    mqPlays.addEventListener("change", syncWidth);
-    mqAlbum.addEventListener("change", syncWidth);
     scroller = rows?.closest("main") ?? null;
     measure();
     scroller?.addEventListener("scroll", measure, { passive: true });
-    // observe the --row-h probe alongside the scroller so live density changes re-measure immediately
+    // observe the row-height probe alongside the scroller so live theme/density/panel changes re-measure immediately
     const resized = new ResizeObserver(measure);
+    if (wrap) resized.observe(wrap);
     if (scroller) resized.observe(scroller);
     if (probe) resized.observe(probe);
     // coming back to a list: bring its selected row into view
@@ -188,8 +206,6 @@
     return () => {
       scroller?.removeEventListener("scroll", measure);
       resized.disconnect();
-      mqPlays.removeEventListener("change", syncWidth);
-      mqAlbum.removeEventListener("change", syncWidth);
     };
   });
 
@@ -226,21 +242,37 @@
       play(shown[selIdx].path, paths, selIdx);
     }
   }
+
+  let textCols = $derived(columns.filter((c) => !c.num));
+  let numCols = $derived(columns.filter((c) => c.num));
 </script>
 
 <svelte:window onkeydown={onkey} />
 
-<div class="table-wrap">
-  <!-- invisible probe sized to --row-h so theme/density changes fire ResizeObserver -->
+<div class="table-wrap" bind:this={wrap}>
+  <!-- invisible probe sized to --table-row-h so theme/density changes fire ResizeObserver -->
   <div class="row-probe" aria-hidden="true" bind:this={probe}></div>
   <div class="row head" class:handles={onmove} class:played={showPlayed} class:album={albumView} style:--cols={tableCols}>
-    <span class="num">#</span>
-    {#each columns as col}
+    <span class="num index-col">#</span>
+    {#each textCols as col (col.label)}
       {#if onmove}
-        <span class:num={col.num} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"}>{col.label}</span>
+        <span class:album={col.hide === "album"}>{col.label}</span>
       {:else}
-        <span class:num={col.num} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-          <button type="button" class="sort" class:num={col.num} onclick={() => sortOn(col.label)}>
+        <span class:album={col.hide === "album"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+          <button type="button" class="sort" onclick={() => sortOn(col.label)}>
+            {col.label}
+            {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
+          </button>
+        </span>
+      {/if}
+    {/each}
+    <span class="fav-col" aria-hidden="true"></span>
+    {#each numCols as col (col.label)}
+      {#if onmove}
+        <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.label}</span>
+      {:else}
+        <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"} role="columnheader" aria-sort={sort?.col === col.label ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+          <button type="button" class="sort num" onclick={() => sortOn(col.label)}>
             {col.label}
             {#if sort?.col === col.label}{#if sort.dir === "asc"}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}{/if}
           </button>
@@ -252,7 +284,7 @@
   <div
     class="items"
     role="listbox"
-    aria-label="Tracks"
+    aria-label="Songs"
     bind:this={rows}
     style:padding-top="{first * view.row}px"
     style:padding-bottom="{(entries.length - last) * view.row}px"
@@ -274,6 +306,7 @@
           <button
             type="button"
             class="row"
+            class:even={i % 2 === 1}
             class:active={t.path === player.track}
             class:sel={i === selIdx}
             class:played={showPlayed}
@@ -296,13 +329,30 @@
               onmenu(t, i);
             }}
           >
-            <span class="num">
+            <span class="num index-col">
               {#if player.state === "playing" && t.path === player.track}<AudioLines size={14} aria-label="Playing" />{:else}{albumView
                   ? (t.track_no ?? i + 1)
                   : i + 1}{/if}
             </span>
-            {#each columns as col}
-              <span class:cell={!col.num} class:num={col.num} class:id={col.id} class:plays={col.hide === "plays"} class:album={col.hide === "album"} class:when={col.hide === "played"}>{col.text(t)}</span>
+            {#each textCols as col (col.label)}
+              {#if col.isArtist && showFileMark && !isApple(t.path)}
+                <span class="cell artist-cell">
+                  <span class="file-mark" title="From your files">
+                    <FileMusic size={12} aria-hidden="true" />
+                  </span>
+                  <span class="cell-text">{col.text(t)}</span>
+                </span>
+              {:else}
+                <span class="cell" class:id={col.id} class:album={col.hide === "album"}>{col.text(t)}</span>
+              {/if}
+            {/each}
+            <span class="fav-col" aria-hidden="true">
+              {#if favs.has(t.path)}
+                <Heart size={14} />
+              {/if}
+            </span>
+            {#each numCols as col (col.label)}
+              <span class="num" class:plays={col.hide === "plays"} class:when={col.hide === "played"}>{col.text(t)}</span>
             {/each}
           </button>
         </div>
@@ -317,13 +367,58 @@
 <style>
   .table-wrap {
     position: relative;
+    /* 44 px in the default density (--row-h: 36px) while scaling down in compact themes (obsidian: 28px -> 36px) */
+    --table-row-h: calc(var(--row-h) + 8px);
   }
   .row-probe {
     position: absolute;
     width: 0;
-    height: var(--row-h);
+    height: var(--table-row-h);
     pointer-events: none;
     visibility: hidden;
+  }
+  .items .row {
+    height: var(--table-row-h);
+    min-height: var(--table-row-h);
+    padding: 0 14px 0 12px;
+  }
+  .head {
+    padding: 0 14px 4px 12px;
+  }
+  .index-col {
+    text-align: left;
+  }
+  .items .row.even {
+    background: color-mix(in srgb, var(--text) 3.5%, transparent);
+  }
+  .items .row:hover {
+    background: var(--surface);
+  }
+  .items .row.active {
+    background: var(--accent-tint);
+  }
+  .artist-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .cell-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .file-mark {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    color: var(--faint);
+  }
+  .fav-col {
+    display: grid;
+    place-items: center;
+    color: var(--faint);
   }
   .sort {
     all: unset;
@@ -348,8 +443,8 @@
     display: flex;
     align-items: flex-end;
     box-sizing: border-box;
-    height: var(--row-h);
-    padding: 0 20px 6px 12px;
+    height: var(--table-row-h);
+    padding: 0 14px 6px 12px;
     border-bottom: 1px solid var(--rule);
     font-family: var(--font-num);
     font-size: 11px;
@@ -385,6 +480,6 @@
     user-select: none;
   }
   .handles {
-    padding-left: calc(1.5rem + 6px);
+    padding-left: calc(1.5rem + 12px);
   }
 </style>

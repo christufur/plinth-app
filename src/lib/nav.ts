@@ -2,7 +2,7 @@
 
 export type Place<V extends string = string> = {
   view: V;
-  sel: { kind: "artists" | "albums" | "playlist"; v: string } | null;
+  sel: { kind: "artists" | "albums" | "genres" | "playlist"; v: string } | null;
   query: string;
   scroll: number;
 };

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export type PinItem = { key: string; kind: "album" | "artist" | "playlist"; label: string; cover?: string };
+  export type PinItem = { key: string; kind: "album" | "artist" | "genre" | "playlist"; label: string; cover?: string };
 </script>
 
 <script lang="ts">
@@ -14,6 +14,7 @@
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Plus from "@lucide/svelte/icons/plus";
+  import Guitar from "@lucide/svelte/icons/guitar";
   import Heart from "@lucide/svelte/icons/heart";
   import { Menu } from "@tauri-apps/api/menu";
   import PanelLeft from "@lucide/svelte/icons/panel-left";
@@ -101,6 +102,7 @@
     favorites: { id: "favorites", label: "Favorites", Icon: Heart, key: "" },
     albums: { id: "albums", label: "Albums", Icon: Disc3, key: "⌘2" },
     artists: { id: "artists", label: "Artists", Icon: MicVocal, key: "⌘3" },
+    genres: { id: "genres", label: "Genres", Icon: Guitar, key: "" },
     tracks: { id: "tracks", label: "Songs", Icon: Music, key: "⌘1" },
     playlists: { id: "playlists", label: "Playlists", Icon: ListMusic, key: "⌘4" },
   } as const;
@@ -202,6 +204,8 @@
           >
             {#if p.kind === "artist"}
               <span class="thumb plain"><MicVocal size={15} aria-hidden="true" /></span>
+            {:else if p.kind === "genre"}
+              <span class="thumb plain"><Guitar size={15} aria-hidden="true" /></span>
             {:else if p.cover}
               <span class="thumb"><Cover path={p.cover} iconSize={12} /></span>
             {:else}

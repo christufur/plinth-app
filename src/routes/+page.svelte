@@ -8,7 +8,7 @@
   import Shuffle from "@lucide/svelte/icons/shuffle";
   import Folder from "@lucide/svelte/icons/folder";
   import { player, play, toggle, seek, setVolume, next, prev, toggleMute, toggleShuffle, cycleRepeat, fmt } from "$lib/player.svelte";
-  import { library, pick, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
+  import { library, pick, genreOf, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
   import { playlists, allPlaylists, add, addSmart, setRules, rename, remove, moveTrack, favorites, FAVORITES, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
   import { history } from "$lib/history.svelte";
@@ -86,10 +86,13 @@
   let tracks = $derived(inSource(library.tracks, source));
 
   let artists = $derived(group(tracks, artistOf));
+  let genres = $derived(group(tracks, genreOf));
+  // grouped by key; the first song's spelling is the name
+  const genreName = (ts: Track[]) => ts[0]?.genre?.trim() ?? "";
   let albumGroups = $derived(group(tracks, albumKey));
   let libraryAlbums = $derived(buildAlbums(albumGroups));
   let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
-  const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : albumKey(t)) === sel!.v);
+  const inSel = (ts: Track[]) => ts.filter((t) => (sel!.kind === "artists" ? artistOf(t) : sel!.kind === "genres" ? genreOf(t) : albumKey(t)) === sel!.v);
   // a pin or the player can open what the chosen source hides: then the whole of it shows
   function selected() {
     const own = inSel(tracks);
@@ -97,7 +100,7 @@
   }
   let visible = $derived(query ? matches(tracks, query) : sel && sel.kind !== "playlist" ? selected() : tracks);
   let artistAlbums = $derived(
-    sel?.kind === "artists" && !query ? sortAlbums(buildAlbums(group(visible, albumKey)), "year") : [],
+    (sel?.kind === "artists" || sel?.kind === "genres") && !query ? sortAlbums(buildAlbums(group(visible, albumKey)), "year") : [],
   );
 
   // playlists store paths; a file that left the library still shows, so row indexes stay right
@@ -169,6 +172,7 @@
     const all = tracks === library.tracks;
     const albums = new Map((all ? libraryAlbums : buildAlbums(group(library.tracks, albumKey))).map((a) => [a.key, a]));
     const byArtist = new Map(all ? artists : group(library.tracks, artistOf));
+    const byGenre = new Map(all ? genres : group(library.tracks, genreOf));
     const items: (PinItem & { pin: Pin; paths: () => string[] })[] = [];
     for (const pin of pins.list) {
       const paths = (ts: Track[]) => () => ts.map((t) => t.path);
@@ -179,6 +183,9 @@
       } else if (pin.kind === "artist") {
         const ts = byArtist.get(pin.id);
         if (ts) items.push({ key, pin, kind: pin.kind, label: pin.id, paths: paths(ts) });
+      } else if (pin.kind === "genre") {
+        const ts = byGenre.get(pin.id);
+        if (ts) items.push({ key, pin, kind: pin.kind, label: genreName(ts), paths: paths(ts) });
       } else {
         const p = everyList.find((x) => x.id === pin.id);
         if (p) items.push({ key, pin, kind: pin.kind, label: p.name, cover: coverPathOf(p), paths: () => tracksOf(p).map((t) => t.path) });
@@ -189,7 +196,7 @@
   function openPin(i: number) {
     const { pin } = pinned[i];
     if (pin.kind === "playlist") openList(pin.id);
-    else drill(pin.kind === "album" ? "albums" : "artists", pin.id);
+    else drill(`${pin.kind}s`, pin.id);
   }
   const movePinned = (from: number, to: number) => movePin(pinned[from].pin, pinned[to].pin);
   function pinMenu(i: number) {
@@ -418,19 +425,24 @@
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
+          mixedSources={sources}
         />
-      {:else if sel?.kind === "artists" && !query}
+      {:else if (sel?.kind === "artists" || sel?.kind === "genres") && !query}
+        {@const list = sel.kind}
         <ArtistPage
-          artist={sel.v}
+          kind={list === "genres" ? "genre" : "artist"}
+          id={sel.v}
+          artist={list === "genres" ? genreName(visible) : sel.v}
           albums={artistAlbums}
           tracks={visible}
           durationText={long(totalSecs(visible))}
-          onback={() => go("artists")}
+          onback={() => go(list)}
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplay={() => playAll(visible)}
           onshuffle={() => shuffleAll(visible)}
           onmenu={menuFor}
+          mixedSources={sources}
         />
       {:else if pl}
         {@const id = pl.id}
@@ -443,11 +455,12 @@
           onback={() => go("playlists")}
           onplay={() => playAll(plTracks)}
           onshuffle={() => shuffleAll(plTracks)}
-          onrename={(name) => rename(id, name)}
-          oneditrules={() => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
-          ondelete={deletePlaylist}
-          onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
+          onrename={pl.readonly ? undefined : (name) => rename(id, name)}
+          oneditrules={pl.readonly ? undefined : () => (smartOpen = { id: pl.id, name: pl.name, rules: pl.rules })}
+          ondelete={pl.readonly ? undefined : deletePlaylist}
+          onmenu={(t, i) => (smart || pl.readonly ? menuFor(t) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openList(nid, true) }))}
           onmove={smart || pl.readonly ? undefined : (from, to) => moveTrack(id, from, to)}
+          mixedSources={sources}
         />
       {:else if view === "home"}
         <Home
@@ -457,52 +470,23 @@
           onopenalbum={(a) => drill("albums", a.key)}
           onplayalbum={(a) => playAll(a.tracks)}
           onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
+          onopenrecents={() => go("recents")}
+          mixedSources={sources}
         />
       {:else if view === "favorites"}
-        <!-- its own page: a playlist page offers rename and delete, and this list has neither -->
-        <div
-          class="page-head"
-          role="group"
-          aria-label="Favorites"
-          oncontextmenu={(e) => {
-            if (!fav) return;
-            e.preventDefault();
-            collectionMenu({ kind: "playlist", id: FAVORITES }, fav.tracks);
-          }}
-        >
-          <div>
-            <h1 class="page-title">Favorites</h1>
-            {#if favTracks.length}
-              <p class="page-sub">
-                <span class="num">{favTracks.length}</span> {favTracks.length === 1 ? "song" : "songs"} ·
-                <span class="num">{long(totalSecs(favTracks))}</span>
-              </p>
-            {/if}
-          </div>
-          {#if favTracks.length}
-            <div class="actions">
-              <button type="button" class="btn primary" onclick={() => playAll(favTracks)}>
-                <Play size={14} fill="currentColor" aria-hidden="true" /> Play
-              </button>
-              <button type="button" class="btn" onclick={() => shuffleAll(favTracks)}>
-                <Shuffle size={14} aria-hidden="true" /> Shuffle
-              </button>
-            </div>
-          {/if}
-        </div>
-        {#if favTracks.length}
-          <TrackTable
-            tracks={favTracks}
-            onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
-            onmove={(from, to) => moveTrack(FAVORITES, from, to)}
-            empty=""
-            listKey="playlist:{FAVORITES}"
-          />
-        {:else}
-          <p class="empty">Songs you mark with the heart appear here.</p>
-        {/if}
+        <PlaylistPage
+          playlist={fav ?? { id: FAVORITES, name: "Favorites", tracks: [] }}
+          tracks={favTracks}
+          durationText={long(totalSecs(favTracks))}
+          empty="Songs you mark with the heart appear here."
+          onplay={() => playAll(favTracks)}
+          onshuffle={() => shuffleAll(favTracks)}
+          onmenu={(t, i) => trackMenu(t.path, { from: { id: FAVORITES, index: i }, onnew: (id) => openList(id, true) })}
+          onmove={(from, to) => moveTrack(FAVORITES, from, to)}
+          mixedSources={sources}
+        />
       {:else if view === "recents"}
-        <Recents {byPath} onmenu={menuFor} />
+        <Recents {byPath} onmenu={menuFor} mixedSources={sources} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
@@ -531,6 +515,7 @@
           tracks={visible}
           empty={query ? "No songs match. Esc clears the search." : "No audio files found in this folder."}
           onmenu={menuFor}
+          mixedSources={sources}
           listKey="tracks"
         />
       {:else if view === "added"}
@@ -546,6 +531,7 @@
           albums={sortAlbums(libraryAlbums, "added")}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
+          mixedSources={sources}
         />
       {:else if view === "albums"}
         <div class="page-head">
@@ -575,32 +561,35 @@
           albums={allAlbums}
           onopen={(a) => drill("albums", a.key)}
           onplay={(a) => playAll(a.tracks)}
+          mixedSources={sources}
         />
-      {:else if view === "artists"}
+      {:else if view === "artists" || view === "genres"}
+        {@const genre = view === "genres"}
+        {@const list = genre ? genres : artists}
         <div class="page-head">
           <div>
-            <h1 class="page-title">Artists</h1>
+            <h1 class="page-title">{genre ? "Genres" : "Artists"}</h1>
             <p class="page-sub">
-              <span class="num">{artists.length}</span> {artists.length === 1 ? "artist" : "artists"}
+              <span class="num">{list.length}</span> {genre ? "genre" : "artist"}{list.length === 1 ? "" : "s"}
             </p>
           </div>
         </div>
         <div class="row head" style:--cols="1fr 5rem 5rem">
-          <span>Artist</span><span class="num">Albums</span><span class="num">Songs</span>
+          <span>{genre ? "Genre" : "Artist"}</span><span class="num">Albums</span><span class="num">Songs</span>
         </div>
         <VirtualRows
-          items={artists}
+          items={list}
           key={([name]) => name}
-          empty="No artists found. Songs need an artist tag to show here; the rest are under Songs."
+          empty="No {genre ? "genres" : "artists"} found. Songs need {genre ? "a genre" : "an artist"} tag to show here; the rest are under Songs."
         >
           {#snippet row([name, ts])}
-            <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill("artists", name)}
+            <button type="button" class="row" style:--cols="1fr 5rem 5rem" onclick={() => drill(genre ? "genres" : "artists", name)}
               oncontextmenu={(e) => {
                 e.preventDefault();
-                collectionMenu({ kind: "artist", id: name }, ts.map((t) => t.path));
+                collectionMenu({ kind: genre ? "genre" : "artist", id: name }, ts.map((t) => t.path));
               }}
             >
-              <span class="cell id">{name}</span>
+              <span class="cell id">{genre ? genreName(ts) : name}</span>
               <span class="num">{albumCount(ts)}</span>
               <span class="num">{ts.length}</span>
             </button>

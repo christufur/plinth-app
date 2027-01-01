@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
+  import FileMusic from "@lucide/svelte/icons/file-music";
   import Play from "@lucide/svelte/icons/play";
-  import type { Track } from "$lib/library.svelte";
-  import { gridColumns, stepGrid, visibleRowRange, type AlbumItem, type GridKey } from "$lib/albums";
+  import { library, type Track } from "$lib/library.svelte";
+  import { stepGrid, visibleRowRange, type AlbumItem, type GridKey } from "$lib/albums";
+  import { COVER_COL_GAP, coverGridColumns, hasBothSources, hasLocalTrack } from "$lib/sourceMark";
   import Cover from "$lib/Cover.svelte";
   import { collectionMenu } from "$lib/menu";
 
@@ -10,18 +12,20 @@
     albums,
     onopen,
     onplay,
-    empty = "No albums found. Tracks without an album tag only show under Tracks.",
+    empty = "No albums found. Songs without an album tag only show under Songs.",
     showArtist = true,
+    mixedSources,
   }: {
     albums: AlbumItem<Track>[];
     onopen: (album: AlbumItem<Track>) => void;
     onplay: (album: AlbumItem<Track>) => void;
     empty?: string;
     showArtist?: boolean;
+    mixedSources?: boolean;
   } = $props();
 
-  const ROW_GAP = 22;
-  const COL_GAP = 20;
+  const ROW_GAP = 24;
+  const COL_GAP = COVER_COL_GAP;
   // Virtualize once there are more than 6 rows so huge libraries (4,000+ albums) stay fast.
   const ROW_WINDOW = 6;
   const OVERSCAN = 2;
@@ -34,10 +38,11 @@
   let offsetTop = $state(0);
   let measuredRow = $state(0);
 
-  let cols = $derived(gridColumns(gridWidth));
+  let showFileMark = $derived(mixedSources ?? hasBothSources(library.tracks));
+  let cols = $derived(coverGridColumns(gridWidth));
   let totalRows = $derived(Math.ceil(albums.length / cols));
   // Estimate before first row measurement so initial scroll height is already close.
-  let estTile = $derived(Math.max(110, (gridWidth - (cols - 1) * COL_GAP) / cols));
+  let estTile = $derived(Math.max(158, (gridWidth - (cols - 1) * COL_GAP) / cols));
   let rowHeight = $derived(measuredRow > 0 ? measuredRow : Math.round(estTile + 48 + ROW_GAP));
 
   let virtual = $derived(totalRows > ROW_WINDOW);
@@ -142,6 +147,7 @@
   {#each visibleRows as row (row.rowIndex)}
     <div class="album-row" role="row">
       {#each row.items as { album, index } (album.key)}
+        {@const localFile = showFileMark && hasLocalTrack(album.tracks)}
         <div
           class="tile"
           role="gridcell"
@@ -175,14 +181,21 @@
           >
             <span class="album-title">{album.title}</span>
             <span class="album-meta">
-              {#if showArtist}
-                <span class="album-artist">{album.artist}</span>
-              {:else}
-                <span class="album-artist">
-                  <span class="num">{album.trackCount}</span>
-                  {album.trackCount === 1 ? "track" : "tracks"}
+              <span class="album-artist">
+                {#if localFile}
+                  <span class="file-mark" title="From your files">
+                    <FileMusic size={12} aria-hidden="true" />
+                  </span>
+                {/if}
+                <span class="artist-text">
+                  {#if showArtist}
+                    {album.artist}
+                  {:else}
+                    <span class="num">{album.trackCount}</span>
+                    {album.trackCount === 1 ? "song" : "songs"}
+                  {/if}
                 </span>
-              {/if}
+              </span>
               {#if album.year}
                 <span class="album-year">{album.year}</span>
               {/if}
@@ -200,13 +213,13 @@
   .album-grid {
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 24px;
     min-width: 0;
   }
   .album-row {
     display: grid;
     grid-template-columns: repeat(var(--grid-cols, 5), minmax(0, 1fr));
-    column-gap: 20px;
+    column-gap: 18px;
     min-width: 0;
   }
   .tile {
@@ -214,7 +227,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .cover-frame {
     position: relative;
@@ -228,7 +241,7 @@
     width: 100%;
     min-width: 0;
     cursor: pointer;
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   /* stretches click target over the cover without nesting the play button inside another button */
   .tile-open::after {
@@ -236,7 +249,7 @@
     position: absolute;
     inset: 0;
     z-index: 1;
-    border-radius: var(--radius-row);
+    border-radius: calc(var(--radius-row) * 1.125);
   }
   .tile-open:focus-visible {
     outline: none;
@@ -258,19 +271,32 @@
   .album-meta {
     margin-top: 2px;
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: var(--fs-small);
+    font-size: 12.5px;
     line-height: 1.35;
     color: var(--muted);
     min-width: 0;
   }
   .album-artist {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .artist-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+  .file-mark {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    color: var(--faint);
   }
   .album-year {
     flex: none;
@@ -294,7 +320,7 @@
     background: var(--primary);
     color: var(--on-primary);
     /* subtle scrim behind the play button on top of bright cover art */
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
     cursor: pointer;
     opacity: 0;
     transform: translateY(4px);

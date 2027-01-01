@@ -50,7 +50,7 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
   await menu.popup();
 }
 
-// an album, artist or playlist: `paths` are its songs in play order. `move` is the sidebar's reorder
+// an album, artist, genre or playlist: `paths` are its songs in play order. `move` is the sidebar's reorder
 export async function collectionMenu(pin: Pin, paths: string[], move?: { up?: () => void; down?: () => void }) {
   const none = !paths.length;
   const menu = await Menu.new({

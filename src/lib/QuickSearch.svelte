@@ -97,6 +97,7 @@
       c("added", "Go to Recently added", () => go("added"), undefined, "new albums"),
       c("albums", "Go to Albums", () => go("albums"), "⌘2"),
       c("artists", "Go to Artists", () => go("artists"), "⌘3"),
+      c("genres", "Go to Genres", () => go("genres")),
       c("favorites", "Go to Favorites", () => go("favorites"), undefined, "heart liked"),
       c("playlists", "Go to Playlists", () => go("playlists"), "⌘4"),
       c("now", "Go to Now Playing", () => showNowPlaying(true), "⌘5", "lyrics queue"),

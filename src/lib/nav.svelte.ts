@@ -1,7 +1,7 @@
 // where the app is, and the way back: the shell (sidebar, top bar, pages) reads `nav` and moves
 // through these functions only, so every step lands in the history
 import { tick } from "svelte";
-import { albumKey, artistOf, library } from "$lib/library.svelte";
+import { albumKey, artistOf, genreOf, library } from "$lib/library.svelte";
 import { FAVORITES, allPlaylists } from "$lib/playlists.svelte";
 import type { Source } from "$lib/source";
 import { push, setScroll, start, step, type Nav, type Place } from "$lib/nav";
@@ -13,6 +13,7 @@ export type NavView =
   | "favorites"
   | "albums"
   | "artists"
+  | "genres"
   | "tracks"
   | "recents"
   | "playlists"
@@ -82,7 +83,7 @@ function visit(view: NavView, sel: Place["sel"] = null, query = "") {
 }
 
 export const go = (view: NavView) => visit(view);
-export const drill = (kind: "artists" | "albums", v: string) => visit(kind, { kind, v });
+export const drill = (kind: "artists" | "albums" | "genres", v: string) => visit(kind, { kind, v });
 // Favorites has a page of its own, also before its playlist exists
 export const openPlaylist = (id: string) =>
   id === FAVORITES ? visit("favorites") : visit("playlists", { kind: "playlist", v: id });
@@ -99,8 +100,9 @@ export function showNowPlaying(on: boolean) {
 let names = $derived({
   albums: new Set(library.tracks.map(albumKey)),
   artists: new Set(library.tracks.map(artistOf)),
+  genres: new Set(library.tracks.map(genreOf)),
 });
-// a deleted playlist, or an album or artist that left the library, is skipped
+// a deleted playlist, or an album, artist or genre that left the library, is skipped
 const exists = ({ sel }: Place) =>
   !sel || (sel.kind === "playlist" ? allPlaylists().some((p) => p.id === sel.v) : names[sel.kind].has(sel.v));
 

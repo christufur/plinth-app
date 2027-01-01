@@ -100,6 +100,8 @@ if (saved) load(saved);
 // album artist groups compilations; untagged fields get an explicit "Unknown"
 
 export const artistOf = (t: Track) => t.album_artist ?? t.artist ?? "Unknown Artist";
+// "Rock" from Apple Music and "rock" from a file are one genre; no tag = in no genre
+export const genreOf = (t: Track) => t.genre?.trim().toLowerCase() || null;
 // same album name by different artists must stay separate; no album tag = not in any album (yt downloads)
 export const albumKey = (t: Track) => (t.album ? `${artistOf(t)}\0${t.album}` : null);
 

@@ -8,9 +8,11 @@
   let {
     byPath,
     onmenu,
+    mixedSources,
   }: {
     byPath: Map<string, Track>;
     onmenu?: (t: Track, index: number) => void;
+    mixedSources?: boolean;
   } = $props();
 
   let recents = $derived(recentTracks(history.plays, byPath));
@@ -28,7 +30,7 @@
 
 <div class="page-head">
   <div>
-    <h1 class="page-title">Recents</h1>
+    <h1 class="page-title">Recently played</h1>
     <p class="page-sub">
       <span class="num">{tracks.length}</span>
       {tracks.length === 1 ? "song" : "songs"}
@@ -43,7 +45,7 @@
   <p class="error" role="alert">Play history has a problem: {history.error}</p>
 {/if}
 
-<TrackTable {tracks} empty="No songs played yet." {onmenu} showPlayed listKey="recents" />
+<TrackTable {tracks} empty="No songs played yet." {onmenu} {mixedSources} showPlayed listKey="recents" />
 
 <style>
   .page-head {
@@ -52,11 +54,11 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 12px 16px;
-    margin-bottom: 18px;
+    margin-bottom: 20px;
   }
   .page-title {
-    font-size: var(--fs-title);
-    font-weight: 650;
+    font-size: clamp(24px, 3vw, 30px);
+    font-weight: 700;
     letter-spacing: -0.025em;
     line-height: 1.15;
     color: var(--text);

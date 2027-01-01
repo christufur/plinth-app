@@ -1,7 +1,7 @@
 // Order and visibility of the sidebar's Library rows. No runes, so `bun test` can import it.
 
 // the default order; a row added in a later version goes in here at its place
-export const LIBRARY_ROWS = ["added", "favorites", "albums", "artists", "tracks", "playlists"] as const;
+export const LIBRARY_ROWS = ["added", "favorites", "albums", "artists", "genres", "tracks", "playlists"] as const;
 export type RowId = (typeof LIBRARY_ROWS)[number];
 export type Rows = { order: RowId[]; hidden: RowId[] };
 
