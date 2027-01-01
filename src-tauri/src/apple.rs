@@ -481,9 +481,11 @@ pub fn is_older_gen(incoming: u64, current: u64) -> bool {
 }
 
 /// Whether `StartupTimeout` is allowed to send `stop` to Music.app: only if Music's current
-/// track is still our song or nothing is playing. Never stops a song the user started in Music.
+/// track is still our requested song, the previous song Plinth itself played, or nothing is
+/// playing. Never stops a song the owner started in Music.
 pub fn should_stop_music_on_timeout(
     expected_pid: &str,
+    previous_plinth_pid: Option<&str>,
     current_pid: Option<&str>,
     current_state: MusicPlayerState,
 ) -> bool {
@@ -493,7 +495,12 @@ pub fn should_stop_music_on_timeout(
     let Some(cur) = current_pid.and_then(normalize_persistent_id) else {
         return true;
     };
-    normalize_persistent_id(expected_pid).is_some_and(|exp| exp == cur)
+    if normalize_persistent_id(expected_pid).is_some_and(|exp| exp == cur) {
+        return true;
+    }
+    previous_plinth_pid
+        .and_then(normalize_persistent_id)
+        .is_some_and(|prev| prev == cur)
 }
 
 /// Tracks muted volume while waiting to apply a `start_at > 0` seek so the opening of a restored
@@ -595,6 +602,9 @@ impl StartSeekMute {
 pub struct AppleStateMachine {
     active_gen: Option<u64>,
     active: Option<ActiveTrack>,
+    /// Last persistent ID that Plinth itself played in Music; cleared if the owner takes over
+    /// Music with another track or Music quits.
+    last_plinth_pid: Option<String>,
     /// Remembered `(path, last_pos)` when Plinth lets go (user switched song in Music or Music
     /// quit), so an explicit Resume click in Plinth can restart it.
     detached: Option<(String, f64)>,
@@ -639,6 +649,11 @@ impl AppleStateMachine {
         self.active.as_ref().map(|t| t.persistent_id.as_str())
     }
 
+    /// Persistent ID of the previous song Plinth itself played in Music, if still owned by Plinth.
+    pub fn previous_plinth_pid(&self) -> Option<&str> {
+        self.last_plinth_pid.as_deref()
+    }
+
     /// Takes any detached track so an explicit Resume can re-play it from its saved position.
     pub fn take_detached(&mut self) -> Option<(String, f64)> {
         self.detached.take()
@@ -658,6 +673,9 @@ impl AppleStateMachine {
             } => {
                 if self.is_older_than_active(gen) {
                     return out;
+                }
+                if let Some(prev) = &self.active {
+                    self.last_plinth_pid = Some(prev.persistent_id.clone());
                 }
                 self.active_gen = Some(gen);
                 self.detached = None;
@@ -722,7 +740,9 @@ impl AppleStateMachine {
                     return out;
                 }
                 self.active_gen = Some(gen);
-                self.active = None;
+                if let Some(prev) = self.active.take() {
+                    self.last_plinth_pid = Some(prev.persistent_id);
+                }
                 self.detached = None;
             }
             SmInput::CmdPause { gen } => {
@@ -830,6 +850,7 @@ impl AppleStateMachine {
                 } else if norm_id.is_some() && t.confirmed {
                     // User switched to a different song inside Music.app: report paused and let go.
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = None;
                     self.detached = Some((t.path, t.last_pos));
                     if t.playing {
                         out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -851,6 +872,7 @@ impl AppleStateMachine {
                 }
                 if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = None;
                     self.detached = Some((t.path, t.last_pos));
                     if t.playing {
                         out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -872,6 +894,7 @@ impl AppleStateMachine {
                 }
                 if t.paused_by_plinth {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = Some(t.persistent_id);
                     self.detached = Some((t.path, t.last_pos));
                     return;
                 }
@@ -881,10 +904,12 @@ impl AppleStateMachine {
                 let near_end = t.duration > 0.0 && t.last_pos >= (t.duration - END_PROXIMITY_SECS).max(0.0);
                 if t.playing || recent_ext_pause || near_end {
                     let ended = self.active.take().unwrap();
+                    self.last_plinth_pid = Some(ended.persistent_id);
                     self.detached = None;
                     out.push(SmEvent::TrackEnded(ended.path));
                 } else {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = Some(t.persistent_id);
                     self.detached = Some((t.path, t.last_pos));
                 }
             }
@@ -927,9 +952,11 @@ impl AppleStateMachine {
             MusicPlayerState::Stopped => {
                 if t.paused_by_plinth {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = Some(t.persistent_id);
                     self.detached = Some((t.path, t.last_pos));
                 } else if t.playing {
                     let ended = self.active.take().unwrap();
+                    self.last_plinth_pid = Some(ended.persistent_id);
                     self.detached = None;
                     out.push(SmEvent::TrackEnded(ended.path));
                 }
@@ -937,6 +964,7 @@ impl AppleStateMachine {
             MusicPlayerState::Paused => {
                 if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = None;
                     self.detached = Some((t.path, t.last_pos));
                     if t.playing {
                         out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -950,6 +978,7 @@ impl AppleStateMachine {
             MusicPlayerState::Playing => {
                 if norm_id.is_some() && norm_id.as_deref() != Some(t.persistent_id.as_str()) {
                     let t = self.active.take().unwrap();
+                    self.last_plinth_pid = None;
                     self.detached = Some((t.path, t.last_pos));
                     if t.playing {
                         out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -970,6 +999,7 @@ impl AppleStateMachine {
     }
 
     fn handle_terminated(&mut self, out: &mut Vec<SmEvent>) {
+        self.last_plinth_pid = None;
         if let Some(t) = self.active.take() {
             self.detached = Some((t.path.clone(), t.last_pos));
             out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -2946,9 +2976,11 @@ mod macos {
                                 self.sb_app.clone(),
                                 self.sm.active_persistent_id().map(str::to_owned),
                             ) {
+                                let prev_pid = self.sm.previous_plinth_pid().map(str::to_owned);
                                 let (cur_pid, cur_state, _, _) = poll_music_state(&app);
                                 if should_stop_music_on_timeout(
                                     &expected_pid,
+                                    prev_pid.as_deref(),
                                     cur_pid.as_deref(),
                                     cur_state,
                                 ) {
@@ -3581,14 +3613,62 @@ mod tests {
     }
 
     #[test]
-    fn timeout_stop_guard_only_stops_our_song_or_empty_player() {
-        assert!(should_stop_music_on_timeout(ID_A, Some(ID_A), MusicPlayerState::Playing));
-        assert!(should_stop_music_on_timeout(ID_A, Some(&ID_A.to_lowercase()), MusicPlayerState::Paused));
-        assert!(should_stop_music_on_timeout(ID_A, None, MusicPlayerState::Playing));
-        assert!(should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Stopped));
-        // Never stop a different song the user started inside Music.app.
-        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Playing));
-        assert!(!should_stop_music_on_timeout(ID_A, Some(ID_C), MusicPlayerState::Paused));
+    fn timeout_stop_guard_stops_expected_or_previous_plinth_song_never_owner_song() {
+        assert!(should_stop_music_on_timeout(ID_A, None, Some(ID_A), MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(
+            ID_A,
+            None,
+            Some(&ID_A.to_lowercase()),
+            MusicPlayerState::Paused
+        ));
+        assert!(should_stop_music_on_timeout(ID_A, None, None, MusicPlayerState::Playing));
+        assert!(should_stop_music_on_timeout(ID_A, None, Some(ID_C), MusicPlayerState::Stopped));
+        // When Plinth played ID_A before requesting ID_B and ID_B times out while Music is still
+        // on ID_A, we must stop Music so ID_B cannot start later under a paused Plinth.
+        assert!(should_stop_music_on_timeout(
+            ID_B,
+            Some(ID_A),
+            Some(ID_A),
+            MusicPlayerState::Playing
+        ));
+        // Never stop a different song the owner started inside Music.app.
+        assert!(!should_stop_music_on_timeout(
+            ID_B,
+            Some(ID_A),
+            Some(ID_C),
+            MusicPlayerState::Playing
+        ));
+        assert!(!should_stop_music_on_timeout(
+            ID_B,
+            None,
+            Some(ID_C),
+            MusicPlayerState::Paused
+        ));
+
+        // State machine tracks Plinth's previous song across song changes, and clears it if the
+        // owner takes over Music directly.
+        let mut sm = AppleStateMachine::new();
+        start_confirmed(&mut sm, 1, ID_A, 180.0);
+        sm.handle(SmInput::CmdPlay {
+            gen: 2,
+            path: format!("apple:{ID_B}"),
+            persistent_id: ID_B.into(),
+            start_at: 0.0,
+            duration: 150.0,
+            now_ms: 2000,
+        });
+        assert_eq!(sm.previous_plinth_pid(), Some(ID_A));
+
+        // Owner switches to ID_C in Music -> previous_plinth_pid cleared.
+        let mut sm2 = AppleStateMachine::new();
+        start_confirmed(&mut sm2, 1, ID_A, 180.0);
+        sm2.handle(SmInput::Notification(PlayerInfoNotification {
+            state: MusicPlayerState::Playing,
+            persistent_id: Some(ID_C.into()),
+            total_time_secs: Some(200.0),
+            now_ms: 3000,
+        }));
+        assert_eq!(sm2.previous_plinth_pid(), None);
     }
 
     #[test]
