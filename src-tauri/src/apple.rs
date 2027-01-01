@@ -680,6 +680,9 @@ pub struct AppleStateMachine {
     /// Remembered `(path, last_pos)` when Plinth lets go (user switched song in Music or Music
     /// quit), so an explicit Resume click in Plinth can restart it.
     detached: Option<(String, f64)>,
+    /// The last poll did not find Music running. The system's list of apps can be stale for a
+    /// moment, so only a second such poll in a row means that Music quit.
+    missed: bool,
 }
 
 impl AppleStateMachine {
@@ -865,9 +868,12 @@ impl AppleStateMachine {
                     return out;
                 }
                 if !music_running {
-                    self.handle_terminated(&mut out);
+                    if std::mem::replace(&mut self.missed, true) {
+                        self.handle_terminated(&mut out);
+                    }
                     return out;
                 }
+                self.missed = false;
                 let norm_id = persistent_id
                     .as_deref()
                     .and_then(normalize_persistent_id);
@@ -1072,6 +1078,7 @@ impl AppleStateMachine {
 
     fn handle_terminated(&mut self, out: &mut Vec<SmEvent>) {
         self.last_plinth_pid = None;
+        self.missed = false;
         if let Some(t) = self.active.take() {
             self.detached = Some((t.path.clone(), t.last_pos));
             out.push(SmEvent::StateChanged(PlaybackState::Paused));
@@ -2649,6 +2656,10 @@ mod macos {
                     self.apply_pending_start_seek();
                 }
                 WorkerMsg::Terminated => {
+                    // another Music process can end while this one plays on; the poll sees a real quit
+                    if is_music_running() {
+                        return;
+                    }
                     self.sb_app = None;
                     self.launched_at = None;
                     self.hid_on_launch = false;
@@ -3913,16 +3924,25 @@ mod tests {
         let mut sm = AppleStateMachine::new();
         start_confirmed(&mut sm, 1, ID_A, 180.0);
 
-        // Music closed mid-song detected via poll (`music_running: false`).
-        let ev = sm.handle(SmInput::PositionPoll {
-            gen: 1,
-            persistent_id: None,
-            state: MusicPlayerState::Stopped,
-            pos: 0.0,
-            duration: 0.0,
-            music_running: false,
-            now_ms: 5000,
-        });
+        let poll = |sm: &mut AppleStateMachine, music_running: bool, now_ms: u64| {
+            sm.handle(SmInput::PositionPoll {
+                gen: 1,
+                persistent_id: music_running.then(|| ID_A.to_string()),
+                state: if music_running { MusicPlayerState::Playing } else { MusicPlayerState::Stopped },
+                pos: 4.0,
+                duration: 180.0,
+                music_running,
+                now_ms,
+            })
+        };
+        // One poll that misses Music is not a quit, also not when it happens again later.
+        assert!(poll(&mut sm, false, 4250).is_empty());
+        poll(&mut sm, true, 4500);
+        assert!(poll(&mut sm, false, 4750).is_empty());
+        assert!(sm.should_poll());
+
+        // Music closed mid-song: two polls in a row (`music_running: false`).
+        let ev = poll(&mut sm, false, 5000);
         assert_eq!(ev.len(), 2);
         assert_eq!(ev[0], SmEvent::StateChanged(PlaybackState::Paused));
         assert!(matches!(
