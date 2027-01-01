@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { COVER_LOADS, CoverCache, coverKey, coverSize } from "./covers";
+import { COVER_LOADS, CoverCache, coverKey, coverSize, coverWarmer } from "./covers";
 
 describe("CoverCache", () => {
   test("the cap counts characters: one large cover takes the room of many small ones", () => {
@@ -122,4 +122,23 @@ describe("CoverCache", () => {
     expect(cache.peek("a")).toBe("data:a-fetched");
     expect(cache.peek("c")).toBe("data:c");
   });
+});
+
+test("warming goes one at a time, waits for covers on screen, and asks for each only once", async () => {
+  const cache = new CoverCache(100);
+  const asked: string[] = [];
+  const warm = coverWarmer(async (p) => void asked.push(p), cache, 1);
+  let shown = (_: string | null) => {};
+  const onScreen = cache.load("seen", () => new Promise((r) => (shown = r)));
+  const run = warm(["a", "b", "c"]);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(asked).toEqual([]);
+  // the library changed in the meantime: the first list is dropped, except for the one in hand
+  void warm(["b", "d"]);
+  shown(null);
+  await onScreen;
+  await run;
+  expect(asked).toEqual(["a", "b", "d"]);
+  await warm(["a", "b", "d", "e"]);
+  expect(asked).toEqual(["a", "b", "d", "e"]);
 });

@@ -1,4 +1,4 @@
-import { coverCache, coverKey, type CoverSize } from "$lib/covers";
+import { coverCache, coverKey, coverWarmer, type CoverSize } from "$lib/covers";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { message, open } from "@tauri-apps/plugin-dialog";
@@ -124,14 +124,16 @@ export const lookupNames = (t: Track | undefined) => {
 };
 // cover art for a track, from the bounded cache when it is there, so skipping back or reopening an
 // album doesn't re-read the file. `size` asks for a small copy; 0 is the whole picture
+const askCover = (path: string, size: CoverSize) =>
+  invoke<string | null>("cover_art", {
+    path,
+    ...lookupNames(library.tracks.find((t) => t.path === path)),
+    px: size || null,
+  });
 export const coverOf = (path: string, size: CoverSize = 0) =>
-  coverCache.load(coverKey(path, size), () =>
-    invoke<string | null>("cover_art", {
-      path,
-      ...lookupNames(library.tracks.find((t) => t.path === path)),
-      px: size || null,
-    }),
-  );
+  coverCache.load(coverKey(path, size), () => askCover(path, size));
+// the Rust side makes the row size from this one, so one request does for both
+export const warmCovers = coverWarmer((path) => askCover(path, 512));
 
 // art that only the online look-up has, by path: reactive, so a view already showing the placeholder
 // repaints the moment it lands

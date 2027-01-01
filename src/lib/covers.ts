@@ -35,6 +35,10 @@ export class CoverCache {
     return this.entries.size;
   }
 
+  get busy(): boolean {
+    return this.inflight.size > 0;
+  }
+
   has(path: string): boolean {
     return this.entries.has(path);
   }
@@ -119,3 +123,27 @@ export class CoverCache {
 }
 
 export const coverCache = new CoverCache(COVER_CACHE_LIMIT);
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * Makes the small copies on disk before a page needs them: one at a time, and never while a cover that
+ * is on screen loads. `fetch` asks for one cover. A new list replaces what was still to do.
+ */
+export function coverWarmer(fetch: (path: string) => Promise<unknown>, cache = coverCache, pause = 20) {
+  const asked = new Set<string>();
+  let todo: string[] = [];
+  let running = false;
+  return async (paths: string[]) => {
+    todo = paths.filter((p) => !asked.has(p));
+    if (running) return;
+    running = true;
+    for (let path = todo.shift(); path !== undefined; path = todo.shift()) {
+      while (cache.busy) await wait(pause);
+      asked.add(path);
+      await fetch(path).catch(() => {});
+      await wait(pause);
+    }
+    running = false;
+  };
+}
