@@ -1160,10 +1160,14 @@ fn load_playlists(app: AppHandle) -> Result<Vec<Playlist>, String> {
     read_playlists(&playlists_file(&app)?)
 }
 
-/// **Command.** Saves the user's playlists, replacing all of them. See [`write_playlists`].
+/// **Command.** Saves the user's playlists, replacing all of them. Refuses read-only Apple Music
+/// playlists (`apple-pl:...`) so `playlists.json` can never contain them. See [`write_playlists`].
 #[tauri::command]
 fn save_playlists(app: AppHandle, playlists: Vec<Playlist>) -> Result<(), String> {
-   write_playlists(&playlists_file(&app)?, &playlists)
+    if playlists.iter().any(|p| apple::is_apple_playlist_id(&p.id)) {
+        return Err("Apple Music playlists are read-only and cannot be saved to playlists.json.".into());
+    }
+    write_playlists(&playlists_file(&app)?, &playlists)
 }
 
 /// One play of a track, a line in `plays.jsonl`. The list is the source for play counts, recently
@@ -1263,6 +1267,30 @@ async fn apple_favorites(folder: Option<String>, a: State<'_, Audio>) -> Result<
         .map(PathBuf::from)
         .or_else(|| a.router.lock().unwrap().local_folder.clone());
     a.apple.favorites(local_folder).await
+}
+
+/// **Command.** Returns user and smart playlists from Apple Music (`apple-pl:<persistent ID>`),
+/// preserving playlist order and duplicates and mapping local-folder files to their local paths.
+#[tauri::command]
+async fn apple_playlists(
+    folder: Option<String>,
+    a: State<'_, Audio>,
+) -> Result<Vec<apple::ApplePlaylist>, String> {
+    let local_folder = folder
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| a.router.lock().unwrap().local_folder.clone());
+    a.apple.playlists(local_folder).await
+}
+
+/// **Command.** Sets `favorited` on one Apple Music track in Music.app.
+#[tauri::command]
+async fn apple_set_favorite(
+    path: String,
+    on: bool,
+    a: State<'_, Audio>,
+) -> Result<(), String> {
+    a.apple.set_favorite(path, on).await
 }
 
 /// **Command.** Plays a local file or `"apple:"` track now, from `start_at` seconds in (from the
@@ -1649,6 +1677,8 @@ pub fn run() {
             apple_status,
             apple_library,
             apple_favorites,
+            apple_playlists,
+            apple_set_favorite,
             cover_art,
             fetch_lyrics,
             cached_lyrics,
