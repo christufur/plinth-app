@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 // @ts-expect-error no @types/node installed; bun provides node:fs at test time
 import { readFileSync } from "node:fs";
 import {
+  M3U_MAX_BYTES,
   matchTracks,
   mergeImportedPlaylists,
   norm,
@@ -802,5 +803,54 @@ describe("performance", () => {
     expect(pls[0].tracks[0].title).toBe("Song Number 1 & More");
     expect(ms).toBeLessThan(2000);
     console.log(`[perf] parseExport ${mb.toFixed(1)} MB Library.xml (${trackCount} tracks): ${ms.toFixed(1)} ms`);
+  });
+});
+
+describe("M3U files", () => {
+  const track = (path: string, title: string, artist: string | null = null) =>
+    ({ path, title, artist, album_artist: null, album: null, track_no: null, disc: null, year: null, isrc: null, genre: null, secs: 0, added: 0 });
+  const paths = (m3u: string, lib: ReturnType<typeof track>[], name = "x.m3u8") =>
+    matchTracks(parseExport(name, new TextEncoder().encode(m3u))[0].tracks, lib).map((r) => r.path);
+
+  test("what Plinth writes reads back (the Rust writer's test pins the same file)", () => {
+    const lib = [
+      track("/music/A/1.flac", "One", "Ann"),
+      track("/music/Playlists/#2.mp3", "Two"),
+      track("/music/Playlists/sub/3.mp3", "Drei é", "Bo"),
+    ];
+    const [pl] = parseExport("export.m3u8", readFixture("export.m3u8"));
+    expect(pl.tracks.map((t) => t.secs)).toEqual([201, null, 65]);
+    expect(matchTracks(pl.tracks, lib).map((r) => r.path)).toEqual(lib.map((t) => t.path));
+  });
+
+  test("Latin-1, CRLF, a BOM, backslashes and file URLs", () => {
+    const lib = [track("/m/Björk/Jóga.mp3", "Jóga", "Björk"), track("/m/x y/2.mp3", "Two")];
+    const latin1 = Uint8Array.from("#EXTM3U\r\n#EXTINF:5,Bj\xf6rk - J\xf3ga\r\n..\\Bj\xf6rk\\J\xf3ga.mp3\r\n", (c) => c.charCodeAt(0));
+    expect(matchTracks(parseExport("a.m3u", latin1)[0].tracks, lib)[0].path).toBe(lib[0].path);
+    expect(paths("\uFEFFfile:///m/x%20y/2.mp3\n", lib)).toEqual([lib[1].path]);
+  });
+
+  test("bare relative names find the folder the entries agree on", () => {
+    const lib = ["a", "b"].flatMap((d) => [1, 2, 3].map((n) => track(`/m/${d}/0${n}.mp3`, `${d}${n}`)));
+    // 04 is only in a, which says nothing about where the file is; 01 and 02 are in both
+    lib.push(track("/m/b/04.mp3", "b4"));
+    expect(paths("01.mp3\n02.mp3\n04.mp3\n", lib)).toEqual(["/m/b/01.mp3", "/m/b/02.mp3", "/m/b/04.mp3"]);
+    // one bare name that two folders hold is not guessed
+    expect(paths("01.mp3\n", lib)).toEqual([null]);
+  });
+
+  test("streams are counted and left out", () => {
+    const [pl] = parseExport("r.m3u", new TextEncoder().encode("#EXTINF:-1,Radio\nhttp://x/live\nHTTPS://y/a.mp3\nrtsp://z\nC:\\m\\a.mp3\n"));
+    expect(pl.streams).toBe(3);
+    expect(pl.tracks.map((t) => t.location)).toEqual(["C:\\m\\a.mp3"]);
+  });
+
+  test("bad input: too big, too many lines, endless lines, binary, paths outside the library", () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    expect(() => parseExport("a.m3u", new Uint8Array(M3U_MAX_BYTES + 1))).toThrow(/too large/);
+    expect(() => parseExport("a.m3u", enc("a.mp3\n".repeat(100_001)))).toThrow(/lines/);
+    expect(parseExport("a.m3u", enc(`${"a".repeat(5000)}.mp3\nb\0.mp3\n`))[0].tracks).toEqual([]);
+    // a match is always a library path, never the one the file names
+    expect(paths("/etc/passwd\n../../secret.mp3\n", [track("/m/a.mp3", "A")])).toEqual([null, null]);
   });
 });

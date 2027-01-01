@@ -1,0 +1,7 @@
+#EXTM3U
+#EXTINF:201,Ann - One
+../A/1.flac
+#EXTINF:-1,Two
+./#2.mp3
+#EXTINF:65,Bo - Drei é
+sub/3.mp3

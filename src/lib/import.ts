@@ -15,6 +15,8 @@ export type ImportedPlaylist = {
   name: string;
   liked: boolean;
   tracks: ImportedTrack[];
+  // web streams an M3U named, which are not songs and were left out
+  streams?: number;
 };
 
 export type MatchResult = {
@@ -1144,15 +1146,25 @@ function parseExportifyTranslated(rows: string[][], cols: Map<string, number>, f
 
 // --- M3U / M3U8 ---
 
+// a playlist file is untrusted; these are far above any real one
+export const M3U_MAX_BYTES = 10 * 1024 * 1024;
+const M3U_MAX_LINES = 100_000;
+const M3U_MAX_LINE = 4096;
+// "http://", "rtsp://", "mms://": anything with a scheme except file://. One letter is a Windows drive
+const STREAM = /^(?!file:)[a-z][a-z0-9+.-]+:\/\//i;
+
 function parseM3u(text: string, fileName: string): ImportedPlaylist[] {
-  const lines = text.split(/\r\n|\n|\r/);
+  const lines = text.split(/\r\n|\n|\r/, M3U_MAX_LINES + 1);
+  if (lines.length > M3U_MAX_LINES) throw new Error(`This playlist has more than ${M3U_MAX_LINES} lines. Split it and try again.`);
+  let streams = 0;
   let name: string | null = null;
   let pending: { title: string; artists: string[]; secs: number | null } | null = null;
   const tracks: ImportedTrack[] = [];
 
   for (const raw of lines) {
     const line = raw.trim();
-    if (!line) continue;
+    // no path or tag is this long; a control byte means it is not a text playlist
+    if (!line || line.length > M3U_MAX_LINE || line.includes("\0")) continue;
     if (line.startsWith("#")) {
       if (line.toUpperCase().startsWith("#PLAYLIST:")) {
         const val = line.slice(10).trim();
@@ -1182,6 +1194,11 @@ function parseM3u(text: string, fileName: string): ImportedPlaylist[] {
     }
 
     const location = line;
+    if (STREAM.test(location)) {
+      streams++;
+      pending = null;
+      continue;
+    }
     const title = pending?.title || titleFromLocation(location);
     tracks.push({
       title,
@@ -1195,7 +1212,7 @@ function parseM3u(text: string, fileName: string): ImportedPlaylist[] {
     pending = null;
   }
 
-  return [{ name: name || fileStem(fileName), liked: false, tracks }];
+  return [{ name: name || fileStem(fileName), liked: false, tracks, streams }];
 }
 
 const AUDIO_EXT = /\.(?:mp3|flac|m4a|m4p|aac|ogg|opus|wav|aiff?|alac|wma|wv)$/i;
@@ -1233,6 +1250,8 @@ function firstLine(text: string, start: number): string {
 
 /** Detect the export format from file content and return its playlists. */
 export function parseExport(name: string, bytes: Uint8Array): ImportedPlaylist[] {
+  const m3u = /\.m3u8?$/i.test(name);
+  if (m3u && bytes.length > M3U_MAX_BYTES) throw new Error("This playlist file is too large to be a playlist (over 10 MB).");
   const text = decodeText(bytes);
   const start = firstNonSpace(text);
   if (start >= text.length) {
@@ -1246,6 +1265,9 @@ export function parseExport(name: string, bytes: Uint8Array): ImportedPlaylist[]
       "This file looks like a web page (HTML), not a playlist export. Make sure you saved the exported playlist file rather than a web page.",
     );
   }
+
+  // by its name: an old .m3u can be a bare list of paths with no header
+  if (m3u) return parseM3u(text, name);
 
   // XML formats: Apple Music plist or XSPF
   if (probe[0] === "<") {
@@ -1547,6 +1569,39 @@ function normPath(raw: string): string {
 
 // --- Library matching ---
 
+const isRelative = (np: string) => !/^(\/|[a-z]:|[a-z][a-z0-9+.-]+:)/.test(np);
+const dropDots = (np: string) => np.replace(/^(\.\.?\/)+/, "");
+
+// A web view is not told which folder a playlist file is in, so relative entries say it themselves: the
+// folders under which two or more of them are library files, the most agreed one first.
+// Only library paths are compared; nothing on disk is opened
+function playlistFolders(wanted: ImportedTrack[], paths: Iterable<string>): string[] {
+  // shortcut: the first 500 relative entries decide; a playlist spread over more folders than that does not exist
+  const rels: string[] = [];
+  for (const w of wanted) {
+    if (rels.length >= 500) break;
+    const np = w.location ? normPath(w.location) : "";
+    if (np && isRelative(np)) rels.push(dropDots(np));
+  }
+  if (rels.length < 2) return [];
+  const fileOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+  const byName = new Map<string, string[]>(rels.map((r) => [fileOf(r), []]));
+  for (const p of paths) byName.get(fileOf(p))?.push(p);
+  const votes = new Map<string, number>();
+  for (const rel of rels) {
+    for (const p of byName.get(fileOf(rel))!) {
+      if (!p.endsWith(`/${rel}`)) continue;
+      const folder = p.slice(0, p.length - rel.length);
+      votes.set(folder, (votes.get(folder) ?? 0) + 1);
+    }
+  }
+  return [...votes]
+    .filter(([, n]) => n >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([folder]) => folder);
+}
+
 type IndexedTrack = {
   track: Track;
   index: number;
@@ -1719,6 +1774,7 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
   }
 
   const results: MatchResult[] = new Array(wanted.length);
+  const folders = byExactPath ? playlistFolders(wanted, byExactPath.keys()) : [];
 
   for (let i = 0; i < wanted.length; i++) {
     const w = wanted[i];
@@ -1726,12 +1782,16 @@ export function matchTracks(wanted: ImportedTrack[], library: Track[]): MatchRes
     // 1. Exact path, else unique path tail
     if (w.location && byExactPath && byPathTail) {
       const np = normPath(w.location);
-      const exact = byExactPath.get(np);
+      let exact = byExactPath.get(np);
+      if (!exact && isRelative(np)) {
+        const rel = dropDots(np);
+        for (const folder of folders) if ((exact = byExactPath.get(folder + rel))) break;
+      }
       if (exact) {
         results[i] = { wanted: w, path: exact };
         continue;
       }
-      const segs = np.split("/").filter(Boolean);
+      const segs = dropDots(np).split("/").filter(Boolean);
       const maxDepth = Math.min(segs.length, 4);
       let tailMatch: string | null = null;
       // Check longest tail first so a shared filename still resolves via its album folder
