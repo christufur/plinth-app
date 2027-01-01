@@ -71,7 +71,7 @@ export function scrimStrength(samples: Rgb[], inks: Rgb[], scrim: Rgb): number {
   return hi;
 }
 
-/** Same strength as the CSS filter on the field, so the scrim is measured on what is really shown. */
+/** How much the cover's colours are pushed apart before they are toned. */
 export const SATURATE = 1.4;
 
 /** The CSS `saturate()` filter for one colour. */
@@ -86,6 +86,117 @@ export function tintForTheme(samples: Rgb[], light: boolean): Rgb[] {
   if (!light) return samples;
   const white: Rgb = [255, 255, 255];
   return samples.map((s) => mix(s, white, 0.55));
+}
+
+/** Box blur of RGBA pixels, in place. Three passes look like a Gaussian; Safari's canvas has no blur of its own. */
+export function blur(px: Uint8ClampedArray, size: number, radius: number, passes = 3) {
+  const line = new Float32Array(size * 3);
+  for (let pass = 0; pass < passes * 2; pass++) {
+    const across = pass % 2 === 0;
+    const step = across ? 4 : size * 4;
+    for (let row = 0; row < size; row++) {
+      const start = across ? row * size * 4 : row * 4;
+      for (let i = 0; i < size; i++) for (let c = 0; c < 3; c++) line[i * 3 + c] = px[start + i * step + c];
+      for (let c = 0; c < 3; c++) {
+        const at = (i: number) => line[Math.min(size - 1, Math.max(0, i)) * 3 + c];
+        let sum = 0;
+        for (let i = -radius; i <= radius; i++) sum += at(i);
+        for (let i = 0; i < size; i++) {
+          px[start + i * step + c] = sum / (2 * radius + 1);
+          sum += at(i + radius + 1) - at(i - radius);
+        }
+      }
+    }
+  }
+}
+
+const apart = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+/** Turns the hue of a colour by `deg`; greys stay as they are. */
+function turnHue([r, g, b]: Rgb, deg: number): Rgb {
+  const a = (deg * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const k = (1 - cos) / 3;
+  const s = Math.sin(a) * Math.sqrt(1 / 3);
+  const clamp = (c: number) => Math.min(255, Math.max(0, c));
+  return [
+    clamp(r * (cos + k) + g * (k - s) + b * (k + s)),
+    clamp(r * (k + s) + g * (cos + k) + b * (k - s)),
+    clamp(r * (k - s) + g * (k + s) + b * (cos + k)),
+  ];
+}
+
+/** Three colours of the cover, the leading one first. A cover with fewer gets neighbours of what it has. */
+export function coverColours(samples: Rgb[]): [Rgb, Rgb, Rgb] {
+  const buckets = new Map<number, { sum: Rgb; n: number }>();
+  for (const c of samples) {
+    const key = (c[0] >> 6) * 16 + (c[1] >> 6) * 4 + (c[2] >> 6);
+    const b = buckets.get(key) ?? { sum: [0, 0, 0] as Rgb, n: 0 };
+    for (let i = 0; i < 3; i++) b.sum[i] += c[i];
+    b.n++;
+    buckets.set(key, b);
+  }
+  // colourful pixels count for more, so a red mark on a white sleeve is not lost
+  const ranked = [...buckets.values()]
+    .map(({ sum, n }) => {
+      const c = sum.map((v) => v / n) as Rgb;
+      return { c, score: n * (0.25 + (Math.max(...c) - Math.min(...c)) / 255) };
+    })
+    .sort((a, b) => b.score - a.score);
+  const picked: Rgb[] = [];
+  for (const { c, score } of ranked) {
+    if (picked.length < 3 && score > samples.length * 0.01 && picked.every((p) => apart(p, c) > 70)) picked.push(c);
+  }
+  const first = picked[0] ?? ranked[0]?.c ?? [128, 128, 128];
+  const second = picked[1] ?? turnHue(first, 38);
+  const third = picked[2] ?? turnHue(picked[1] ?? first, -38);
+  return [first, second, third];
+}
+
+/**
+ * A cover colour as the field may show it: never so faint that it vanishes into the ground, never so
+ * strong that an ink on it drops under 4.5:1.
+ */
+export function tone(colour: Rgb, inks: Rgb[], ground: Rgb): Rgb {
+  const dark = luminance(ground) < 0.18;
+  let c = colour;
+  // black on a dark ground, white on a light one: move it far enough to be seen
+  const edge = dark ? 0.03 : 0.74;
+  const l = luminance(c);
+  if (dark ? l < edge : l > edge) {
+    const toward: Rgb = dark ? [150, 150, 158] : [120, 120, 128];
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 10; i++) {
+      const mid = (lo + hi) / 2;
+      const m = luminance(mix(c, toward, mid));
+      if (dark ? m < edge : m > edge) lo = mid;
+      else hi = mid;
+    }
+    c = mix(c, toward, hi);
+  }
+  return mix(c, ground, scrimStrength([c], inks, ground));
+}
+
+/**
+ * One soft area as RGBA pixels: a lopsided cloud, so that turning it is seen, clear at the rim. `seed`
+ * changes its outline.
+ */
+export function cloud(colour: Rgb, size: number, seed: number): Uint8ClampedArray<ArrayBuffer> {
+  const px = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = ((x + 0.5) / size) * 2 - 1;
+      const v = (((y + 0.5) / size) * 2 - 1) * 1.55;
+      const angle = Math.atan2(v, u);
+      const rim = 0.82 + 0.11 * Math.sin(2 * angle + seed) + 0.07 * Math.sin(3 * angle - seed * 2);
+      const t = Math.max(0, 1 - Math.hypot(u, v) / rim);
+      const i = (y * size + x) * 4;
+      px.set(colour, i);
+      px[i + 3] = 255 * t * t * (3 - 2 * t);
+    }
+  }
+  return px;
 }
 
 export const AMBIENT_KEY = "ambient";

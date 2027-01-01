@@ -2,17 +2,22 @@
   import { arrive, linger } from "$lib/motion";
   import { player } from "$lib/player.svelte";
   import { theme } from "$lib/theme.svelte";
-  import { parseCssColor, SATURATE, saturate, scrimStrength, tintForTheme, type Rgb } from "$lib/ambient";
+  import { blur, cloud, coverColours, mix, parseCssColor, SATURATE, saturate, scrimStrength, tone, type Rgb } from "$lib/ambient";
 
-  let { src, enabled }: { src: string | null; enabled: boolean } = $props();
+  // `bass` (0..1) swells the areas a little; the caller smooths it
+  let { src, enabled, bass = 0 }: { src: string | null; enabled: boolean; bass?: number } = $props();
+
+  // the picture is this small and soft, so scaling it up costs nothing and needs no CSS blur
+  const SIZE = 64;
+
+  type Art = { url: string; base: string; areas: string[]; scrim: number };
 
   let shown = $derived(enabled ? src : null);
-  let scrim = $state(0.72);
+  let art: Art | null = $state.raw(null);
   let root: HTMLElement | null = $state(null);
 
-  const light = $derived(theme.resolved === "light");
   let visible = $state(typeof document === "undefined" || document.visibilityState === "visible");
-  const moving = $derived(enabled && !!src && player.state === "playing" && visible);
+  const moving = $derived(player.state === "playing" && visible);
 
   $effect(() => {
     const onVis = () => {
@@ -31,73 +36,96 @@
     return c;
   }
 
-  function readInk(el: HTMLElement): { inks: Rgb[]; ground: Rgb } | null {
-    const ground = resolveToken(el, "--ground") ?? (light ? [255, 255, 255] : [18, 18, 18]);
+  function readInk(el: HTMLElement): { inks: Rgb[]; ground: Rgb } {
+    const ground = resolveToken(el, "--ground") ?? (theme.resolved === "light" ? [255, 255, 255] : [18, 18, 18]);
     const inks: Rgb[] = [];
     for (const n of ["--text", "--muted", "--faint"] as const) {
       const c = resolveToken(el, n);
       if (c) inks.push(c);
     }
-    return inks.length ? { inks, ground: ground as Rgb } : null;
+    return { inks, ground: ground as Rgb };
   }
 
-  function sample(url: string, el: HTMLElement) {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 8;
-        canvas.height = 8;
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) {
-          scrim = 1;
-          return;
-        }
-        ctx.drawImage(img, 0, 0, 8, 8);
-        const data = ctx.getImageData(0, 0, 8, 8).data;
-        const samples: Rgb[] = [];
-        for (let i = 0; i < data.length; i += 4) samples.push(saturate([data[i], data[i + 1], data[i + 2]]));
-        const ink = readInk(el);
-        if (!ink) {
-          scrim = 1;
-          return;
-        }
-        scrim = scrimStrength(tintForTheme(samples, light), ink.inks, ink.ground);
-      } catch {
-        // tainted canvas or missing pixels: cover the field fully so text stays readable
-        scrim = 1;
-      }
+  function dataUrl(px: Uint8ClampedArray<ArrayBuffer>) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = SIZE;
+    canvas.getContext("2d")!.putImageData(new ImageData(px, SIZE, SIZE), 0, 0);
+    return canvas.toDataURL();
+  }
+
+  // the whole field, drawn once per song
+  function paint(img: HTMLImageElement, inks: Rgb[], ground: Rgb): Art {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = SIZE;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(img, 0, 0, SIZE, SIZE);
+    const px = ctx.getImageData(0, 0, SIZE, SIZE).data;
+    const samples: Rgb[] = [];
+    for (let i = 0; i < px.length; i += 16) samples.push(saturate([px[i], px[i + 1], px[i + 2]]));
+    // the areas stand out from a base that sits nearer to the ground
+    const colours = coverColours(samples).map((c, i) => mix(tone(c, inks, ground), ground, i * 0.12));
+    blur(px, SIZE, 7);
+    const shades: Rgb[] = [];
+    for (let i = 0; i < px.length; i += 4) {
+      const c = mix(tone(saturate([px[i], px[i + 1], px[i + 2]]), inks, ground), ground, 0.5);
+      px.set(c, i);
+      px[i + 3] = 255;
+      if (i % 64 === 0) shades.push(c);
+    }
+    // where two areas cross, their mix can be darker than both
+    const crossed = colours.map((c, i) => mix(c, colours[(i + 1) % 3], 0.5));
+    return {
+      url: img.src,
+      base: dataUrl(px),
+      areas: colours.map((c, i) => dataUrl(cloud(c, SIZE, i * 2.1 + 0.4))),
+      scrim: scrimStrength([...colours, ...crossed, ...shades], inks, ground),
     };
-    img.onerror = () => {
-      scrim = 1;
-    };
-    img.src = url;
   }
 
   $effect(() => {
+    const url = shown;
     const el = root;
     const _mode = theme.resolved;
-    if (shown && el) sample(shown, el);
+    if (!url) art = null;
+    if (!url || !el) return;
+    let stale = false;
+    const img = new Image();
+    // nothing readable to draw from (tainted or broken picture): plain ground
+    const none = () => ({ url, base: "", areas: [], scrim: 1 });
+    img.onload = () => {
+      if (stale) return;
+      const { inks, ground } = readInk(el);
+      try {
+        art = inks.length ? paint(img, inks, ground) : none();
+      } catch {
+        art = none();
+      }
+    };
+    img.onerror = () => {
+      if (!stale) art = none();
+    };
+    img.src = url;
+    return () => {
+      stale = true;
+    };
   });
 </script>
 
 {#if shown}
-  <div
-    class="ambient"
-    class:light
-    class:moving
-    bind:this={root}
-    aria-hidden="true"
-    style:--scrim={String(scrim)}
-    style:--saturate={SATURATE}
-  >
-    {#each [shown] as url (url)}
+  <div class="ambient" class:moving bind:this={root} aria-hidden="true" style:--bass={bass}>
+    {#each art ? [art] : [] as a (a.url + a.base.length + a.scrim)}
       <div class="set" in:arrive={{ duration: 600 }} out:linger={{ duration: 600 }}>
-        <img class="layer in" src={url} alt="" />
-        <img class="layer turn" src={url} alt="" />
+        {#if a.base}
+          <img class="base" src={a.base} alt="" />
+          <div class="areas">
+            {#each a.areas as area, i}
+              <div class="path p{i}"><img class="area" src={area} alt="" /></div>
+            {/each}
+          </div>
+        {/if}
+        <div class="scrim" style:opacity={a.scrim}></div>
       </div>
     {/each}
-    <div class="scrim"></div>
   </div>
 {/if}
 
@@ -110,69 +138,115 @@
     z-index: 0;
   }
   /* opaque, so new colours over old ones are a straight blend */
-  .set {
-    position: absolute;
-    inset: 0;
-    background: var(--ground);
-  }
-  .layer {
-    position: absolute;
-    inset: -12%;
-    width: 124%;
-    height: 124%;
-    object-fit: cover;
-    filter: blur(var(--ambient-blur)) saturate(var(--saturate));
-    /* keeps the blurred picture as one GPU layer, so moving it does not blur it again */
-    will-change: transform;
-    transform: scale(1.08);
-    opacity: 1;
-  }
-  /* the same cover turned around and half clear: two slow layers never line up the same way twice */
-  .layer.turn {
-    transform: rotate(180deg) scale(1.5);
-    opacity: 0.5;
-  }
-  .light .layer {
-    opacity: 0.45;
-  }
-  .light .layer.turn {
-    opacity: 0.25;
-  }
-  .moving .layer.turn {
-    animation: turn 46s ease-in-out infinite alternate;
-  }
-  @keyframes turn {
-    from {
-      transform: rotate(180deg) scale(1.5) translate3d(-8%, 5%, 0);
-    }
-    to {
-      transform: rotate(215deg) scale(1.7) translate3d(8%, -6%, 0);
-    }
-  }
-  .moving .layer.in {
-    animation: drift 28s ease-in-out infinite alternate;
-  }
-  @keyframes drift {
-    from {
-      transform: scale(1.15) translate3d(-5%, -3%, 0);
-    }
-    to {
-      transform: scale(1.35) translate3d(5%, 4%, 0);
-    }
-  }
+  .set,
+  .areas,
   .scrim {
     position: absolute;
     inset: 0;
+  }
+  .set,
+  .scrim {
     background: var(--ground);
-    opacity: var(--scrim, 0.72);
-    transition: opacity 600ms ease;
+  }
+  .base {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .areas {
+    transform: scale(calc(1 + clamp(0, var(--bass), 1) * 0.04));
+  }
+  /* each area drifts on its path and turns inside it, on times that do not line up */
+  .path {
+    position: absolute;
+    aspect-ratio: 1;
+    will-change: transform;
+  }
+  .area {
+    display: block;
+    width: 100%;
+    height: 100%;
+    /* full strength only on the beat; the colours were toned to be readable at 1 */
+    opacity: calc(0.86 + clamp(0, var(--bass), 1) * 0.14);
+    will-change: transform;
+  }
+  .p0 {
+    width: 95%;
+    left: -30%;
+    top: -55%;
+    animation: path0 19s ease-in-out -6s infinite alternate;
+  }
+  .p1 {
+    width: 85%;
+    right: -30%;
+    top: -15%;
+    animation: path1 23s ease-in-out -15s infinite alternate;
+  }
+  .p2 {
+    width: 90%;
+    left: 5%;
+    bottom: -75%;
+    animation: path2 31s ease-in-out -11s infinite alternate;
+  }
+  .p0 .area {
+    animation: spin 37s linear infinite;
+  }
+  .p1 .area {
+    animation: spin 29s linear -9s infinite reverse;
+  }
+  .p2 .area {
+    animation: spin 40s linear -23s infinite;
+  }
+  /* paused, not removed, so the picture stays where it is when the music stops */
+  .path,
+  .area {
+    animation-play-state: paused !important;
+  }
+  .moving .path,
+  .moving .area {
+    animation-play-state: running !important;
+  }
+  @keyframes path0 {
+    from {
+      transform: translate(-6%, 4%) scale(0.9);
+    }
+    to {
+      transform: translate(42%, 30%) scale(1.12);
+    }
+  }
+  @keyframes path1 {
+    from {
+      transform: translate(8%, -18%) scale(1.1);
+    }
+    to {
+      transform: translate(-46%, 22%) scale(0.88);
+    }
+  }
+  @keyframes path2 {
+    from {
+      transform: translate(-30%, 6%) scale(1);
+    }
+    to {
+      transform: translate(34%, -34%) scale(1.18);
+    }
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   @media (prefers-reduced-motion: reduce) {
-    .moving .layer.turn,
-    .moving .layer.in,
-    .scrim {
-      animation: none;
-      transition: none;
+    .path,
+    .area {
+      animation: none !important;
+    }
+    .areas {
+      transform: none;
+    }
+    .area {
+      opacity: 0.86;
     }
   }
 </style>
