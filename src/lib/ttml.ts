@@ -234,7 +234,8 @@ export function joinWords(pieces: Piece[]): Word[] {
 function agentMap(root: XmlNode): Map<string, "first" | "second"> {
   const ids: string[] = [];
   const walk = (n: XmlNode) => {
-    if (local(n.tag) === "agent") {
+    // a group sings together, so it is not the other half of a duet
+    if (local(n.tag) === "agent" && attr(n, "type") !== "group") {
       const id = attr(n, "id");
       if (id && !ids.includes(id)) ids.push(id);
     }
@@ -251,6 +252,7 @@ function singerOf(id: string | undefined, agents: Map<string, "first" | "second"
   if (!id) return undefined;
   const known = agents.get(id);
   if (known) return known;
+  if (agents.size) return "first";
   if (!seen.includes(id)) seen.push(id);
   return seen[0] === id ? "first" : seen[1] === id ? "second" : "first";
 }
@@ -319,6 +321,9 @@ export function linesFromTtmlTree(root: XmlNode): Line[] {
       if (line) lines.push(line);
     }
   }
+  // only two singers who both have lines make a duet
+  const sung = (who: Line["agent"]) => lines.some((l) => l.agent === who && !l.background);
+  if (!sung("first") || !sung("second")) for (const l of lines) delete l.agent;
   return lines.sort((a, b) => a.time - b.time || Number(!!a.background) - Number(!!b.background));
 }
 

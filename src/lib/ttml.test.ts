@@ -76,6 +76,20 @@ describe("parseTtml", () => {
   </div></body>
 </tt>`;
 
+  test("sets singers apart only in a real duet", () => {
+    const song = (agents: string, singers: string[]) =>
+      parseTtml(
+        `<tt><head><metadata>${agents}</metadata></head><body>${singers
+          .map((id, i) => `<p begin="${i}s" end="${i + 1}s" agent="${id}">la</p>`)
+          .join("")}</body></tt>`,
+      ).map((l) => l.agent);
+    const v1 = `<agent id="v1" type="person"/>`, v2 = `<agent id="v2" type="person"/>`, all = `<agent id="v3" type="group"/>`;
+    expect(song(v1 + v2, ["v1", "v2"])).toEqual(["first", "second"]);
+    expect(song(v1 + all, ["v1", "v3"])).toEqual([undefined, undefined]);
+    expect(song(v1 + all + v2, ["v1", "v3", "v2"])).toEqual(["first", "first", "second"]);
+    expect(song(v1 + v2, ["v2", "v2"])).toEqual([undefined, undefined]);
+  });
+
   test("reads words, duet agents, background vocals and clock forms", () => {
     const lines = parseTtml(sheet);
     expect(lines.length).toBe(4);
