@@ -177,6 +177,8 @@ export function removeTrack(id: string, index: number) {
 export function moveTrack(id: string, from: number, to: number) {
   if (isApplePlaylistId(id)) return;
   edit(id, (p) => {
+    // Favorites shows Apple Music's hearts below the stored songs; those keep Music's order
+    if (from >= p.tracks.length) return p;
     const tracks = [...p.tracks];
     tracks.splice(to, 0, ...tracks.splice(from, 1));
     return { ...p, tracks };

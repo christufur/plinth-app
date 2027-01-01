@@ -27,6 +27,18 @@ export function moveItem<T>(items: T[], at: number, from: number, to: number): [
   return [out, at];
 }
 
+// where a song sits among what comes next, when the audio thread began it just before the lists changed:
+// the next song of the list, an item of the queue, or null when it is in neither place
+export function findAhead<T>(
+  { context, at, queue }: { context: T[]; at: number; queue: T[] },
+  path: T,
+  step: string,
+): { list: number } | { queue: number } | null {
+  if (step === "list" && context[at + 1] === path) return { list: at + 1 };
+  const k = step === "queue" ? queue.indexOf(path) : -1;
+  return k >= 0 ? { queue: k } : null;
+}
+
 // where the lists stand after going back from `current` to `path`, the last track in history:
 // a queued track returns to the queue and a list track stays ahead, so next plays it again
 export function stepBack<T>(

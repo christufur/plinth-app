@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { backStep, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp } from "./queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleAfter, shuffleFrom, stepBack, stepUp } from "./queue";
 
 test("moveItem keeps the playing track current", () => {
   // "c" playing, at = 2
@@ -135,5 +135,20 @@ describe("nextTrack", () => {
     const lists = { context: ["a", "b"], at: 0, queue: ["x"], track: "a" };
     expect(nextTrack(lists, "one", true)).toBe(null);
     expect(nextTrack(lists, "off", true)).toBe(null);
+  });
+});
+
+describe("findAhead: a song that began just before the lists changed", () => {
+  const lists = { context: ["a", "b", "c"], at: 0, queue: ["new", "q"] };
+  test("next in the list: the list moves on, the new queue stays", () => {
+    expect(findAhead(lists, "b", "list")).toEqual({ list: 1 });
+  });
+  test("from the queue: found behind what was put in front of it", () => {
+    expect(findAhead(lists, "q", "queue")).toEqual({ queue: 1 });
+  });
+  test("no longer there: nothing to take out", () => {
+    expect(findAhead(lists, "c", "list")).toBe(null);
+    expect(findAhead(lists, "gone", "queue")).toBe(null);
+    expect(findAhead(lists, "a", "wrap")).toBe(null);
   });
 });

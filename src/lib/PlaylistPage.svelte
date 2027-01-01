@@ -48,6 +48,7 @@
 
   let pageEl = $state<HTMLElement | null>(null);
   let wash = $state<string | null>(null);
+  let washOf: string | null = null;
 
   let smart = $derived(!!playlist.rules);
   let coverPath = $derived(tracks[0]?.path ?? null);
@@ -74,6 +75,9 @@
       wash = null;
       return;
     }
+    // no colour of the page before while this one is read
+    if (path !== washOf) wash = null;
+    washOf = path;
 
     let active = true;
     (async () => {

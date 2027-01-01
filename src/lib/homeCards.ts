@@ -172,7 +172,7 @@ export function buildHomeCards<T extends AlbumTrackLike>(
       subtitle:
         notHeardTracks.length === 1
           ? `${notHeardTracks[0].title}, 60+ days ago`
-          : `${notHeardTracks.length} favourites not played in 60+ days`,
+          : `${notHeardTracks.length} songs not played in 60+ days`,
       coverPath: notHeardTracks[0].path,
       tracks: notHeardTracks,
     });

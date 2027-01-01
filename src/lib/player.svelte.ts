@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { backStep, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp } from "$lib/queue";
+import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp } from "$lib/queue";
 import { library } from "$lib/library.svelte";
 import { endedLate, fromOtherEngine } from "$lib/source";
 
@@ -42,7 +42,7 @@ let returned = 0;
 let resumeAt = 0;
 // the next track, decoded and waiting in the audio thread behind the playing one; see syncPreload
 let staged: ReturnType<typeof nextTrack> = null;
-// what stopAtEnd took back out of the audio thread; its hand-over may already be on the way
+// what was taken back out of the audio thread last; its hand-over may already be on the way
 let late: ReturnType<typeof nextTrack> = null;
 // the last track an engine said it started since the last play; differs from `now` if a hand-over beat
 // a change of the queue
@@ -73,8 +73,9 @@ function dropUndo() {
   player.canUndo = false;
 }
 
+export const isLate = (path: string) => fromOtherEngine(path, now);
 listen<string>("track_changed", (e) => {
-  if (fromOtherEngine(e.payload, now)) return;
+  if (isLate(e.payload)) return;
   failed = 0;
   player.track = e.payload;
   player.pos = 0;
@@ -82,8 +83,23 @@ listen<string>("track_changed", (e) => {
   // move the lists as that next(true) would, only without playing the track again
   const gapless = staged !== null && e.payload === staged.path;
   const overran = player.stopAtEnd && e.payload === late?.path;
+  // the hand-over beat a change of the lists: it plays now, so it must not come again
+  const beat = !gapless && !overran && e.payload !== now && e.payload === late?.path ? late : null;
   staged = late = null;
   if (gapless || overran) next(true, false);
+  if (beat) {
+    const ahead = findAhead(player, beat.path, beat.step);
+    if (ahead && "list" in ahead) playAt(ahead.list, false);
+    else {
+      if (ahead) {
+        player.queue = player.queue.filter((_, k) => k !== ahead.queue);
+        if (ahead.queue < returned) returned--;
+        dropUndo();
+      }
+      player.fromQueue = true;
+      start(beat.path, false);
+    }
+  }
   // the hand-over beat the cancel: stop at the very start of the next song
   if (overran) {
     player.stopAtEnd = false;
@@ -116,9 +132,9 @@ const LEAD = 5;
 function syncPreload() {
   const near = player.state !== "stopped" && player.duration > 0 && player.duration - player.pos <= LEAD;
   const want = near ? nextTrack(player, player.repeat, player.stopAtEnd) : null;
-  if (player.stopAtEnd && staged) late = staged;
   // a new track, or another queue, repeat or shuffle: the staged one is not what plays next now
   if (staged?.path === want?.path && staged?.step === want?.step) return;
+  if (staged) late = staged;
   staged = want;
   invoke("preload", { path: want?.path ?? null }).catch(() => {});
 }

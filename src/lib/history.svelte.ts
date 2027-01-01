@@ -9,6 +9,7 @@ import {
   type PlayStats,
   type PlayTracker,
 } from "$lib/history";
+import { isLate } from "$lib/player.svelte";
 
 // Raw state keeps 100k play entries and Maps out of deep Svelte proxies
 let plays = $state.raw<Play[]>([]);
@@ -78,10 +79,11 @@ export async function clearPlays(): Promise<boolean> {
 }
 
 // Watch the audio thread's own events so gapless hand-overs, repeat-one and restarts of the same
-// track all register as new starts without coupling into player.svelte.ts
+// track all register as new starts; the player only says which reports are late
 let tracker: PlayTracker = createPlayTracker();
 
 listen<string>("track_changed", (e) => {
+  if (isLate(e.payload)) return;
   tracker = stepPlayTracker(tracker, { kind: "start", path: e.payload }).state;
 }).catch(() => {});
 
