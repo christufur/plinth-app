@@ -84,8 +84,8 @@
   }
 
   function onWinKey(e: KeyboardEvent) {
-    // an open dialog owns the keyboard
-    if ((e.target as HTMLElement | null)?.closest?.("dialog")) return;
+    // an open dialog or lyrics popover owns the keyboard
+    if ((e.target as HTMLElement | null)?.closest?.("dialog, [data-lyrics-popover]")) return;
     if (e.key === "Escape" && full) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -310,7 +310,7 @@
       aria-labelledby={tab === "lyrics" ? "np-tab-lyrics" : "np-tab-queue"}
     >
       {#if tab === "lyrics"}
-        <Lyrics track={player.track} />
+        <Lyrics track={player.track} variant="stage" />
       {:else}
         <QueueList mode="panel" />
       {/if}
@@ -399,7 +399,6 @@
     --muted: color-mix(in srgb, var(--text) 76%, var(--ground));
     --faint: var(--muted);
     --rule: color-mix(in srgb, var(--text) 16%, transparent);
-    --lyric-size: 24px;
   }
   .now-playing.ambient .np-bar {
     background: transparent;
@@ -412,7 +411,6 @@
     position: fixed;
     inset: 0;
     z-index: 50;
-    --lyric-size: clamp(24px, 3cqw, 44px);
     --sleeve: min(40cqw, 58cqh);
   }
   .now-playing > :not(.ambient) {

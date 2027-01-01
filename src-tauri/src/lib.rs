@@ -936,8 +936,28 @@ async fn save_theme_file(app: AppHandle, name: String, json: String) -> Result<O
     Ok(Some(path.display().to_string()))
 }
 
+/// Whether a `.ttml` or `.lrc` sidecar file sits beside `path`.
+fn has_own_sidecar(path: &Path) -> bool {
+    if path.to_str().is_some_and(apple::is_apple_path) {
+        return false;
+    }
+    ["ttml", "lrc"].iter().any(|ext| path.with_extension(ext).is_file())
+}
+
+/// Lyrics sent to the frontend, tagged with their origin so the sheet can credit LRCLIB only when
+/// appropriate and note when a local `.lrc`/`.ttml` sidecar will win on the next start.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct LyricsPayload {
+    #[serde(flatten)]
+    lyrics: online::Lyrics,
+    source: &'static str,
+    has_own_file: bool,
+}
+
 /// The sheet to show out of the user's own and the looked-up one. The user's own wins, except that
 /// a timed sheet beats a plain one: "Save into file" can only store the plain text in an MP3.
+#[cfg(test)]
 fn best_lyrics(
     own: Option<online::Lyrics>,
     looked_up: Result<Option<online::Lyrics>, String>,
@@ -946,6 +966,32 @@ fn best_lyrics(
         (Some(_), Ok(Some(l))) if l.synced.is_some() => Ok(Some(l)),
         (Some(own), _) => Ok(Some(own)),
         (None, l) => l,
+    }
+}
+
+fn best_lyrics_payload(
+    own: Option<online::Lyrics>,
+    looked_up: Result<Option<online::Lyrics>, String>,
+    has_own_file: bool,
+) -> Result<Option<LyricsPayload>, String> {
+    match (own, looked_up) {
+        (Some(_), Ok(Some(l))) if l.synced.is_some() => Ok(Some(LyricsPayload {
+            lyrics: l,
+            source: "lrclib",
+            has_own_file,
+        })),
+        (Some(own), _) => Ok(Some(LyricsPayload {
+            lyrics: own,
+            source: "own",
+            has_own_file,
+        })),
+        (None, Ok(Some(l))) => Ok(Some(LyricsPayload {
+            lyrics: l,
+            source: "lrclib",
+            has_own_file,
+        })),
+        (None, Ok(None)) => Ok(None),
+        (None, Err(e)) => Err(e),
     }
 }
 
@@ -968,15 +1014,21 @@ async fn fetch_lyrics(
     album: Option<String>,
     secs: Option<f64>,
     a: State<'_, Audio>,
-) -> Result<Option<online::Lyrics>, String> {
+) -> Result<Option<LyricsPayload>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let p = Path::new(&path);
+    let has_own_file = has_own_sidecar(p);
     let own = if apple::is_apple_path(&path) {
         None
     } else {
-        own_lyrics(Path::new(&path))
+        own_lyrics(p)
     };
     if own.as_ref().is_some_and(|l| l.synced.is_some()) {
-        return Ok(own);
+        return Ok(own.map(|lyrics| LyricsPayload {
+            lyrics,
+            source: "own",
+            has_own_file,
+        }));
     }
     let t = {
         let map = a.apple_tracks.lock().unwrap();
@@ -989,7 +1041,11 @@ async fn fetch_lyrics(
             secs,
         )
     };
-    best_lyrics(own, online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await)
+    best_lyrics_payload(
+        own,
+        online::fetch_lyrics(&base, &t, artist.as_deref(), title.as_deref()).await,
+        has_own_file,
+    )
 }
 
 /// **Command.** The user's own lyrics or those already cached for a track, with no request made. The lyrics panel uses
@@ -1003,7 +1059,7 @@ async fn cached_lyrics(
     album: Option<String>,
     secs: Option<f64>,
     a: State<'_, Audio>,
-) -> Result<Option<online::Lyrics>, String> {
+) -> Result<Option<LyricsPayload>, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let is_apple = apple::is_apple_path(&path);
     let apple_track = if is_apple {
@@ -1021,17 +1077,66 @@ async fn cached_lyrics(
     };
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(t) = apple_track {
-            return Ok(online::cached_lyrics(&base, &t));
+            return Ok(online::cached_lyrics(&base, &t).map(|lyrics| LyricsPayload {
+                lyrics,
+                source: "lrclib",
+                has_own_file: false,
+            }));
         }
         let p = Path::new(&path);
+        let has_own_file = has_own_sidecar(p);
         let own = own_lyrics(p);
         if own.as_ref().is_some_and(|l| l.synced.is_some()) {
-            return Ok(own);
+            return Ok(own.map(|lyrics| LyricsPayload {
+                lyrics,
+                source: "own",
+                has_own_file,
+            }));
         }
-        best_lyrics(own, Ok(online::cached_lyrics(&base, &read_track(p))))
+        best_lyrics_payload(own, Ok(online::cached_lyrics(&base, &read_track(p))), has_own_file)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// **Command.** Searches LRCLIB for selectable lyrics hits using only the query text.
+#[tauri::command]
+async fn search_lyrics(query: String) -> Result<Vec<online::LyricsCandidate>, String> {
+    online::search_lyrics(&query).await
+}
+
+/// **Command.** Saves a chosen LRCLIB lyric sheet into the cache for `path`.
+#[tauri::command]
+async fn save_lyrics_choice(
+    app: AppHandle,
+    path: String,
+    artist: Option<String>,
+    title: Option<String>,
+    album: Option<String>,
+    secs: Option<f64>,
+    synced: Option<String>,
+    plain: Option<String>,
+    a: State<'_, Audio>,
+) -> Result<LyricsPayload, String> {
+    let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let has_own_file = has_own_sidecar(Path::new(&path));
+    let t = {
+        let map = a.apple_tracks.lock().unwrap();
+        track_for_lookup(
+            &map,
+            &path,
+            artist.as_deref(),
+            title.as_deref(),
+            album.as_deref(),
+            secs,
+        )
+    };
+    let saved = online::save_lyrics_choice(&base, &t, online::Lyrics { synced, plain })?;
+    Ok(LyricsPayload {
+        lyrics: saved,
+        source: "lrclib",
+        has_own_file,
+    })
 }
 
 /// **Command.** Album art from MusicBrainz and the Cover Art Archive, as a `data:` URL. See
@@ -1732,6 +1837,8 @@ pub fn run() {
             cover_art,
             fetch_lyrics,
             cached_lyrics,
+            search_lyrics,
+            save_lyrics_choice,
             save_theme_file,
             fetch_cover,
             cached_online,

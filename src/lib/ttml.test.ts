@@ -31,7 +31,7 @@ describe("parseXml", () => {
 });
 
 describe("joinWords", () => {
-  test("syllables with no space between them join to one word", () => {
+  test("syllables with no space between them join to one seamless word with parts", () => {
     expect(
       joinWords([
         { time: 1, end: 1.2, text: "Hel" },
@@ -40,7 +40,15 @@ describe("joinWords", () => {
         { time: 1.6, end: 2, text: "world" },
       ]),
     ).toEqual([
-      { time: 1, end: 1.5, text: "Hello" },
+      {
+        time: 1,
+        end: 1.5,
+        text: "Hello",
+        parts: [
+          { time: 1, end: 1.2, text: "Hel" },
+          { time: 1.2, end: 1.5, text: "lo" },
+        ],
+      },
       { time: 1.6, end: 2, text: "world" },
     ]);
   });
@@ -80,6 +88,7 @@ describe("parseTtml", () => {
     expect(lines[2].text).toBe("ooh");
     expect(lines[3].time).toBeCloseTo(12.3, 3);
     expect(lines[3].text).toBe("Seconds form");
+    expect(lines[3].words).toBeUndefined();
   });
 
   test("walks a fake tree without DOMParser", () => {
