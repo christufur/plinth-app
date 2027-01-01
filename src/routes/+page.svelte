@@ -746,8 +746,8 @@
   }
   .page-title {
     font-size: var(--fs-title);
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-weight: var(--display-weight, 700);
+    letter-spacing: var(--display-tracking, -0.025em);
     line-height: 1.15;
     color: var(--text);
   }

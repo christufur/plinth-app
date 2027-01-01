@@ -3,7 +3,7 @@
   "id": "walnut",
   "name": "Walnut",
   "author": "christufur",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "Sepia hi-fi tones: parchment, dark walnut, square corners, and amber.",
   "tags": ["warm", "retro"],
@@ -24,5 +24,6 @@
   },
   "radius": "square",
   "density": "normal",
-  "font": "mono"
+  "font": "system",
+  "display": "fraunces"
 }

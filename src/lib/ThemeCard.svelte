@@ -1,7 +1,7 @@
 <script lang="ts">
   import Download from "@lucide/svelte/icons/download";
   import Trash2 from "@lucide/svelte/icons/trash-2";
-  import type { Theme } from "$lib/themes";
+  import { FONT_LABEL, type Theme } from "$lib/themes";
   import { themeStyleAttr } from "$lib/settings";
 
   let {
@@ -37,6 +37,11 @@
   } = $props();
 
   let previewStyle = $derived(themeStyleAttr(item, mode));
+  let fontNote = $derived(
+    item.font === item.display
+      ? FONT_LABEL[item.font]
+      : `${FONT_LABEL[item.font]} / ${FONT_LABEL[item.display]}`,
+  );
 </script>
 
 <article class="card" class:active class:previewing>
@@ -54,7 +59,7 @@
 
     <div class="mini-main">
       <div class="mini-head">
-        <span class="mini-title">Tracks</span>
+        <span class="mini-title">Aa Harbor</span>
         <span class="mini-btn">Play</span>
       </div>
       <div class="mini-list">
@@ -103,6 +108,7 @@
       <span>{item.author}</span>
       <span>v{item.version}</span>
       <span>{item.license}</span>
+      <span>{fontNote}</span>
       {#if builtin}
         <span>Built-in</span>
       {:else if updatable && installedVersion}
@@ -192,7 +198,7 @@
     display: grid;
     grid-template-columns: 46px minmax(0, 1fr);
     grid-template-rows: 1fr 16px;
-    height: 102px;
+    height: 108px;
     background: var(--ground);
     color: var(--text);
     font-family: var(--font);
@@ -259,10 +265,16 @@
     gap: 6px;
   }
   .mini-title {
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-size: 16px;
+    font-weight: var(--display-weight, 700);
+    letter-spacing: var(--display-tracking, -0.02em);
+    line-height: 1.15;
     color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .mini-btn {
     display: inline-flex;

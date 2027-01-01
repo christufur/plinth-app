@@ -1,5 +1,5 @@
 import builtinIndex from "../../themes/index.json";
-import { contrast, cssVars, parseTheme, type Theme } from "$lib/themes";
+import { contrast, cssVars, fontVars, isFontChoice, parseTheme, type FontChoice, type Theme } from "$lib/themes";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -28,6 +28,8 @@ export const theme = $state({
   id: DEFAULT_ID,
   mode: "system" as ThemeMode,
   resolved: resolveMode("system") as "light" | "dark",
+  font: null as FontChoice | null,
+  display: null as FontChoice | null,
   installed: [...BUILTIN_THEMES] as Theme[],
   gallery: [...BUILTIN_THEMES] as Theme[],
   preview: null as Theme | null,
@@ -36,6 +38,8 @@ export const theme = $state({
 function findInstalled(id: string): Theme | undefined {
   return theme.installed.find((t) => t.id === id);
 }
+
+export const activeTheme = (): Theme => theme.preview ?? findInstalled(theme.id) ?? DEFAULT_THEME;
 
 function mergeInstalled(custom: Theme[]): Theme[] {
   const byId = new Map<string, Theme>();
@@ -61,6 +65,8 @@ function readLegacyMode(): ThemeMode {
 function loadFromStorage() {
   let id = DEFAULT_ID;
   let mode: ThemeMode = readLegacyMode();
+  let font: FontChoice | null = null;
+  let display: FontChoice | null = null;
   const custom: Theme[] = [];
 
   try {
@@ -69,6 +75,8 @@ function loadFromStorage() {
       const data = JSON.parse(raw) as Record<string, unknown>;
       if (data && typeof data === "object" && !Array.isArray(data)) {
         if (isMode(data.mode)) mode = data.mode;
+        if (isFontChoice(data.font)) font = data.font;
+        if (isFontChoice(data.display)) display = data.display;
         if (Array.isArray(data.custom)) {
           for (const entry of data.custom) {
             try {
@@ -85,6 +93,8 @@ function loadFromStorage() {
         theme.installed = merged;
         theme.id = id;
         theme.mode = mode;
+        theme.font = font;
+        theme.display = display;
         return;
       }
     }
@@ -95,11 +105,13 @@ function loadFromStorage() {
   theme.installed = [...BUILTIN_THEMES];
   theme.id = id;
   theme.mode = mode;
+  theme.font = font;
+  theme.display = display;
 }
 
 function saveToStorage() {
   try {
-    const payload = { id: theme.id, mode: theme.mode, custom: customThemes() };
+    const payload = { id: theme.id, mode: theme.mode, font: theme.font, display: theme.display, custom: customThemes() };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     if (theme.mode === "light" || theme.mode === "dark") {
       localStorage.setItem(LEGACY_KEY, theme.mode);
@@ -112,16 +124,33 @@ function saveToStorage() {
 }
 
 function syncDom() {
-  const active = theme.preview ?? findInstalled(theme.id) ?? DEFAULT_THEME;
+  const active = activeTheme();
   const resolved = resolveMode(theme.mode);
   theme.resolved = resolved;
 
   if (typeof document === "undefined") return;
   const root = document.documentElement.style;
-  for (const [name, value] of Object.entries(cssVars(active))) {
+  const vars = cssVars(active);
+  // gallery preview always shows that theme's own fonts
+  if (!theme.preview) {
+    Object.assign(vars, fontVars(theme.font ?? active.font, theme.display ?? active.display));
+  }
+  for (const [name, value] of Object.entries(vars)) {
     root.setProperty(name, value);
   }
   root.colorScheme = theme.mode === "system" ? resolved : theme.mode;
+}
+
+export function setFontOverride(choice: FontChoice | null) {
+  theme.font = choice && isFontChoice(choice) ? choice : null;
+  saveToStorage();
+  syncDom();
+}
+
+export function setDisplayOverride(choice: FontChoice | null) {
+  theme.display = choice && isFontChoice(choice) ? choice : null;
+  saveToStorage();
+  syncDom();
 }
 
 export function applyTheme(id: string): boolean {
@@ -190,6 +219,8 @@ export function resetTheme() {
   theme.preview = null;
   theme.id = DEFAULT_ID;
   theme.mode = "system";
+  theme.font = null;
+  theme.display = null;
   saveToStorage();
   syncDom();
 }

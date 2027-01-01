@@ -30,8 +30,35 @@ export type RadiusChoice = (typeof RADII)[number];
 export const DENSITIES = ["compact", "normal", "roomy"] as const;
 export type DensityChoice = (typeof DENSITIES)[number];
 
-export const FONTS = ["mono", "system", "serif", "rounded"] as const;
+export const FONTS = [
+  "system",
+  "bricolage",
+  "figtree",
+  "newsreader",
+  "fraunces",
+  "nunito",
+  "atkinson",
+  "mono",
+  "serif",
+  "rounded",
+] as const;
 export type FontChoice = (typeof FONTS)[number];
+
+export const isFontChoice = (v: unknown): v is FontChoice =>
+  typeof v === "string" && (FONTS as readonly string[]).includes(v);
+
+export const FONT_LABEL: Record<FontChoice, string> = {
+  system: "System",
+  bricolage: "Bricolage Grotesque",
+  figtree: "Figtree",
+  newsreader: "Newsreader",
+  fraunces: "Fraunces",
+  nunito: "Nunito",
+  atkinson: "Atkinson Hyperlegible Next",
+  mono: "JetBrains Mono",
+  serif: "System serif",
+  rounded: "System rounded",
+};
 
 export type Theme = {
   format: 1;
@@ -46,6 +73,7 @@ export type Theme = {
   radius: RadiusChoice;
   density: DensityChoice;
   font: FontChoice;
+  display: FontChoice;
 };
 
 export type ContrastCheck = {
@@ -76,6 +104,7 @@ const ROOT_KEYS = new Set([
   "radius",
   "density",
   "font",
+  "display",
 ]);
 const COLOR_KEY_SET = new Set<string>(COLOR_KEYS);
 const PAIR_KEYS = new Set(["light", "dark"]);
@@ -190,6 +219,7 @@ export function parseTheme(json: unknown): Theme {
   const radius = parseChoice(json.radius, RADII, "soft", "radius");
   const density = parseChoice(json.density, DENSITIES, "normal", "density");
   const font = parseChoice(json.font, FONTS, "system", "font");
+  const display = parseChoice(json.display, FONTS, font, "display");
 
   const theme: Theme = {
     format: 1,
@@ -202,6 +232,7 @@ export function parseTheme(json: unknown): Theme {
     radius,
     density,
     font,
+    display,
   };
   if (description !== undefined) theme.description = description;
   if (tags !== undefined) theme.tags = tags;
@@ -319,12 +350,41 @@ const DENSITY_VARS: Record<DensityChoice, Record<string, string>> = {
   roomy: { "--row-h": "44px", "--pad": "36px" },
 };
 
-const FONT_VAR: Record<FontChoice, string> = {
+export const FONT_VAR: Record<FontChoice, string> = {
   mono: '"JetBrains Mono", ui-monospace, monospace',
   system: "system-ui, -apple-system, sans-serif",
   serif: "ui-serif, Georgia, serif",
   rounded: "ui-rounded, system-ui, sans-serif",
+  bricolage: '"Bricolage Grotesque", system-ui, -apple-system, sans-serif',
+  figtree: '"Figtree", system-ui, -apple-system, sans-serif',
+  newsreader: '"Newsreader", ui-serif, Georgia, system-ui, serif',
+  fraunces: '"Fraunces", ui-serif, Georgia, system-ui, serif',
+  nunito: '"Nunito", ui-rounded, system-ui, -apple-system, sans-serif',
+  atkinson: '"Atkinson Hyperlegible Next", system-ui, -apple-system, sans-serif',
 };
+
+const DISPLAY_TUNE: Record<FontChoice, { tracking: string; weight: string }> = {
+  system: { tracking: "-0.025em", weight: "700" },
+  bricolage: { tracking: "-0.025em", weight: "700" },
+  figtree: { tracking: "-0.02em", weight: "700" },
+  newsreader: { tracking: "-0.015em", weight: "600" },
+  fraunces: { tracking: "-0.02em", weight: "600" },
+  nunito: { tracking: "-0.01em", weight: "700" },
+  atkinson: { tracking: "-0.005em", weight: "700" },
+  mono: { tracking: "-0.02em", weight: "600" },
+  serif: { tracking: "-0.015em", weight: "600" },
+  rounded: { tracking: "-0.015em", weight: "700" },
+};
+
+export function fontVars(font: FontChoice, display: FontChoice = font): Record<string, string> {
+  const tune = DISPLAY_TUNE[display];
+  return {
+    "--font": FONT_VAR[font],
+    "--font-display": FONT_VAR[display],
+    "--display-tracking": tune.tracking,
+    "--display-weight": tune.weight,
+  };
+}
 
 export function cssVars(theme: Theme): Record<string, string> {
   const vars: Record<string, string> = {};
@@ -334,7 +394,7 @@ export function cssVars(theme: Theme): Record<string, string> {
   }
   Object.assign(vars, RADIUS_VARS[theme.radius]);
   Object.assign(vars, DENSITY_VARS[theme.density]);
-  vars["--font"] = FONT_VAR[theme.font];
+  Object.assign(vars, fontVars(theme.font, theme.display ?? theme.font));
   return vars;
 }
 

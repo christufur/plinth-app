@@ -3,9 +3,9 @@
   "id": "fjord",
   "name": "Fjord",
   "author": "christufur",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
-  "description": "Cold blue-slate surfaces with steel cerulean accents and system type.",
+  "description": "Cold blue-slate surfaces with steel cerulean accents and Figtree type.",
   "tags": ["cool"],
   "colors": {
     "ground": { "light": "#f6f8fb", "dark": "#11161f" },
@@ -24,5 +24,5 @@
   },
   "radius": "soft",
   "density": "normal",
-  "font": "system"
+  "font": "figtree"
 }

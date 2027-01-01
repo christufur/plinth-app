@@ -314,8 +314,8 @@
   }
   .page-title {
     font-size: clamp(24px, 3vw, 30px);
-    font-weight: 700;
-    letter-spacing: -0.025em;
+    font-weight: var(--display-weight, 700);
+    letter-spacing: var(--display-tracking, -0.025em);
     line-height: 1.15;
     color: var(--text);
   }
@@ -395,6 +395,8 @@
     margin-bottom: 13px;
   }
   h2 {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
     font-size: 18px;
     font-weight: 650;
     letter-spacing: -0.01em;
