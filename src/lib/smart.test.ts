@@ -11,6 +11,8 @@ const t = (title: string, extra: Partial<Parameters<typeof smartTracks>[1][numbe
   track_no: null,
   disc: null,
   year: null as number | null,
+  isrc: null as string | null,
+  genre: null as string | null,
   secs: 0,
   added: 0,
   ...extra,
