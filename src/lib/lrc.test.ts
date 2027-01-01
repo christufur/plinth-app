@@ -1,6 +1,6 @@
 // @ts-expect-error bun's built-in test module; run with `bun test src/lib` (no @types/bun installed)
 import { describe, expect, test } from "bun:test";
-import { lineAt, parseLrc } from "./lrc";
+import { lineAt, parseLrc, parseSynced } from "./lrc";
 
 describe("parseLrc", () => {
   test("reads times and text, in order", () => {
@@ -33,6 +33,32 @@ describe("parseLrc", () => {
   test("an empty or unsynced sheet has no lines", () => {
     expect(parseLrc("")).toEqual([]);
     expect(parseLrc("just plain lyrics\nno times at all")).toEqual([]);
+  });
+
+  test("enhanced LRC keeps word times and still reads the line text", () => {
+    const got = parseLrc("[00:12.00]<00:12.00>Hello <00:12.50>world<00:13.20>");
+    expect(got).toHaveLength(1);
+    expect(got[0].time).toBe(12);
+    expect(got[0].text).toBe("Hello world");
+    expect(got[0].words).toEqual([
+      { time: 12, end: 12.5, text: "Hello" },
+      { time: 12.5, end: 13.2, text: "world" },
+    ]);
+  });
+
+  test("plain LRC stays line-only even when a later sheet is enhanced", () => {
+    expect(parseLrc("[00:01.00]only a line")).toEqual([{ time: 1, text: "only a line" }]);
+  });
+});
+
+describe("parseSynced", () => {
+  test("sends a sheet that starts with < to the TTML parser", () => {
+    const ttml = `<tt><body><div><p begin="1.0s" end="2.0s">Hi</p></div></body></tt>`;
+    expect(parseSynced(ttml)[0]?.text).toBe("Hi");
+  });
+
+  test("plain LRC still goes through parseLrc", () => {
+    expect(parseSynced("[00:01.00]a")).toEqual([{ time: 1, text: "a" }]);
   });
 });
 
