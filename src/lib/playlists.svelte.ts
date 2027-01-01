@@ -14,7 +14,7 @@ import {
   stripReadOnlyPlaylists,
   updateFavoriteList,
 } from "$lib/apple";
-import { hide, say } from "$lib/notice.svelte";
+import { hide, say } from "$lib/notices.svelte";
 import { songs, takeBack } from "$lib/queue";
 
 export type Playlist = {

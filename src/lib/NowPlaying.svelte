@@ -20,7 +20,7 @@
   import { ambientEnabled } from "$lib/ambient";
   import Ambient from "$lib/Ambient.svelte";
   import Visualizer from "$lib/Visualizer.svelte";
-  import { nowVisualizer, toggleNowVisualizer } from "$lib/visualizer.svelte";
+  import { nowVisualizer, toggleNowVisualizer } from "$lib/nowVisualizer.svelte";
   import Lyrics from "$lib/Lyrics.svelte";
   import QueueList from "$lib/QueueList.svelte";
   import SeekBar from "$lib/SeekBar.svelte";

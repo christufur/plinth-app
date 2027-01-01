@@ -21,7 +21,7 @@
   import { playbackError, dismissPlaybackError } from "$lib/playbackError.svelte";
   import SeekBar from "$lib/SeekBar.svelte";
   import { arrive, linger, pop, pulse } from "$lib/motion";
-  import { notice } from "$lib/notice.svelte";
+  import { notice } from "$lib/notices.svelte";
   import { untrack } from "svelte";
   import Transport from "$lib/Transport.svelte";
   import VolumeControl from "$lib/VolumeControl.svelte";

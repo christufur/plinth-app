@@ -20,7 +20,7 @@
   } from "$lib/settings";
   import { audio, refreshDevices, setDevice, setEq, setReplaygain } from "$lib/audio.svelte";
   import { ambientEnabled, setAmbientEnabled } from "$lib/ambient";
-  import { nowVisualizer, toggleNowVisualizer } from "$lib/visualizer.svelte";
+  import { nowVisualizer, toggleNowVisualizer } from "$lib/nowVisualizer.svelte";
   import ThemeGallery from "$lib/ThemeGallery.svelte";
   import SoundSettings from "$lib/SoundSettings.svelte";
 

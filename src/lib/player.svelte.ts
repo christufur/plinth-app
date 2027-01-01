@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { backStep, findAhead, moveItem, nextStep, nextTrack, shuffleFrom, stepBack, stepUp, moveBetween, takeBack, songs, type Slot } from "$lib/queue";
 import { library } from "$lib/library.svelte";
-import { hide, say } from "$lib/notice.svelte";
+import { hide, say } from "$lib/notices.svelte";
 import { endedLate, fromOtherEngine } from "$lib/source";
 
 type PlayState = "playing" | "paused" | "stopped";

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hide, notice } from "$lib/notice.svelte";
+  import { hide, notice } from "$lib/notices.svelte";
   import { slide } from "$lib/motion";
 
   let hovered = $state(false);
