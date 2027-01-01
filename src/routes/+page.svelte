@@ -15,6 +15,7 @@
   import { library, pick, artistOf, albumKey, group, matches, type Track } from "$lib/library.svelte";
   import { playlists, add, addSmart, setRules, rename, remove, moveTrack, favorites, type Playlist } from "$lib/playlists.svelte";
   import { smartTracks, type SmartRules } from "$lib/smart";
+  import { history } from "$lib/history.svelte";
   import { ALBUM_SORTS, buildAlbums, parseAlbumSort, sortAlbums, type AlbumSort } from "$lib/albums";
   import { syncPopout } from "$lib/popout.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
@@ -32,6 +33,8 @@
   import PlayerBar from "$lib/PlayerBar.svelte";
   import NowPlaying from "$lib/NowPlaying.svelte";
   import TrackTable from "$lib/TrackTable.svelte";
+  import Home from "$lib/Home.svelte";
+  import Recents from "$lib/Recents.svelte";
   import TagEditor from "$lib/TagEditor.svelte";
   import SmartEditor from "$lib/SmartEditor.svelte";
   import ImportDialog from "$lib/ImportDialog.svelte";
@@ -43,7 +46,7 @@
   let query = $state("");
   let searchEl = $state<HTMLInputElement>();
 
-  let view = $state<NavView>("tracks");
+  let view = $state<NavView>("home");
   let sel = $state<{ kind: "artists" | "albums" | "playlist"; v: string } | null>(null);
   let renaming = $state(false);
 
@@ -60,7 +63,8 @@
 
   let artists = $derived(group(library.tracks, artistOf));
   let albumGroups = $derived(group(library.tracks, albumKey));
-  let allAlbums = $derived(sortAlbums(buildAlbums(albumGroups), albumSort));
+  let libraryAlbums = $derived(buildAlbums(albumGroups));
+  let allAlbums = $derived(sortAlbums(libraryAlbums, albumSort));
   let visible = $derived(
     query
       ? matches(library.tracks, query)
@@ -73,9 +77,11 @@
   );
 
   const VIEW_LABELS: Record<NavView, string> = {
+    home: "Home",
     albums: "Albums",
     artists: "Artists",
     tracks: "Tracks",
+    recents: "Recents",
     playlists: "Playlists",
     settings: "Settings",
   };
@@ -99,7 +105,7 @@
   });
   // a smart playlist has no stored tracks: its rules run over the library each time it is shown
   const tracksOf = (p: Playlist) =>
-    p.rules ? smartTracks(p.rules, library.tracks, favorites()) : p.tracks.map((path) => byPath.get(path) ?? missing(path));
+    p.rules ? smartTracks(p.rules, library.tracks, favorites(), undefined, history.stats) : p.tracks.map((path) => byPath.get(path) ?? missing(path));
   const totalSecs = (ts: Track[]) => ts.reduce((s, t) => s + t.secs, 0);
   // totals read as durations once they pass an hour: "30:55" for a short one, "2 h 10 min" for a library
   const long = (secs: number) => {
@@ -114,7 +120,7 @@
 
   // a track list is on screen: TrackTable takes ↑/↓ there, so the player's plain-key volume steps stand down
   let listShown = $derived(
-    !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks"),
+    !nowPlaying && view !== "settings" && !!library.folder && (!!pl || (!!sel && !query) || view === "tracks" || view === "recents"),
   );
 
   function go(v: NavView) {
@@ -209,6 +215,11 @@
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ",") {
       e.preventDefault();
       go("settings");
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.key === "h" || e.key === "H")) {
+      e.preventDefault();
+      go("home");
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key === "f") {
@@ -387,6 +398,17 @@
           onmenu={(t, i) => (smart ? trackMenu(t.path) : trackMenu(t.path, { from: { id, index: i }, onnew: (nid) => openPlaylist(nid, true) }))}
           onmove={smart ? undefined : (from, to) => moveTrack(id, from, to)}
         />
+      {:else if view === "home"}
+        <Home
+          tracks={library.tracks}
+          albums={libraryAlbums}
+          {byPath}
+          onopenalbum={(a) => drill("albums", a.key)}
+          onplayalbum={(a) => playAll(a.tracks)}
+          onplaytrack={(t, ctx) => play(t.path, ctx.map((x) => x.path), ctx.findIndex((x) => x.path === t.path))}
+        />
+      {:else if view === "recents"}
+        <Recents {byPath} onmenu={menuFor} />
       {:else if view === "tracks"}
         <div class="page-head">
           <div>
