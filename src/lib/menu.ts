@@ -3,7 +3,7 @@ import { playlists, add, addTracks, removeTrack } from "$lib/playlists.svelte";
 import { play, playNext, addToQueue } from "$lib/player.svelte";
 import { editTags } from "$lib/tagEdit.svelte";
 import { isPinned, togglePin, type Pin } from "$lib/pins.svelte";
-import { isApplePath } from "$lib/apple.svelte";
+import { isApplePath, isApplePlaylistId } from "$lib/apple.svelte";
 
 type Opts = {
   // set when the row is inside a plain playlist
@@ -12,8 +12,9 @@ type Opts = {
   onnew?: (id: string) => void;
 };
 
-// smart playlists fill themselves from their rules, so a track can neither be added to one nor removed from it
-const addsTracks = (p: { rules?: unknown }) => !p.rules;
+// smart and read-only Apple playlists cannot accept added tracks
+const addsTracks = (p: { id: string; rules?: unknown; readonly?: boolean }) =>
+  !p.rules && !p.readonly && !isApplePlaylistId(p.id);
 
 // native menu: keyboard and screen-reader support come with it
 export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
@@ -39,7 +40,9 @@ export async function trackMenu(path: string, { from, onnew }: Opts = {}) {
           },
         ],
       },
-      ...(from ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }] : []),
+      ...(from && !isApplePlaylistId(from.id)
+        ? [{ text: "Remove from playlist", action: () => removeTrack(from.id, from.index) }]
+        : []),
       ...(!isApplePath(path) ? [{ item: "Separator" as const }, { text: "Edit tags…", action: () => editTags(path) }] : []),
     ],
   });
