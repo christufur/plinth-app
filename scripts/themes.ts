@@ -27,6 +27,8 @@ export function buildIndex(themesDir = dir): ThemeIndex {
     }
     seen.add(theme.id);
 
+    if (theme.license === "unknown") throw new Error(`${file}: a gallery theme needs a license`);
+
     const failed = contrast(theme).filter((c) => !c.ok);
     if (failed.length) {
       const list = failed.map((c) => `${c.mode} ${c.pair}: ${c.ratio} < ${c.min}`).join(", ");

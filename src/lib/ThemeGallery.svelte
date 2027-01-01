@@ -39,8 +39,8 @@
     type ContrastWarning,
   } from "$lib/settings";
   import ThemeCard from "$lib/ThemeCard.svelte";
+  import ThemeImport from "$lib/ThemeImport.svelte";
 
-  const MAX_THEME_FILE_BYTES = 256 * 1024;
   const MODES: readonly { id: ThemeMode; label: string }[] = [
     { id: "system", label: "System" },
     { id: "light", label: "Light" },
@@ -66,7 +66,7 @@
   let contrastWarning = $state<ContrastWarning | null>(null);
   let warningSource = $state<"preview" | "import" | null>(null);
   let showSubmitUrl = $state(false);
-  let fileInput = $state<HTMLInputElement>();
+  let importing = $state(false);
   let warningEl = $state<HTMLDivElement>();
 
   // Built-in themes stay visible even if a gallery refresh fails or returns empty.
@@ -207,28 +207,16 @@
     }
   }
 
-  async function handleImportChange(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-
+  // throws when the text is not a theme; the dialog shows why and stays open
+  function handleImport(text: string, fileName?: string) {
+    const { theme: imported, notes } = importTheme(text, fileName);
+    importing = false;
     importError = null;
-    notice = null;
-    if (file.size > MAX_THEME_FILE_BYTES) {
-      importError = "Theme file is too large (limit is 256 KB).";
-      return;
-    }
-
-    try {
-      const text = await file.text();
-      const imported = importTheme(text);
-      setWarning(imported, "import");
-      tab = "installed";
-      notice = `Imported "${imported.name}".`;
-    } catch (err) {
-      importError = errorMessage(err, "Could not import that theme file.");
-    }
+    clearFilters();
+    tab = "installed";
+    applyTheme(imported.id);
+    setWarning(imported, "import");
+    notice = [`Imported and applied "${imported.name}".`, ...notes].join(" ");
   }
 
   async function openSubmitGuide() {
@@ -465,15 +453,7 @@
           </button>
         </div>
 
-        <input
-          bind:this={fileInput}
-          class="sr-only"
-          type="file"
-          accept=".json,application/json"
-          aria-label="Import theme JSON file"
-          onchange={handleImportChange}
-        />
-        <button type="button" class="btn sm" onclick={() => fileInput?.click()}>
+        <button type="button" class="btn sm" onclick={() => (importing = true)}>
           <Upload size={14} aria-hidden="true" />
           Import theme
         </button>
@@ -659,6 +639,10 @@
     </div>
   </section>
 </div>
+
+{#if importing}
+  <ThemeImport onimport={handleImport} onclose={() => (importing = false)} />
+{/if}
 
 <style>
   .appearance {
@@ -1061,16 +1045,5 @@
   .icon.sm {
     width: 26px;
     height: 26px;
-  }
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
   }
 </style>
