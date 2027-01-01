@@ -1,7 +1,7 @@
 // TTML lyric sheets (Apple-style) parsed as data. bun has no DOMParser, so a small tokenizer
 // builds a tree; the walk only ever reads text. Bad input yields no lines.
 
-import type { Line, Word } from "./lrc";
+import type { Line, Syllable, Word } from "./lrc";
 
 export type XmlNode = {
   tag: string;
@@ -118,7 +118,8 @@ export function parseXml(src: string): XmlNode | null {
       }
       const close = src[i + 1] === "/";
       const gt = src.indexOf(">", i + 1);
-      if (gt < 0) return null;
+      // the attribute pattern is quadratic, and no real tag is this long
+      if (gt < 0 || gt - i > 4096) return null;
       const inner = src.slice(i + (close ? 2 : 1), gt).trim();
       if (close) {
         const name = inner.split(/\s/)[0] ?? "";
@@ -160,12 +161,26 @@ function isBg(node: XmlNode): boolean {
 
 type Piece = { time: number; end: number; text: string };
 
-function collectPieces(node: XmlNode, inheritedBegin: number | null, inheritedEnd: number | null, out: Piece[], bg: boolean) {
+function hasTimedChild(node: XmlNode, bg: boolean): boolean {
+  return node.children.some(
+    (c) =>
+      typeof c !== "string" &&
+      !(isBg(c) !== bg && local(c.tag) === "span") &&
+      (!!attr(c, "begin") || local(c.tag) === "span"),
+  );
+}
+
+function collectPieces(
+  node: XmlNode,
+  inheritedBegin: number | null,
+  inheritedEnd: number | null,
+  out: Piece[],
+  bg: boolean,
+) {
   const begin = parseClock(attr(node, "begin") ?? "") ?? inheritedBegin;
   const end = parseClock(attr(node, "end") ?? "") ?? inheritedEnd;
   const kids = node.children;
-  const timedKids = kids.some((c) => typeof c !== "string" && (attr(c, "begin") || local(c.tag) === "span"));
-  if (!timedKids) {
+  if (!hasTimedChild(node, bg)) {
     const text = textOf(node);
     if (text && begin != null) out.push({ time: begin, end: end ?? begin, text });
     return;
@@ -181,37 +196,38 @@ function collectPieces(node: XmlNode, inheritedBegin: number | null, inheritedEn
   }
 }
 
-/** Syllables with no white space between them join into one word. */
+/** Syllables with no white space between them join into one seamless word, keeping syllable timings in `parts`. */
 export function joinWords(pieces: Piece[]): Word[] {
   const words: Word[] = [];
-  let cur: Word | null = null;
+  let cur: { time: number; end: number; text: string; parts: Syllable[] } | null = null;
+  const flush = () => {
+    if (!cur) return;
+    const w: Word = { time: cur.time, end: cur.end, text: cur.text };
+    if (cur.parts.length > 1) w.parts = cur.parts;
+    words.push(w);
+    cur = null;
+  };
   for (const p of pieces) {
     if (/^\s+$/.test(p.text) || p.text === "") {
-      if (cur) {
-        words.push(cur);
-        cur = null;
-      }
+      flush();
       continue;
     }
     const lead = /^\s/.test(p.text);
     const trail = /\s$/.test(p.text);
     const core = p.text.replace(/\s+/g, " ").trim();
     if (!core) continue;
-    if (lead && cur) {
-      words.push(cur);
-      cur = null;
-    }
-    if (!cur) cur = { time: p.time, end: p.end, text: core };
-    else {
+    if (lead) flush();
+    const part: Syllable = { time: p.time, end: p.end, text: core };
+    if (!cur) {
+      cur = { time: p.time, end: p.end, text: core, parts: [part] };
+    } else {
       cur.text += core;
-      cur.end = p.end;
+      cur.end = Math.max(cur.end, p.end);
+      cur.parts.push(part);
     }
-    if (trail) {
-      words.push(cur);
-      cur = null;
-    }
+    if (trail) flush();
   }
-  if (cur) words.push(cur);
+  flush();
   return words;
 }
 
@@ -248,9 +264,15 @@ function lineFrom(p: XmlNode, agents: Map<string, "first" | "second">, seen: str
   const time = parseClock(attr(p, "begin") ?? "");
   if (time == null) return null;
   const end = parseClock(attr(p, "end") ?? "") ?? undefined;
-  const pieces: Piece[] = [];
-  collectPieces(p, time, end ?? null, pieces, background);
-  const words = joinWords(pieces);
+  // Only populate word timings when the line actually carries timed child spans; never invent them.
+  const timedWords = hasTimedChild(p, background);
+  const words = timedWords
+    ? (() => {
+        const pieces: Piece[] = [];
+        collectPieces(p, time, end ?? null, pieces, background);
+        return joinWords(pieces);
+      })()
+    : [];
   const text = (words.length ? words.map((w) => w.text).join(" ") : textOf(p)).replace(/\s+/g, " ").trim();
   if (!text) return null;
   const line: Line = { time, text };

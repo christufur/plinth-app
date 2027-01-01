@@ -46,6 +46,23 @@ describe("parseLrc", () => {
     ]);
   });
 
+  test("enhanced LRC joins syllables without spaces and preserves syllable timings", () => {
+    const got = parseLrc("[00:12.00]<00:12.00>Hel<00:12.20>lo <00:12.50>world<00:13.20>");
+    expect(got[0].text).toBe("Hello world");
+    expect(got[0].words).toEqual([
+      {
+        time: 12,
+        end: 12.5,
+        text: "Hello",
+        parts: [
+          { time: 12, end: 12.2, text: "Hel" },
+          { time: 12.2, end: 12.5, text: "lo" },
+        ],
+      },
+      { time: 12.5, end: 13.2, text: "world" },
+    ]);
+  });
+
   test("plain LRC stays line-only even when a later sheet is enhanced", () => {
     expect(parseLrc("[00:01.00]only a line")).toEqual([{ time: 1, text: "only a line" }]);
   });

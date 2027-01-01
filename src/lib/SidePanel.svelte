@@ -18,6 +18,7 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
+      if ((e.target as HTMLElement | null)?.closest?.("[data-lyrics-popover]")) return;
       e.stopPropagation();
       close();
       // the sheet scrolls with these; without the stop they would change the volume
@@ -42,7 +43,7 @@
   </div>
   <div class="body">
     {#if tab === "lyrics"}
-      <Lyrics track={player.track} />
+      <Lyrics track={player.track} variant="panel" />
     {:else}
       <QueueList mode="panel" />
     {/if}
@@ -105,31 +106,5 @@
   }
   .side-panel :global(.queue-list .kicker) {
     display: none;
-  }
-  /* the same lyrics as on Now Playing, set in the interface face for reading beside a page */
-  .side-panel :global(.lyrics-wrap .kicker) {
-    display: none;
-  }
-  .side-panel :global(.sheet) {
-    gap: 12px;
-    padding-top: 4px;
-  }
-  .side-panel :global(.sheet .line),
-  .side-panel :global(.sheet .plain) {
-    padding: 2px 0;
-    border: none;
-    font-family: var(--font);
-    font-size: 22px;
-    font-weight: 700;
-    line-height: 1.3;
-    letter-spacing: -0.015em;
-    filter: none;
-  }
-  .side-panel :global(.sheet .line.bg) {
-    font-size: 17px;
-  }
-  .side-panel :global(.sheet .plain) {
-    font-size: 17px;
-    line-height: 1.5;
   }
 </style>

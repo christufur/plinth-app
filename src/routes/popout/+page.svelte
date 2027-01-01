@@ -51,16 +51,11 @@
   let shownPos = $derived(scrubbing ? scrubPos : pos);
 
   let cover = $state<string | null>(null);
-  $effect(() => {
-    const path = song.path;
-    cover = null;
-    // ignore if the track changed meanwhile
-    if (path) invoke<string | null>("cover_art", { path }).then((c) => song.path === path && (cover = c));
-  });
-
   onMount(() => {
     const listeners = Promise.all([
       listen<typeof song>("popout_state", (e) => void Object.assign(song, e.payload)),
+      // main finds the art, the same way it does for its own views
+      listen<string | null>("popout_cover", (e) => (cover = e.payload)),
       listen<string>("state_changed", (e) => (playState = e.payload)),
       listen<[number, number]>("position", (e) => ([pos, duration] = e.payload)),
       listen("track_changed", () => (pos = 0)),
