@@ -2460,13 +2460,67 @@ mod macos {
         ))
     }
 
+    /// For covers only: the tracks of one playlist and the place of each song in it, so that Music
+    /// does not search the whole playlist again for each cover in a list.
+    struct CoverPlaylist {
+        tracks: Retained<NSArray<AnyObject>>,
+        at: HashMap<String, usize>,
+    }
+
+    impl CoverPlaylist {
+        fn read(sb_app: &AnyObject, pid: &str) -> Option<Self> {
+            let src = library_source(sb_app).ok()?;
+            let user: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*src, userPlaylists] };
+            let user = user?;
+            let pl = find_by_persistent_id(sb_app, user.as_ref(), pid).ok()??;
+            let tracks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*pl, tracks] };
+            let tracks = tracks?;
+            let ids = bulk_column(&tracks, sel!(persistentID))?;
+            let at = (0..ids.count())
+                .filter_map(|i| Some((normalize_persistent_id(&obj_to_string(&ids.objectAtIndex(i))?)?, i)))
+                .collect();
+            Some(Self { tracks, at })
+        }
+
+        /// `None` when the playlist has changed since it was read.
+        fn track(&self, song: &str) -> Option<Retained<AnyObject>> {
+            // no check against the count: that asks Music again. Past the end, the id reads as nil
+            let track = self.tracks.objectAtIndex(*self.at.get(song)?);
+            let id: Option<Retained<AnyObject>> = unsafe { msg_send![&*track, persistentID] };
+            let id = id?;
+            (normalize_persistent_id(&obj_to_string(&id)?)? == song).then_some(track)
+        }
+    }
+
+    /// The song by its place in the playlist that the index names.
+    fn cover_track(
+        sb_app: &AnyObject,
+        song: &str,
+        index: Option<&LibraryIndex>,
+        playlists: &mut HashMap<String, CoverPlaylist>,
+    ) -> Option<Retained<AnyObject>> {
+        let pid = index?.playlist_by_song_pid.get(song)?;
+        if !playlists.contains_key(pid) {
+            playlists.insert(pid.clone(), CoverPlaylist::read(sb_app, pid)?);
+        }
+        let track = playlists[pid].track(song);
+        if track.is_none() {
+            playlists.remove(pid);
+        }
+        track
+    }
+
     fn read_cover_bytes(
         sb_app: &AnyObject,
         persistent_id: &str,
         index: &mut Option<LibraryIndex>,
+        playlists: &mut HashMap<String, CoverPlaylist>,
         on_yield: &mut dyn FnMut() -> bool,
     ) -> Option<Vec<u8>> {
-        let track = find_track(sb_app, persistent_id, index, on_yield).ok()?;
+        let track = match cover_track(sb_app, persistent_id, index.as_ref(), playlists) {
+            Some(track) => track,
+            None => find_track(sb_app, persistent_id, index, on_yield).ok()?,
+        };
         let artworks: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![&*track, artworks] };
         let artworks = artworks?;
         if artworks.count() == 0 {
@@ -2474,14 +2528,21 @@ mod macos {
         }
         let art = artworks.objectAtIndex(0);
 
-        // Try rawData first (NSData or NSAppleEventDescriptor containing JPEG/PNG directly).
+        // Try rawData first (NSData or NSAppleEventDescriptor containing JPEG/PNG directly). Other
+        // formats go through the fallback, which makes a JPEG.
+        let known = |b: &[u8]| b.starts_with(&[0xFF, 0xD8]) || b.starts_with(&[0x89, b'P', b'N', b'G']);
         let raw: Option<Retained<AnyObject>> = unsafe { msg_send![&*art, rawData] };
+        // Music gives only a reference here, until it is asked for the value
+        let raw = raw.and_then(|r| {
+            let reference: Bool = unsafe { msg_send![&*r, respondsToSelector: sel!(get)] };
+            if reference.as_bool() { unsafe { msg_send![&*r, get] } } else { Some(r) }
+        });
         if let Some(raw) = raw {
             let is_data: Bool = unsafe { msg_send![&*raw, isKindOfClass: NSData::class()] };
             if is_data.as_bool() {
                 let data = unsafe { &*(Retained::as_ptr(&raw) as *const NSData) };
                 let bytes = data.to_vec();
-                if !bytes.is_empty() {
+                if known(&bytes) {
                     return Some(bytes);
                 }
             }
@@ -2491,7 +2552,7 @@ mod macos {
                     let data: Option<Retained<NSData>> = unsafe { msg_send![&*raw, data] };
                     if let Some(data) = data {
                         let bytes = data.to_vec();
-                        if !bytes.is_empty() {
+                        if known(&bytes) {
                             return Some(bytes);
                         }
                     }
@@ -2578,6 +2639,7 @@ mod macos {
         sm: AppleStateMachine,
         sb_app: Option<Retained<AnyObject>>,
         library_index: Option<LibraryIndex>,
+        cover_playlists: HashMap<String, CoverPlaylist>,
         epoch: Instant,
         launched_at: Option<Instant>,
         hid_on_launch: bool,
@@ -2599,6 +2661,7 @@ mod macos {
                 sm: AppleStateMachine::new(),
                 sb_app: None,
                 library_index: None,
+                cover_playlists: HashMap::new(),
                 epoch: now,
                 launched_at: None,
                 hid_on_launch: false,
@@ -2661,6 +2724,7 @@ mod macos {
                         return;
                     }
                     self.sb_app = None;
+                    self.cover_playlists.clear();
                     self.launched_at = None;
                     self.hid_on_launch = false;
                     self.start_seek_mute.on_music_terminated();
@@ -2721,6 +2785,7 @@ mod macos {
                 self.launched_at = Some(Instant::now());
                 self.hid_on_launch = false;
                 self.sb_app = None;
+                self.cover_playlists.clear();
             }
 
             let mut perm = determine_permission(true);
@@ -3087,12 +3152,14 @@ mod macos {
                             }
                         };
                         let mut idx_opt = self.library_index.take();
+                        let mut playlists = std::mem::take(&mut self.cover_playlists);
                         let mut yield_fn = || {
                             self.service_pending_transport();
                             false
                         };
-                        let out = read_cover_bytes(&app, &pid, &mut idx_opt, &mut yield_fn);
+                        let out = read_cover_bytes(&app, &pid, &mut idx_opt, &mut playlists, &mut yield_fn);
                         self.library_index = idx_opt;
+                        self.cover_playlists = playlists;
                         out
                     });
                     let _ = reply.send(bytes);
