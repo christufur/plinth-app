@@ -1,7 +1,8 @@
 import { coverCache } from "$lib/covers";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { message, open } from "@tauri-apps/plugin-dialog";
+import { inFolder, readFolders } from "$lib/folders";
 import { cleanTitle } from "$lib/tags";
 import { mergeTracks } from "$lib/apple";
 
@@ -25,7 +26,9 @@ export type Track = {
 
 export const library = $state({
   tracks: [] as Track[],
-  folder: null as string | null,
+  folders: readFolders(localStorage),
+  // folders the last scan did not find
+  missing: [] as string[],
 });
 
 let localTracks: Track[] = [];
@@ -56,36 +59,55 @@ export function addLocalTrack(track: Track) {
   syncTracks();
 }
 
-export async function load(dir: string) {
-  const switched = library.folder !== dir;
-  library.folder = dir;
-  localStorage.setItem("folder", dir);
-  // the tag cache lists the folder at once; the scan then adds or corrects whatever changed
-  if (switched || !localTracks.length) {
-    const known = await invoke<Track[]>("cached_tracks", { path: dir });
-    if (library.folder === dir) {
+type Scanned = { roots: string[]; missing: string[]; tracks: Track[] };
+
+// A scan of an older set of folders can land after a change, so only the present set's counts.
+function take(s: Scanned) {
+  if (JSON.stringify(s.roots) !== JSON.stringify(library.folders)) return;
+  library.missing = s.missing;
+  localTracks = s.tracks;
+  syncTracks();
+}
+
+export async function load() {
+  const folders = library.folders;
+  // the tag cache lists the folders at once; the scan then adds or corrects whatever changed
+  if (!localTracks.length) {
+    const known = await invoke<Track[]>("cached_tracks", { paths: folders });
+    if (library.folders === folders) {
       localTracks = known;
       syncTracks();
     }
   }
-  const scanned = await invoke<Track[]>("scan_folder", { path: dir });
-  if (library.folder === dir) {
-    localTracks = scanned;
-    syncTracks();
-  }
+  take(await invoke<Scanned>("scan_folders", { paths: folders }));
 }
-// Rust rescans when the folder changes on disk; the player works off paths, so swapping is enough.
-// A scan of the folder the user just left can land after the switch, so only this folder's counts.
-listen<{ root: string; tracks: Track[] }>("library_changed", (e) => {
-  if (e.payload.root === library.folder) {
-    localTracks = e.payload.tracks;
-    syncTracks();
-  }
-});
+// Rust rescans when a folder changes on disk; the player works off paths, so swapping is enough.
+listen<Scanned>("library_changed", (e) => take(e.payload));
+
+function setFolders(folders: string[]) {
+  library.folders = folders;
+  localStorage.setItem("folders", JSON.stringify(folders));
+  // a removed folder's songs leave at once, not when the scan of the rest is done
+  localTracks = localTracks.filter((t) => folders.some((f) => inFolder(t.path, f)));
+  syncTracks();
+  void load();
+}
+
+// "Add folder…"
 export async function pick() {
   const dir = await open({ directory: true });
-  if (dir) load(dir);
+  if (!dir) return;
+  try {
+    await invoke("check_folder", { path: dir, folders: library.folders });
+  } catch (e) {
+    await message(String(e), { title: "Folder not added" });
+    return;
+  }
+  setFolders([...library.folders, dir]);
 }
+
+export const removeFolder = (folder: string) => setFolders(library.folders.filter((f) => f !== folder));
+
 // a download's tags are the video's own words; the cleaned pair is what a search matches, and what
 // the Rust side files an album-less track's fetched art under
 export const lookupNames = (t: Track | undefined) => {
@@ -107,8 +129,7 @@ export function setFetchedArt(path: string, url: string) {
   fetchedArt.byPath[path] = url;
 }
 
-const saved = localStorage.getItem("folder");
-if (saved) load(saved);
+if (library.folders.length) load();
 
 // album artist groups compilations; untagged fields get an explicit "Unknown"
 

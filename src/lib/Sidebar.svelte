@@ -42,7 +42,7 @@
     playlists,
     playlistsError,
     coverPathOf,
-    folder,
+    folders,
     onnavigate,
     onopenplaylist,
     onadd,
@@ -60,7 +60,7 @@
     playlistsError: string | null;
     // the song whose cover stands for a playlist
     coverPathOf: (p: Playlist) => string | undefined;
-    folder: string | null;
+    folders: string[];
     onnavigate: (v: NavView) => void;
     onopenplaylist: (id: string) => void;
     onadd: () => void;
@@ -110,12 +110,11 @@
   }
   let unfolded = $derived(listOpen && !folded);
 
-  let folderName = $derived(folder?.split(/[\\/]/).filter(Boolean).pop());
   let stateLine = $derived(
-    sourceLine({ enabled: apple.enabled, loading: apple.loading, error: apple.error, state: apple.status.state }, folderName),
+    sourceLine({ enabled: apple.enabled, loading: apple.loading, error: apple.error, state: apple.status.state }, folders),
   );
-  // the long form for the tooltip: the whole error, and the folder's path
-  let detail = $derived([apple.enabled ? apple.error : null, stateLine, folder].filter(Boolean).join(" · "));
+  // the long form for the tooltip: the whole error, and the folders' paths
+  let detail = $derived([apple.enabled ? apple.error : null, stateLine, ...folders].filter(Boolean).join(" · "));
   // one row is current: an unfolded list marks the playlist itself, a folded one its parent row
   const on = (v: NavView) => !nowPlaying && view === v && !activePlaylistId;
   let playlistsOn = $derived(!nowPlaying && view === "playlists" && (!activePlaylistId || !unfolded));

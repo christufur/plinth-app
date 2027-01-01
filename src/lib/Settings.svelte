@@ -5,7 +5,9 @@
   import Volume2 from "@lucide/svelte/icons/volume-2";
   import Folder from "@lucide/svelte/icons/folder";
   import Info from "@lucide/svelte/icons/info";
-  import { library, pick } from "$lib/library.svelte";
+  import { library, pick, removeFolder } from "$lib/library.svelte";
+  import { folderName, inFolder } from "$lib/folders";
+  import { confirm } from "@tauri-apps/plugin-dialog";
   import { apple, refreshStatus, toggleApple } from "$lib/apple.svelte";
   import { online, toggleOnline } from "$lib/online.svelte";
   import { theme, isBuiltin, applyTheme, install, previewTheme } from "$lib/theme.svelte";
@@ -69,6 +71,16 @@
   function toggleMovingColours() {
     movingColours = !movingColours;
     setAmbientEnabled(movingColours);
+  }
+
+  const songsIn = (folder: string) => library.tracks.filter((t) => inFolder(t.path, folder)).length;
+
+  async function askRemove(folder: string) {
+    const yes = await confirm(
+      `Plinth deletes no file. The songs in ${folder} leave your library. Playlists, favorites and play history keep their entries.`,
+      { title: `Remove ${folderName(folder)}?`, okLabel: "Remove" },
+    );
+    if (yes) removeFolder(folder);
   }
 
   function applyPreview() {
@@ -161,18 +173,30 @@
         />
       {:else if activeSection === "library"}
         <div class="plain-section">
+          {#each library.folders as folder (folder)}
+            {@const count = songsIn(folder)}
+            <div class="setting-row">
+              <div class="row-info">
+                <div class="row-label">{folderName(folder)}</div>
+                <p class="row-help">
+                  <span class="mono-path">{folder}</span> ·
+                  {library.missing.includes(folder) ? "Not found" : `${count} ${count === 1 ? "song" : "songs"}`}
+                </p>
+              </div>
+              <button type="button" class="btn" aria-label="Remove {folderName(folder)}" onclick={() => askRemove(folder)}>
+                Remove
+              </button>
+            </div>
+          {/each}
+
           <div class="setting-row">
             <div class="row-info">
-              <div class="row-label">Music folder</div>
+              <div class="row-label">Music folders</div>
               <p class="row-help">
-                {#if library.folder}
-                  <span class="mono-path">{library.folder}</span> · Plinth reads this folder and never moves your files.
-                {:else}
-                  No music folder chosen yet. Plinth reads the folder you pick and never moves your files.
-                {/if}
+                {library.folders.length ? "" : "No music folder chosen yet. "}Plinth reads your folders and never moves your files.
               </p>
             </div>
-            <button type="button" class="btn" onclick={pick}>Change folder</button>
+            <button type="button" class="btn" onclick={pick}>Add folder…</button>
           </div>
 
           <div class="setting-row">

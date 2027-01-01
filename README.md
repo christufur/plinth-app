@@ -78,7 +78,7 @@ flowchart LR
   subgraph UI["Svelte 5 front end (web view)"]
     direction TB
     views["<b>Views</b><br/>TrackTable · PlayerBar · QueuePopover<br/>NowPlaying + lyrics panel<br/>TagEditor · SmartEditor dialogs"]
-    stores["<b>Runes stores</b><br/>player: queue, history, shuffle, repeat<br/>library: tracks + folder<br/>playlists · online toggle · downloader"]
+    stores["<b>Runes stores</b><br/>player: queue, history, shuffle, repeat<br/>library: tracks + folders<br/>playlists · online toggle · downloader"]
     logic["<b>Pure TypeScript</b><br/>queue.ts · smart.ts · selection.ts<br/>lrc.ts · tags.ts<br/>61 unit tests with bun test"]
     mini["<b>Mini player</b><br/>second window, always on top<br/>only asks main, owns no state"]
     views <--> stores
@@ -89,7 +89,7 @@ flowchart LR
   subgraph RS["Rust back end (Tauri 2)"]
     direction TB
     audio["<b>player.rs · audio thread</b><br/>rodio decode + output<br/>gapless: next track staged 5 s early<br/><i>play · pause · seek · preload</i>"]
-    scan["<b>lib.rs · library</b><br/>scan + read tags with lofty<br/>tag cache, written via temp file<br/>folder watcher with notify<br/><i>scan_folder · cached_tracks · write_tags</i>"]
+    scan["<b>lib.rs · library</b><br/>scan + read tags with lofty<br/>tag cache, written via temp file<br/>folder watcher with notify<br/><i>scan_folders · cached_tracks · write_tags</i>"]
     dl["<b>lib.rs · YouTube import</b><br/>yt-dlp + ffmpeg, installed on first use<br/>strips audio to .m4a<br/><i>download_audio</i>"]
     online["<b>online.rs · lookups</b><br/>reqwest, retries on 503<br/>art only when the file has none<br/><i>fetch_lyrics · fetch_cover</i>"]
     media["<b>lib.rs · OS integration</b><br/>souvlaki media controls<br/>playlists JSON · mini player window<br/><i>set_now_playing · save_playlists</i>"]

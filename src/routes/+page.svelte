@@ -68,7 +68,7 @@
   let addingLink = $state(false);
   // Windows and Linux report "unsupported": no Apple words there
   let appleOffered = $derived(apple.status.state !== "unsupported" && apple.status.state !== "not_installed");
-  let hasLibrary = $derived(!!library.folder || library.tracks.length > 0);
+  let hasLibrary = $derived(library.folders.length > 0 || library.tracks.length > 0);
 
   let view = $derived(nav.view);
   let sel = $derived(nav.sel);
@@ -251,7 +251,7 @@
         { item: "Separator" },
         { text: "Import playlists…", action: () => (importing = true) },
         { text: "Add from a link…", action: () => (addingLink = true) },
-        { text: "Choose music folder…", action: () => void pick() },
+        { text: "Add folder…", action: () => void pick() },
       ],
     });
     await menu.popup();
@@ -392,7 +392,7 @@
       playlists={lists}
       playlistsError={playlists.error}
       {coverPathOf}
-      folder={library.folder}
+      folders={library.folders}
       onnavigate={go}
       pins={pinned}
       onopenpin={openPin}
@@ -558,7 +558,7 @@
         </div>
         <TrackTable
           tracks={visible}
-          empty={query ? "No songs match. Esc clears the search." : "No audio files found in this folder."}
+          empty={query ? "No songs match. Esc clears the search." : "No audio files found in your music folders."}
           onmenu={menuFor}
           mixedSources={mixed}
           listKey="tracks"

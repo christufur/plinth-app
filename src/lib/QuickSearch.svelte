@@ -116,7 +116,7 @@
       c("smart", "New smart playlist…", onsmartplaylist, undefined, "create rules"),
       c("import", "Import playlists…", onimport, undefined, "apple music spotify m3u"),
       c("link", "Add from a link…", onaddlink, undefined, "url youtube download video"),
-      c("folder", "Choose music folder…", onpickfolder, undefined, "open library source"),
+      c("folder", "Add folder…", onpickfolder, undefined, "open library source"),
       ...(["system", "light", "dark"] as const)
         .filter((m) => m !== theme.mode)
         .map((m) => c(`theme-${m}`, `Use ${m} theme mode`, () => setMode(m), undefined, "appearance colour switch theme")),
