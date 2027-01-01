@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { SmartRules } from "./smart";
+import { mergeImportedPlaylists, type PlaylistImportItem } from "./import";
 
 export type Playlist = {
   id: string;
@@ -120,4 +121,15 @@ export function moveTrack(id: string, from: number, to: number) {
     tracks.splice(to, 0, ...tracks.splice(from, 1));
     return { ...p, tracks };
   });
+}
+
+// creates or updates all imported playlists in one save; liked songs join Favorites without duplicates
+export function importPlaylists(list: PlaylistImportItem[]): string | null {
+  if (!loaded || list.length === 0) return null;
+  const merged = mergeImportedPlaylists(playlists.playlists, list, FAVORITES, () => crypto.randomUUID());
+  if (merged.changed) {
+    playlists.playlists = merged.playlists;
+    save();
+  }
+  return merged.firstId;
 }
