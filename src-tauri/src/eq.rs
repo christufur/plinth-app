@@ -123,7 +123,9 @@ impl EqState {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let v = self.version.load(Ordering::Relaxed);
         // mark write in progress (odd) before modifying fields
-        self.version.store(v.wrapping_add(1), Ordering::Release);
+        self.version.store(v.wrapping_add(1), Ordering::Relaxed);
+        // keeps the field writes below from being seen before the odd version on ARM
+        std::sync::atomic::fence(Ordering::Release);
         self.enabled.store(params.enabled, Ordering::Relaxed);
         self.preamp_bits.store(params.preamp.to_bits(), Ordering::Relaxed);
         for (slot, &g) in self.gains_bits.iter().zip(params.gains.iter()) {

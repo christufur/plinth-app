@@ -542,6 +542,14 @@ impl Engine {
                 }
             }
         }
+        // nothing loaded now although a track was: no device is left, or its file is gone. Hold it as
+        // paused, or the tick would read the empty player as the end of the track and skip on
+        if had_loaded && self.output.as_ref().is_none_or(|o| o.player.empty()) {
+            self.last_pos = resume_pos;
+            self.paused = true;
+            self.was_playing = false;
+            let _ = self.app.emit("state_changed", "paused");
+        }
         self.emit_device_changed(force_emit);
     }
 
@@ -613,11 +621,14 @@ impl Engine {
     }
 
     fn resume(&mut self) {
-        if self.output.is_none() {
+        // an empty player with a track still set is one held while no device was open
+        if self.output.as_ref().is_none_or(|o| o.player.empty()) {
             if let Some(path) = self.current_path.clone() {
                 self.play(path, self.last_pos);
                 return;
             }
+        }
+        if self.output.is_none() {
             self.output = open_output(self.preferred_device.as_deref(), self.volume);
             self.emit_device_changed(false);
         }
