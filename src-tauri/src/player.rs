@@ -903,6 +903,8 @@ impl Engine {
         self.output = None;
         self.asleep = true;
         self.was_playing = false;
+        // an output that opens again without playing gets a whole new count
+        self.idle_since = None;
     }
 
     fn current_pos(&self) -> f64 {
@@ -1314,7 +1316,8 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|o| !o.fallback && !o.stream_error.load(Ordering::SeqCst));
         self.preferred_device = normalized;
-        if !already_on_choice {
+        // closed with nothing to keep: the next track opens the chosen device
+        if !already_on_choice && !(self.asleep && self.current_path.is_none()) {
             self.reopen(true);
         }
     }
